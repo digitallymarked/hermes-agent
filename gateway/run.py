@@ -4029,7 +4029,7 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
             run_auto_archive(
                 store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
                 min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)))
-        run_auto_settle(store, auto_settle_days(_sess_cfg))
+        run_auto_settle(store, auto_settle_days(_sess_cfg), watched=True)
         if _sess_cfg.get("auto_prune", False):
             run_auto_prune_and_vacuum(
                 store, open_store_admin(scope, read_only=False), store_home=scope.profile_dir,
@@ -4102,7 +4102,7 @@ def _start_gateway_housekeeping(
     so chores run under any ``CronScheduler`` provider (external scale-to-zero has no 60s loop).
     Cadences are ticks of ``interval``; inner gates own the real cadence."""
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
-    from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
+    from gateway.run_profile_reconcile import _mcp_config_reconciler, idle_settle_switch_look, profile_scoped_chore
     from gateway.run_housekeeping_disk import (
         housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
         housekeeping_scratch_prune, maybe_post_auto_prune_prompt, tend_reserve)
@@ -4144,7 +4144,7 @@ def _start_gateway_housekeeping(
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
         (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
-        (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
+        (1, "MCP config reconcile", _mcp_config_reconciler(runner)), (1, "Idle settle switch", profile_scoped_chore(runner, idle_settle_switch_look)),
         # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
         # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
         (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),

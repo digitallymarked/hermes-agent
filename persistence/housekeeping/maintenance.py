@@ -17,6 +17,7 @@ from ..core.identity import JsonValue, SessionId
 
 __all__ = [
     "AUTO_PRUNE_STALE_OPEN_SOURCES",
+    "AUTO_SETTLE_CONFIG_KEY",
     "AUTO_SETTLE_REOPENED_PREFIX",
     "AUTO_SETTLE_SINCE_KEY",
     "GHOST_SESSION_MIN_AGE",
@@ -80,6 +81,9 @@ AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp"
 
 #: ``state_meta`` key of when the idle settle sweep was switched on; empty while it is off.
 AUTO_SETTLE_SINCE_KEY = "auto_settle.since"
+
+#: ``state_meta`` key of the config version that start holds under: a config rewritten since may have had the sweep off.
+AUTO_SETTLE_CONFIG_KEY = "auto_settle.config"
 
 #: ``state_meta`` key prefix (then a session id) of when a settled chat was reopened by hand while the sweep was on.
 AUTO_SETTLE_REOPENED_PREFIX = "auto_settle.reopened."
@@ -452,8 +456,9 @@ class SessionMaintenance(Protocol):
         """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. True when the lineage exists."""
         ...
 
-    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float) -> bool:
-        """The idle sweep's settle of one match: stamp ``settled_at`` across the session's compression lineage, in the write that checks the chat still qualifies, so a change made since the sweep selected it wins. It qualifies while its newest lineage activity is after ``active_after`` and after its last reopen by hand (the ``AUTO_SETTLE_REOPENED_PREFIX`` keys, dropped here) and not after ``idle_before``; no segment is pinned, archived or hidden; it is not unread, nor never tracked as read with a last turn that failed; it is not settled already; and neither the chat nor a subagent it delegated to has a queued, running or unknown admission, a live worker, a live turn lease or compression lock, or (the subagents) activity after ``idle_before``. False without a write otherwise."""
+    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float,
+                            busy: frozenset[str] = frozenset()) -> bool:
+        """The idle sweep's settle of one match: stamp ``settled_at`` across the session's compression lineage, in the write that checks the chat still qualifies, so a change made since the sweep selected it wins. It qualifies while its newest lineage activity is after ``active_after`` and after its last reopen by hand (the ``AUTO_SETTLE_REOPENED_PREFIX`` keys, dropped here) and not after ``idle_before``; no segment is pinned, archived or hidden; it is not unread, nor never tracked as read with a last turn that failed; it is not settled already; and neither the chat nor a subagent it delegated to has a queued, running or unknown admission, a live worker, a live turn lease or compression lock, its id among ``busy`` (work the caller knows of that the store does not record), or (the subagents) activity after ``idle_before``. False without a write otherwise."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:

@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -11,10 +12,20 @@ from gateway.systemd_scope import _stop_systemd_unit
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
+#: The fields a process names its conversation by; each is in every checkpoint entry.
+_CONVERSATION_FIELDS = ("parent_session_id", "owner_task_id", "task_id", "session_key")
+
 
 class ProcessCheckpointMixin:
+    _lock: threading.Lock
+    _running: dict
+    _finished: dict
+
     def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
         """Subclass supplies the live PID decision. See ProcessRegistry."""
+        raise NotImplementedError
+
+    def _refresh_detached_session(self, session):
         raise NotImplementedError
 
     # ----- Checkpoint (crash recovery) -----
@@ -82,6 +93,32 @@ class ProcessCheckpointMixin:
                 and (log := adoptable_log(entry.get("output_log"))) and Path(log).exists()
                 and (_exit_path(log).exists() or self._detached_host_fate(
                     entry.get("pid"), entry.get("host_start_time")) == "running")]
+
+    def busy_conversation_ids(self, home) -> frozenset[str]:
+        """Every id a conversation is known to a background process by (the session it was spawned under, its
+        owner task, its routing key), for each process of profile *home* that may still be running: this
+        interpreter's own, and those another interpreter of the profile (a per-turn worker, a CLI) left in its
+        checkpoint. A checkpointed process counts unless its host PID is provably gone or recycled; a sandbox PID
+        cannot be told from here, so it counts. This interpreter's table spans every profile it serves, which only
+        adds ids no session of *home* carries. A checkpoint that exists and cannot be read raises: it is not
+        "nothing runs"."""
+        from terminal_backends.process_registry import _checkpoint_path  # health: allow PLC0415 -- terminal_backends.process_registry imports this module at its top
+        with self._lock:
+            running = list(self._running.values())
+        for session in running:
+            self._refresh_detached_session(session)
+        with self._lock:
+            tracked = {*self._running, *self._finished}
+            live = [{name: getattr(session, name) for name in _CONVERSATION_FIELDS}
+                    for session in self._running.values() if not session.exited]
+        path = _checkpoint_path(home)
+        for entry in json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else ():
+            if entry.get("session_id") in tracked:
+                continue  # this interpreter's own process: its table is the later word
+            provable = entry.get("pid") and entry.get("pid_scope", "host") == "host"
+            if not provable or self._detached_host_fate(entry["pid"], entry.get("host_start_time")) == "running":
+                live.append(entry)
+        return frozenset(str(process[name]) for process in live for name in _CONVERSATION_FIELDS if process.get(name))
 
     def recover_from_checkpoint(self) -> int:
         """On gateway startup, probe PIDs from the checkpoint file; returns how many

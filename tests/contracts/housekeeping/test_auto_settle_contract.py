@@ -5,6 +5,8 @@ Every case injects the sweep's clock (``now``) and the transcript timestamps, so
 
 from __future__ import annotations
 
+import shlex
+import sys
 import time
 from datetime import datetime, UTC
 
@@ -16,7 +18,9 @@ from persistence.authority import runtime as rt
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind, SessionOrder, SessionQuery
 from persistence.housekeeping.maintenance import AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SINCE_KEY
+from terminal_backends.process_registry import process_registry
 from tests.contracts.workers import _support as workers
+from tests.waiting import wait_until
 
 DAY = 86400.0
 #: When the sweep is first switched on in these cases.
@@ -174,6 +178,29 @@ def test_never_settles_a_chat_with_a_registered_background_worker(backend, scope
 
     assert _sweep(on, 7, later) == 0
     assert _stamps(on, "worked") == {"worked": None}
+
+
+@pytest.mark.parametrize("spawned_under", ["chat", "root", "helper"])
+def test_never_settles_a_chat_while_a_background_process_of_it_runs(on, later, tmp_path, spawned_under):
+    root = _chat(on, "root", ON + DAY)
+    on.sessions.end(root, END_REASON_COMPRESSION)
+    _chat(on, "chat", ON + DAY, parent_session_id=root)
+    _chat(on, "helper", ON + DAY, source="subagent", parent_session_id=SessionId("chat"), lineage_kind=SessionLineageKind.DELEGATE)
+    # The process runs until ``done`` exists, so it ends on the test's word and not on a signal's timing.
+    done = tmp_path / "done"
+    waits = "import os, sys, time\nwhile not os.path.exists(sys.argv[1]): time.sleep(0.05)"
+    command = " ".join(shlex.quote(part) for part in (sys.executable, "-c", waits, str(done)))
+    process_registry.spawn_local(command, cwd=str(tmp_path), task_id=spawned_under, owner_task_id=spawned_under,
+                                 session_key="agent:main:local:dm:chat")
+
+    try:
+        # CONTRACT: a terminal process left running has no stored record; the chat that started it, in this segment, an earlier one or through a subagent, is kept.
+        assert _sweep(on, 7, later) == 0
+    finally:
+        done.touch()
+    # CONTRACT: the same chat qualifies once the process has ended.
+    wait_until(lambda: _sweep(on, 7, later) == 1, what="the chat to settle once its process ended")
+    assert _stamps(on, "root", "chat") == {"root": later, "chat": later}
 
 
 def test_never_settles_a_chat_whose_last_turn_failed_until_it_is_read(backend, scope_a, on, later):

@@ -71,7 +71,7 @@ def _awaits_reader(conn, chat, last_active, last_read) -> bool:
     return last_turn is not None and last_turn[0] == "failed"
 
 
-def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_before, settled_at) -> bool:
+def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_before, settled_at, busy) -> bool:
     """``auto_settle_lineage`` on the caller's write transaction: every check reads what the write would change."""
     lineage = [row[0] for row in conn.execute(_LINEAGE_CTE_SQL + "SELECT id FROM lineage", (session_id, session_id))]
     ids = json.dumps(lineage)
@@ -97,11 +97,11 @@ def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_bef
         return False
     # Idle has to be provable: any queued, running or unknown work on the chat or its subagents keeps it.
     chat = list(dict.fromkeys([*owned, *delegated]))
-    busy = conn.execute(
+    working = conn.execute(
         f"SELECT 1 FROM session_admissions WHERE target_session_id {_IN_IDS_SQL} AND status IN ('queued','started','unknown')"
         f" UNION ALL SELECT 1 FROM worker_executions WHERE session_id {_IN_IDS_SQL}"
         " AND status IN ('registered','running','unknown') LIMIT 1", (json.dumps(chat),) * 2).fetchone()
-    if busy or _guarded_ids(holder, conn, chat):
+    if working or busy.intersection(chat) or _guarded_ids(holder, conn, chat):
         return False
     conn.execute(f"DELETE FROM state_meta WHERE key IN ({reopened_keys})", (AUTO_SETTLE_REOPENED_PREFIX, ids))
     return bool(_set_lineage_column_in_transaction(holder, conn, "settled_at", session_id, settled_at))
@@ -731,11 +731,12 @@ class SQLiteSessionMaintenance(SessionPortability):
                     extra_set_sql=", auto_archived = CASE WHEN archived = 0 THEN 1 ELSE auto_archived END")
             ))
 
-    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float) -> bool:
+    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float,
+                            busy: frozenset[str] = frozenset()) -> bool:
         with translated():
             holder = self._store.holder()
             return holder._execute_write(lambda conn: _auto_settle_in_transaction(
-                holder, conn, str(session_id), active_after, idle_before, settled_at))
+                holder, conn, str(session_id), active_after, idle_before, settled_at, busy))
 
     # ── backend heartbeats ────────────────────────────────────────────────
 

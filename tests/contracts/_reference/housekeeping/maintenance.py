@@ -478,7 +478,8 @@ class InMemoryMaintenance:
                 table[sid].update(archived=True, auto_archived=True)
         return True
 
-    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float) -> bool:
+    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float,
+                            busy: frozenset[str] = frozenset()) -> bool:
         from ..authority.admissions_rows import local_lineage_owner, local_receipt  # the authority package imports this module
         from ..authority.mutation_guards import _states
 
@@ -508,7 +509,7 @@ class InMemoryMaintenance:
         if last_active > min(reads) if reads else bool(ran) and ran[-1]["outcome"] == "failed":
             return False
         chat = list(dict.fromkeys([*owned, *delegated]))
-        if any(_states(authority, sid, ("queued", "started", "unknown")) or self._guarded(sid) for sid in chat):
+        if busy.intersection(chat) or any(_states(authority, sid, ("queued", "started", "unknown")) or self._guarded(sid) for sid in chat):
             return False
         for key in reopened:
             meta.pop(key, None)

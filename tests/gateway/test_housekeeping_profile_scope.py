@@ -164,6 +164,93 @@ def test_multiplexed_idle_settle_tick_sweeps_each_served_profile_by_its_own_peri
     assert state == {a.name: (False, False), b.name: (True, True)}
 
 
+def _save_settle_period(home: Path, days: int) -> None:
+    """One save of the profile's ``config.yaml`` by hand, a second after the save before it."""
+    import os
+
+    path = home / "config.yaml"
+    saved_at = path.stat().st_mtime_ns + 1_000_000_000
+    path.write_text(f"model:\n  provider: nous\nsessions:\n  auto_settle_days: {days}\n", encoding="utf-8")
+    os.utime(path, ns=(saved_at, saved_at))
+
+
+def _week_old_sweep_with_an_idle_chat(home: Path) -> None:
+    """``home`` settles after a week, switched on two months ago; its one chat went idle a month ago."""
+    import time
+
+    import session_retention
+    from tests.fixtures.storage_seed import seed_messages
+
+    _save_settle_period(home, 7)
+    with open_persistence(profile_scope(home=home)) as store:
+        session_retention.run_auto_settle(store, 7, now=time.time() - 60 * 86400)
+        seed_session(store, "chat", "desktop")
+        seed_messages(store, "chat", {"role": "user", "content": "hello", "timestamp": time.time() - 30 * 86400})
+
+
+def _hour_of_housekeeping(saves: dict) -> None:
+    """Sixty ticks, the hourly sweep on the last; ``saves`` maps a tick to a config save made right after it."""
+    from agent.secret_scope import set_multiplex_active
+
+    ticks = _Ticks(60)
+    tick = ticks.wait
+    ticks.wait = lambda timeout=None: (saves.get(ticks.n + 1, lambda: None)(), tick(timeout))[1]
+    set_multiplex_active(True)
+    try:
+        gateway_run._start_gateway_housekeeping(
+            ticks, interval=0, runner=SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True)))
+    finally:
+        set_multiplex_active(False)
+
+
+def _chat_settled_and_sweep_on(home: Path) -> tuple[bool, bool]:
+    from persistence.housekeeping.maintenance import AUTO_SETTLE_SINCE_KEY
+
+    with open_persistence(profile_scope(home=home)) as store:
+        return session_row(store, "chat")["settled_at"] is not None, bool(store.state_meta.get(AUTO_SETTLE_SINCE_KEY))
+
+
+def test_idle_settle_switched_off_and_on_by_hand_between_two_hourly_sweeps_starts_afresh(two_homes):
+    """Neither hourly sweep falls inside the minutes the idle settle was off, so only a look between them sees it:
+    without one the old start stood, and the switch-on settled a chat that had gone idle long before it."""
+    _a, b = two_homes
+    _week_old_sweep_with_an_idle_chat(b)
+
+    _hour_of_housekeeping({10: lambda: _save_settle_period(b, 0), 20: lambda: _save_settle_period(b, 7)})
+
+    assert _chat_settled_and_sweep_on(b) == (False, True)
+
+
+def test_idle_settle_period_changed_by_hand_between_two_hourly_sweeps_keeps_its_start(two_homes):
+    """A rewrite seen with the idle settle on at both ends of one tick is a period change, not a switch-on:
+    the shorter period measures from the original start and settles the chat."""
+    _a, b = two_homes
+    _week_old_sweep_with_an_idle_chat(b)
+
+    _hour_of_housekeeping({10: lambda: _save_settle_period(b, 3)})
+
+    assert _chat_settled_and_sweep_on(b) == (True, True)
+
+
+@pytest.mark.parametrize("rewritten, settled", [(True, False), (False, True)])
+def test_idle_settle_start_outlives_a_restart_only_under_the_config_it_was_recorded_under(
+        two_homes, monkeypatch, rewritten, settled):
+    """While no gateway ran nobody looked at the switch: a config rewritten meanwhile may have been off and on
+    again, so the next sweep starts afresh. An untouched config keeps the start across the restart."""
+    import session_retention
+
+    _a, b = two_homes
+    _week_old_sweep_with_an_idle_chat(b)
+    # What a process has seen of the switch ends with it; the next one has the store and the config alone.
+    monkeypatch.setattr(session_retention, "_auto_settle_seen", {})
+    if rewritten:
+        _save_settle_period(b, 7)
+
+    _hour_of_housekeeping({})
+
+    assert _chat_settled_and_sweep_on(b) == (settled, True)
+
+
 def test_multiplexed_maintenance_tick_prunes_every_served_profile_store(two_homes, monkeypatch):
     """Prune/VACUUM reaches each served profile's OWN state.db, under its OWN ``sessions:`` config.
 

@@ -17,7 +17,9 @@ from persistence.core.admin import AdminUnsupported, StoreAdmin
 from persistence.core.artifacts import SessionArtifacts
 from persistence.core.identity import SessionId
 from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES, SessionOrder, SessionQuery, SessionWindow
-from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, AUTO_SETTLE_SINCE_KEY, PruneCriteria
+from persistence.housekeeping.maintenance import (
+    AUTO_PRUNE_STALE_OPEN_SOURCES, AUTO_SETTLE_CONFIG_KEY, AUTO_SETTLE_SINCE_KEY, PruneCriteria,
+)
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
@@ -183,8 +185,11 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
 _NEVER_SETTLED_SOURCES = ("cron", "subagent", *INTERNAL_LISTING_SOURCES)
 
 
-#: Store homes this process has swept with the idle settle off, so their start is known to be cleared.
-_auto_settle_off: set[str] = set()
+#: ``_auto_settle_seen`` of a store home swept with the idle settle off, so its start is known to be cleared.
+_SWEPT_OFF = ""
+
+#: What this process last saw of each store home's idle settle: the config version it was on under, or ``_SWEPT_OFF``.
+_auto_settle_seen: dict[str, str] = {}
 
 
 def auto_settle_days(sessions_config) -> float:
@@ -197,22 +202,32 @@ def auto_settle_days(sessions_config) -> float:
     return days if days > 0 else 0.0
 
 
-def auto_settle_due(store_home, sessions_config) -> bool:
-    """Whether ``run_auto_settle`` has work on this home's store: every time while the sweep is on, and once after it is off, to clear its start. Lets an owner with the sweep off skip opening the store."""
+def _config_version(store_home) -> str:
+    """The version of the config a home's idle settle is read from: every rewrite of the profile's user layer changes it."""
+    from hermes_cli.config_store import ConfigStore
+    return repr(ConfigStore.for_home(store_home).cas_version())
+
+
+def auto_settle_due(store_home, sessions_config, *, between_sweeps: bool = False) -> bool:
+    """Whether ``run_auto_settle`` has work on this home's store. At a sweep: every time while it is on, and once after it is off, to clear its start, so an owner with the sweep off skips opening the store. ``between_sweeps``, for an owner that asks on every tick (one ``stat``): only once the switch has moved, that is off with its start still to clear, or on under a config this process has not looked at."""
     home = os.path.realpath(store_home)
+    seen = _auto_settle_seen.get(home)
     if auto_settle_days(sessions_config) > 0:
-        # Another process may own the store and record the start, so what this one knew of it no longer holds.
-        _auto_settle_off.discard(home)
+        if between_sweeps:
+            return seen != _config_version(store_home)
+        # Another process may own the store and record the start, so that this one cleared it no longer holds.
+        if seen == _SWEPT_OFF:
+            del _auto_settle_seen[home]
         return True
     from persistence_assembly import profile_scope, store_exists
     # No store, no start to clear: opening one here would create it.
-    return home not in _auto_settle_off and store_exists(profile_scope(home=Path(store_home)))
+    return seen != _SWEPT_OFF and store_exists(profile_scope(home=Path(store_home)))
 
 
-def run_auto_settle(store, idle_days: float, *, now: Optional[float] = None) -> dict[str, Any]:
+def run_auto_settle(store, idle_days: float, *, now: Optional[float] = None, watched: bool = False) -> dict[str, Any]:
     """Settle the chats left idle for ``idle_days``; ``0`` is off. Never raises.
 
-    Only activity after the sweep was switched on counts, so switching it on settles nothing. That start is the ``AUTO_SETTLE_SINCE_KEY`` state key: a period change keeps it, and it is cleared while off so the next switch-on starts afresh. Candidates are the rows the sidebar lists as active chats; ``auto_settle_lineage`` decides each one inside its own write, so a chat that changed after this read is left alone.
+    Only activity after the sweep was switched on counts, so switching it on settles nothing. That start is the ``AUTO_SETTLE_SINCE_KEY`` state key: a period change keeps it, and it is cleared while off so the next switch-on starts afresh. A sweep sees the switch only when it runs, so the start holds under one config version (``AUTO_SETTLE_CONFIG_KEY``): a config rewritten since may have been off and on again in between, and starts afresh as well. ``watched`` is for an owner that looks on every tick (``auto_settle_due(between_sweeps=True)``): it saw the sweep on at both ends of the rewrite, so the start carries over. Candidates are the rows the sidebar lists as active chats; ``auto_settle_lineage`` decides each one inside its own write, so a chat that changed after this read is left alone.
     """
     result: dict[str, Any] = {"settled": 0}
     try:
@@ -222,12 +237,21 @@ def run_auto_settle(store, idle_days: float, *, now: Optional[float] = None) -> 
         except ValueError:
             since = 0.0  # corrupt meta; start afresh
         home = os.path.realpath(store.scope.profile_dir)
+        seen = _auto_settle_seen.get(home)
         if idle_days <= 0:
             if since:
                 store.state_meta.set(AUTO_SETTLE_SINCE_KEY, "")
-            _auto_settle_off.add(home)
+            _auto_settle_seen[home] = _SWEPT_OFF
             return result
-        _auto_settle_off.discard(home)
+        version = _config_version(store.scope.profile_dir)
+        held_under = store.state_meta.get(AUTO_SETTLE_CONFIG_KEY)
+        if since and held_under != version:
+            if watched and seen and held_under == seen:
+                store.state_meta.set(AUTO_SETTLE_CONFIG_KEY, version)
+            else:
+                logger.info("state.db auto-settle: the config was rewritten while nobody watched the switch; starting afresh")
+                since = 0.0
+        _auto_settle_seen[home] = version
         if not since:
             # A clock running behind would date the start before chats that are already here: start after the newest.
             newest = store.sessions.list_sessions(
@@ -235,6 +259,7 @@ def run_auto_settle(store, idle_days: float, *, now: Optional[float] = None) -> 
                 SessionWindow(limit=1), compact_rows=True)
             since = max([now, *(entry.last_active for entry in newest if entry.last_active is not None)])
             store.state_meta.set(AUTO_SETTLE_SINCE_KEY, str(since))
+            store.state_meta.set(AUTO_SETTLE_CONFIG_KEY, version)
             return result
         idle_before = now - float(idle_days) * 86400.0
         # Startup-watchdog lease, as for the archive sweep: the listing read is I/O-bound.
@@ -244,9 +269,15 @@ def run_auto_settle(store, idle_days: float, *, now: Optional[float] = None) -> 
                              exclude_sources=_NEVER_SETTLED_SOURCES)
         idle = [entry for entry in store.sessions.list_sessions(query, SessionWindow(limit=None), compact_rows=True)
                 if not entry.unread and entry.last_active is not None and since < entry.last_active <= idle_before]
+        busy: frozenset[str] = frozenset()
+        if idle:
+            # A background terminal process leaves no row in the store: the registry that runs them, and the profile's
+            # checkpoint of what other interpreters left running, name the chats to keep. Unreadable: settle nothing.
+            from terminal_backends.process_registry import process_registry
+            busy = process_registry.busy_conversation_ids(store.scope.profile_dir)
         for entry in idle:
             if store.maintenance.auto_settle_lineage(
-                    entry.session.session_id, active_after=since, idle_before=idle_before, settled_at=now):
+                    entry.session.session_id, active_after=since, idle_before=idle_before, settled_at=now, busy=busy):
                 result["settled"] += 1
         if result["settled"]:
             logger.info("state.db auto-settle: settled %d chat(s) idle >= %s days", result["settled"], idle_days)

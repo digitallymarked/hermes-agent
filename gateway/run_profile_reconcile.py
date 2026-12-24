@@ -753,6 +753,26 @@ def _mcp_config_reconciler(runner=None):
     return lambda: _for_each_served_profile(runner, _reconcile_current)
 
 
+def idle_settle_switch_look() -> None:
+    """Housekeeping chore, every tick, for the profile in scope: one look at ``sessions.auto_settle_days``
+    between two hourly sweeps (``session_retention.auto_settle_due``: one ``stat`` while nothing moved). A sweep
+    sees the switch only when it runs, so off and on again between two of them kept the old start, and the
+    switch-on settled chats that had gone idle long before it. Seen off here, the start is cleared within a
+    tick; a config rewritten with the sweep on at both ends of one tick (a period change) carries it."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import get_hermes_home
+    from session_retention import auto_settle_days, auto_settle_due, run_auto_settle
+    try:
+        sessions = load_config_readonly().get("sessions")
+        if not auto_settle_due(get_hermes_home(), sessions, between_sweeps=True):
+            return
+    except ConfigBackendUnavailable:  # a SystemExit, which would end the housekeeping loop: look again next tick
+        return
+    from persistence_assembly import open_persistence, profile_scope
+    with open_persistence(profile_scope()) as store:
+        run_auto_settle(store, auto_settle_days(sessions), watched=True)
+
+
 def _for_each_served_profile(runner, body) -> None:
     """Run ``body(profile_label)`` once per served profile, inside that profile's runtime scope.
 

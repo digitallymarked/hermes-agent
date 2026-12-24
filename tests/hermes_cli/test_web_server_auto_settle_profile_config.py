@@ -8,6 +8,7 @@ real clock without waiting.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from pathlib import Path
 
@@ -27,8 +28,13 @@ DAY = 86400.0
 
 
 def _write_config(home: Path, *, auto_settle_days: int) -> None:
+    """One save of the profile's ``config.yaml`` by hand, a second after the save before it."""
     home.mkdir(parents=True, exist_ok=True)
-    (home / "config.yaml").write_text(f"sessions:\n  auto_settle_days: {auto_settle_days}\n", encoding="utf-8")
+    path = home / "config.yaml"
+    saved_at = path.stat().st_mtime_ns + 1_000_000_000 if path.exists() else None
+    path.write_text(f"sessions:\n  auto_settle_days: {auto_settle_days}\n", encoding="utf-8")
+    if saved_at is not None:
+        os.utime(path, ns=(saved_at, saved_at))
 
 
 def _seed_idle_chat(home: Path) -> None:
@@ -136,6 +142,22 @@ def test_switching_it_off_and_on_in_settings_between_two_sweeps_starts_afresh(ho
         asyncio.run(update_config(ConfigUpdate(config={"sessions": {"auto_settle_days": days}})))
     wss._maybe_auto_archive_for_profile(None)
 
+    assert _state(home_a) == (False, True)
+
+
+def test_switching_it_off_and_on_by_hand_between_two_sweeps_starts_afresh(homes):
+    home_a, _home_b = homes
+    _write_config(home_a, auto_settle_days=7)
+    with open_persistence(profile_scope(home=home_a)) as store:
+        session_retention.run_auto_settle(store, 7, now=time.time() - 60 * DAY)
+    _seed_idle_chat(home_a)
+
+    # No sweep falls between the two saves, so none sees it off.
+    for days in (0, 7):
+        _write_config(home_a, auto_settle_days=days)
+    wss._maybe_auto_archive_for_profile(None)
+
+    # CONTRACT: the chat was idle before this switch-on, so it stays.
     assert _state(home_a) == (False, True)
 
 

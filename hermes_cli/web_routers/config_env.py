@@ -191,7 +191,7 @@ def _require_removals(paths: list[list[str]]):
 
 def _forget_auto_settle_start(existing: dict, merged: dict) -> None:
     """A save that turns the idle settle off clears its recorded start at once, in the scoped profile's store. The
-    sweep would clear it too, but up to an hour later: turned on again before that, it would settle older chats."""
+    store's owner would clear it too, but only at its next look: turned on again before that, it would settle older chats."""
     from session_retention import auto_settle_days, run_auto_settle
     if not auto_settle_days(existing.get("sessions")) or auto_settle_days(merged.get("sessions")):
         return
