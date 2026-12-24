@@ -64,6 +64,20 @@ async def test_a_running_turn_reads_working_until_it_settles(owner):
 
 
 @pytest.mark.asyncio
+async def test_a_row_says_which_turn_runs_and_how_it_ended(owner):
+    """A window that was away for the end of a turn reads it here: the same generation, with its outcome."""
+    row = (await owner.active())['chat']
+    assert (row['turn'], row['turn_outcome']) == (None, None)
+    await owner.submit('hi')
+    running = (await owner.active())['chat']
+    assert running['turn'] and running['turn_outcome'] is None
+    owner.release.set()
+    await owner.authority.sessions['chat'].task
+    ended = (await owner.active())['chat']
+    assert (ended['status'], ended['turn'], ended['turn_outcome']) == ('idle', running['turn'], 'completed')
+
+
+@pytest.mark.asyncio
 async def test_a_row_names_its_source(owner):
     # Desktop's poll can see a messaging turn settle before its messaging row loads; the source
     # on the live row is what keeps that settle from reading as a Desktop completion.

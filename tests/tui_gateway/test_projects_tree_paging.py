@@ -751,3 +751,50 @@ def test_project_without_folders_sends_an_empty_folder_list(monkeypatch, tmp_pat
         assert node["folders"] == []
         assert drill["project"]["folders"] == []
         assert [repo["path"] for repo in node["repos"]] == [str(outside)]
+
+
+def test_paged_project_reads_leave_out_settled_chats_only_when_asked(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "repo"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Settle", "folders": [str(repo_dir)]})["project"]["id"]
+        chats = _seed_chats(home, 30, cwd=str(repo_dir), prefix="c", project_id=pid, git_repo_root=str(repo_dir))
+        settled, active = chats[:4], chats[4:]
+        with open_persistence(profile_scope(home=home)) as db:
+            raw_holder(db)._execute_write(lambda conn: conn.executemany(
+                "UPDATE sessions SET settled_at=? WHERE id=?", [(1_800_000_000.0, sid) for sid in settled]))
+
+        def _tree_node(**params):
+            tree = _ok_rpc("projects.tree", {"per_project_limit": 25, **params})
+            return next(p for p in tree["projects"] if p["id"] == pid)
+
+        assert _tree_node()["sessionCount"] == 30
+        assert _tree_node(settled="exclude")["sessionCount"] == 26
+
+        page1 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "settled": "exclude"})["project"]
+        page2 = _ok_rpc("projects.project_sessions", {
+            "project_id": pid, "limit": 25, "settled": "exclude", "cursor": page1["nextCursor"]})["project"]
+        ids = [s["id"] for page in (page1, page2) for r in page["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert ids == active
+
+
+def test_a_project_whose_chats_are_all_settled_stays_listed(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "repo"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Quiet", "folders": [str(repo_dir)]})["project"]["id"]
+        chats = _seed_chats(home, 2, cwd=str(repo_dir), prefix="q", project_id=pid, git_repo_root=str(repo_dir))
+        with open_persistence(profile_scope(home=home)) as db:
+            raw_holder(db)._execute_write(lambda conn: conn.executemany(
+                "UPDATE sessions SET settled_at=? WHERE id=?", [(1_800_000_000.0, sid) for sid in chats]))
+
+        tree = _ok_rpc("projects.tree", {"per_project_limit": 25, "settled": "exclude"})
+        assert [p["sessionCount"] for p in tree["projects"] if p["id"] == pid] == [0]

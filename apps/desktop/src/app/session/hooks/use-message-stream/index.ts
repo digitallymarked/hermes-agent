@@ -39,6 +39,7 @@ import { isTodoToolName, nextTodosFromToolEvent, parseTodoRevision } from '@/lib
 import { anyTtsLeaseActive } from '@/lib/tts-lease'
 import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
 import type { ScopedServerRequest } from '@/store/gateway'
+import type { InboxOutcomeKind } from '@/store/inbox-outcomes'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import {
   DISK_FULL_NOTIFICATION_TTL_MS,
@@ -284,7 +285,7 @@ function announceSettledTurn({
   sessionId,
   status,
   text
-}: SettledTurnAnnouncement): void {
+}: SettledTurnAnnouncement): InboxOutcomeKind {
   const completionFailure = completionErrorText(renderMediaTags(text).trim(), status)
   const failureSignal = (failure?.error || (failure ? text : '') || completionFailure || '').trim()
   // The gateway's structured descriptor names the disk even when the sentence it
@@ -311,7 +312,7 @@ function announceSettledTurn({
       })
     }
 
-    return
+    return 'failed'
   }
 
   dispatchNativeNotification({
@@ -320,6 +321,8 @@ function announceSettledTurn({
     sessionId,
     title: translateNow('notifications.native.turnDoneTitle')
   })
+
+  return 'finished'
 }
 
 export function useMessageStream({
@@ -1373,7 +1376,7 @@ export function useMessageStream({
         void hydrateFromStoredSession(3, completedState.storedSessionId, sessionId)
       }
 
-      announceSettledTurn({
+      return announceSettledTurn({
         connectionId: ownerBackendConnectionId,
         failure,
         failureReason,

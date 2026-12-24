@@ -1,4 +1,4 @@
-import { backendScopeKey, registryBackendScopeKey } from '@hermes/shared'
+import { backendScopeKey, registryBackendScopeKey, type TurnOutcome } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
@@ -29,6 +29,7 @@ import {
   primaryIdentity,
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
+import { noteTurnMissed, noteTurnRunning, watchInboxOutcomes } from '@/store/inbox-outcomes'
 import {
   $changeEventsAvailable,
   $cronChangeTick,
@@ -48,6 +49,7 @@ import {
   refreshActiveProfile
 } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
+import { $parkedReconnectsAnsweredTick } from '@/store/reconnect-scope'
 import {
   $activeSessionId,
   $busy,
@@ -874,6 +876,9 @@ interface LiveSessionStatusItem {
   session_key?: string
   source?: null | string
   status?: 'idle' | 'starting' | 'waiting' | 'working'
+  /** The running turn, or the last one to end with how it ended. Absent on a backend that cannot say. */
+  turn?: null | number
+  turn_outcome?: null | TurnOutcome
 }
 
 interface LiveSessionStatusResponse {
@@ -912,6 +917,18 @@ function remainingTypingQuietMs(nowMs: number): number {
  *  resetLiveRuntimeTracking). */
 export function resetTypingActivityTracking(): void {
   lastRendererInputAt = 0
+}
+
+/** What the snapshot proves about a session's turn, for the inbox: it is running, or it ended and how. */
+function noteSnapshotTurn(session: LiveSessionStatusItem, runtimeId: string, storedSessionId: string): void {
+  const turn = { runtimeId, storedSessionId, turn: session.turn ?? undefined }
+
+  if (session.status === 'working' || session.status === 'waiting') {
+    noteTurnRunning(turn)
+  } else if (!$sessionStates.get()[runtimeId]?.busy) {
+    // Still busy here: a turn sent a moment ago, which the snapshot does not list yet.
+    noteTurnMissed({ ...turn, outcome: session.turn_outcome })
+  }
 }
 
 /** Whether a live-status row says something the renderer mirror does not. An idle row this
@@ -1108,6 +1125,7 @@ export function rehydrateLiveSessionStatuses(
     }
 
     seen.set(runtimeSessionId, storedSessionId)
+    noteSnapshotTurn(session, runtimeSessionId, storedSessionId)
 
     if (unfinished) {
       // A poll that still lists the turn is an event: reset the silence
@@ -1146,6 +1164,7 @@ export function rehydrateLiveSessionStatuses(
   // A turn that started just before the drop may never have been polled.
   // Its own source can confirm it ended, but another gateway's absence cannot.
   confirmReconnectSettlesExcept(workingStoredIds, parked => answersFor(parked) && ownsParked(parked))
+  $parkedReconnectsAnsweredTick.set($parkedReconnectsAnsweredTick.get() + 1)
 }
 
 /** Ask a backend this window is not polling about the turns a reconnect parked
@@ -1337,6 +1356,8 @@ export function useBackgroundSync({
   updateSessionState
 }: BackgroundSyncParams): void {
   useLiveWorkRoster()
+  // Here, not in the sidebar: a chat is also read in a pop-out window, or with the sidebar closed.
+  useEffect(() => watchInboxOutcomes(), [])
   const changeEventsAvailable = useStore($changeEventsAvailable)
   const cronChangeTick = useStore($cronChangeTick)
   const activeTranscriptRefreshPendingRef = useRef<string | null>(null)

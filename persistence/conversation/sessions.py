@@ -11,7 +11,7 @@ import json
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
+from typing import Any, Literal, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
 
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
@@ -169,7 +169,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
-    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
+    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id", "settled_at",
 )
 
 #: The columns a ``compact_rows`` listing does not read.
@@ -482,6 +482,8 @@ class SessionRecord:
     project_id: Optional[str] = None
     #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
     fork_after_row_id: Optional[int] = None
+    #: When the user settled the chat; ``None`` when not. Activity after it, or a pin, makes the chat active again.
+    settled_at: Optional[float] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -518,6 +520,9 @@ class SessionRecord:
         return markers
 
 
+SettledFilter = Literal["include", "exclude", "only"]
+
+
 @dataclass(frozen=True, slots=True)
 class SessionQuery:
     """Filters of ``list_sessions`` with the listing's defaults: children (except branch and reset children) excluded, archived and hidden excluded, compression roots projected to their tips. ``id_query`` and ``search_text`` apply in ``LAST_ACTIVE`` order only; ``local_created_sources`` restricts ``source='local'`` rows to those creating surfaces."""
@@ -540,6 +545,8 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
+    #: Applies in ``LAST_ACTIVE`` order only: a chat is settled while unpinned and no lineage activity postdates ``settled_at``. ``only`` lists by ``settled_at``, newest first.
+    settled: SettledFilter = "include"
 
 
 @dataclass(frozen=True, slots=True)
@@ -860,7 +867,9 @@ class ReplaceSessionConfig:
 
 @dataclass(frozen=True, slots=True)
 class LiveListingRow:
-    """The live listing's columns of one row, with the ``ended_at`` of its local receipt's current target."""
+    """The live listing's columns of one row, with the ``ended_at`` of its local receipt's current target.
+
+    ``last_turn`` is the generation of the last admitted claim to have ended and ``last_turn_outcome`` its stored outcome, both None before one has: a steer handed to a turn and a prompt cancelled while queued are not turns."""
 
     id: SessionId
     source: str
@@ -874,6 +883,8 @@ class LiveListingRow:
     runtime_revision: int
     runtime_generation: int
     target_ended_at: Optional[float]
+    last_turn: Optional[int] = None
+    last_turn_outcome: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)

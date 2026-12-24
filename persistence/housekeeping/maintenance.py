@@ -1,6 +1,6 @@
 """Session maintenance contract: prune, orphan and ghost sweeps, idle archive, logical export and import, foreign import, backend heartbeats and the worktree retention reads.
 
-Every verb is one transaction (the worktree and change-watcher probes are read-only). Composite chores are not verbs: ``session_retention``'s ``run_auto_prune_and_vacuum``, ``run_auto_archive`` and ``archive_sessions``, ``hermes_cli.session_export.assert_exports_safe`` and lineage adoption are helpers outside the store that call these verbs; the plugin hook, retired-media collection and transcript-file removal after a delete run in ``after_sessions_removed`` over the ids a verb returns.
+Every verb is one transaction (the worktree and change-watcher probes are read-only). Composite chores are not verbs: ``session_retention``'s ``run_auto_prune_and_vacuum``, ``run_auto_archive``, ``run_auto_settle`` and ``archive_sessions``, ``hermes_cli.session_export.assert_exports_safe`` and lineage adoption are helpers outside the store that call these verbs; the plugin hook, retired-media collection and transcript-file removal after a delete run in ``after_sessions_removed`` over the ids a verb returns.
 
 Prune selection: ``older_than_days`` becomes ``last_active_before = now - days * 86400`` unless the criteria set ``last_active_before`` or ``started_before``; a negative value is a ``ValueError``. Only ended rows match unless ``include_open``. Recency (``last_active``) is the freshest of ``last_activity_at`` and the newest stored message timestamp, and ``started_at`` only when the row has neither. ``last_active_before`` also requires an orphan-swept row (``end_reason == ORPHAN_REAP_END_REASON``) to have ended before the cutoff. ``*_like`` filters are case-insensitive substrings, ``provider`` is compared lower-cased, ``cwd_prefix`` is the exact cwd or a path below it, the message bounds read the stored ``message_count``, the token bounds input plus output tokens, the cost bounds the actual cost else the estimate else 0, the tool-call bounds the stored ``tool_call_count``; numeric bounds are inclusive and an empty text filter is unset. ``archived`` is tri-state. Pinned rows, and the unpinned continuations of a pinned segment, are excluded unless ``include_pinned``. ``lineage_tips_only`` drops compression-ended rows and rows titled :data:`~persistence.conversation.sessions.CANONICAL_BOT_CHAT_TITLE`.
 """
@@ -17,6 +17,8 @@ from ..core.identity import JsonValue, SessionId
 
 __all__ = [
     "AUTO_PRUNE_STALE_OPEN_SOURCES",
+    "AUTO_SETTLE_REOPENED_PREFIX",
+    "AUTO_SETTLE_SINCE_KEY",
     "GHOST_SESSION_MIN_AGE",
     "GHOST_SESSION_SOURCE",
     "IMPORT_MAX_MESSAGES_PER_SESSION",
@@ -76,6 +78,12 @@ STALE_OPEN_EMPTY_SOURCES: tuple[str, ...] = ("cron", "kanban", "subagent", "tool
 #: Sources whose stale open rows the automatic prune reaps.
 AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp", "api_server", "subagent", "tool", "recovered")
 
+#: ``state_meta`` key of when the idle settle sweep was switched on; empty while it is off.
+AUTO_SETTLE_SINCE_KEY = "auto_settle.since"
+
+#: ``state_meta`` key prefix (then a session id) of when a settled chat was reopened by hand while the sweep was on.
+AUTO_SETTLE_REOPENED_PREFIX = "auto_settle.reopened."
+
 #: Keyword names the prune filters accept.
 PRUNE_FILTER_NAMES = frozenset({
     "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
@@ -94,7 +102,7 @@ IMPORT_MAX_TOTAL_BYTES = 25 * 1024 * 1024
 SESSION_PROJECTION_FIELDS: tuple[str, ...] = (
     "id", "source", "session_key", "display_name", "model", "parent_session_id", "started_at", "ended_at", "end_reason", "message_count",
     "tool_call_count", "cwd", "git_branch", "git_repo_root", "title", "title_source", "profile_name", "archived", "pinned", "hidden",
-    "last_read_at", "handoff_state", "project_id",
+    "last_read_at", "handoff_state", "project_id", "settled_at",
 )
 
 #: ``state_meta`` key of the session-list revision: one bump per committed change to a projection field.
@@ -256,7 +264,7 @@ class PruneReclaimEstimate:
 
 @dataclass(frozen=True, slots=True)
 class SessionExportRow:
-    """One exported ``sessions`` row: the 66 columns as stored, in table order (``model_config`` and ``origin_json`` are the stored text, flags the stored 0/1). ``system_prompt`` is resolved through the prompt store; ``tool_names`` is resolved by ``export_session`` and the stored hash in ``export_all``. ``last_active`` is set by ``export_all`` only; ``reset_from`` and ``branched_from`` are the ``_reset_from`` / ``_branched_from`` markers lifted out of ``model_config``. ``as_dict()`` is the row dict: an unset extra has no key."""
+    """One exported ``sessions`` row: the 68 columns as stored, in table order (``model_config`` and ``origin_json`` are the stored text, flags the stored 0/1). ``system_prompt`` is resolved through the prompt store; ``tool_names`` is resolved by ``export_session`` and the stored hash in ``export_all``. ``last_active`` is set by ``export_all`` only; ``reset_from`` and ``branched_from`` are the ``_reset_from`` / ``_branched_from`` markers lifted out of ``model_config``. ``as_dict()`` is the row dict: an unset extra has no key."""
 
     id: SessionId
     runtime_revision: int
@@ -325,6 +333,7 @@ class SessionExportRow:
     transcript_revision: int
     prompt_cache_clock: Optional[str]
     project_id: Optional[str]
+    settled_at: Optional[float]
     last_active: Optional[float] = None
     reset_from: Optional[SessionId] = None
     branched_from: Optional[SessionId] = None
@@ -441,6 +450,10 @@ class SessionMaintenance(Protocol):
 
     def auto_archive_lineage(self, session_id: SessionId) -> bool:
         """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. True when the lineage exists."""
+        ...
+
+    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float) -> bool:
+        """The idle sweep's settle of one match: stamp ``settled_at`` across the session's compression lineage, in the write that checks the chat still qualifies, so a change made since the sweep selected it wins. It qualifies while its newest lineage activity is after ``active_after`` and after its last reopen by hand (the ``AUTO_SETTLE_REOPENED_PREFIX`` keys, dropped here) and not after ``idle_before``; no segment is pinned, archived or hidden; it is not unread, nor never tracked as read with a last turn that failed; it is not settled already; and neither the chat nor a subagent it delegated to has a queued, running or unknown admission, a live worker, a live turn lease or compression lock, or (the subagents) activity after ``idle_before``. False without a write otherwise."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:

@@ -332,6 +332,13 @@ class SessionListingMixin:
         stamps = [stamp for sid in self._chain_members(table, row["session_id"]) if (stamp := self._last_active(scope, table[sid])) is not None]
         return max(stamps, default=None)
 
+    def _settled_matches(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: SessionQuery) -> bool:
+        if query.settled == "include":
+            return True
+        last_active = self._effective_last_active(scope, table, row) or row["started_at"]
+        settled = row.get("settled_at") is not None and not row["pinned"] and last_active <= row["settled_at"]
+        return settled == (query.settled == "only")
+
     def list_sessions(
         self,
         query: SessionQuery,
@@ -356,12 +363,13 @@ class SessionListingMixin:
 
         rows = admitted(query)
         if query.order is SessionOrder.LAST_ACTIVE:
-            rows = [row for row in rows if self._chain_matches(table, row, query)]
-            rows.sort(key=lambda row: (*recency_key(self._effective_last_active(scope, table, row)), row["started_at"], row["session_id"]), reverse=True)
+            rows = [row for row in rows if self._chain_matches(table, row, query) and self._settled_matches(scope, table, row, query)]
+            rank = (lambda row: (row["settled_at"],)) if query.settled == "only" else (lambda row: recency_key(self._effective_last_active(scope, table, row)))
+            rows.sort(key=lambda row: (*rank(row), row["started_at"], row["session_id"]), reverse=True)
         else:
             rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         rows = _window(rows, window)
-        if query.include_pinned:
+        if query.include_pinned and query.settled != "only":
             # A pin is an explicit keep: the back-fill ignores the archived filter.
             seen = {row["session_id"] for row in rows}
             pins = [row for row in admitted(dataclasses.replace(query, include_archived=True, archived_only=False)) if row["pinned"] and row["session_id"] not in seen]
@@ -746,6 +754,8 @@ class SessionListingMixin:
         table = self._table(scope)
         snapshot = authority_state(self._backend, scope).snapshot
         rows: dict[SessionId, LiveListingRow] = {}
+        ended = {row["target_session_id"]: row for row in sorted(snapshot["admissions"].values(), key=lambda row: row["seq"])
+                 if row.get("status") == "terminal" and row.get("transcript_mark") is not None}
         for sid in dict.fromkeys(session_ids):
             if sid not in table:
                 continue
@@ -758,6 +768,8 @@ class SessionListingMixin:
                 ended_at=record.ended_at, message_count=record.message_count, model=record.model, hidden=record.hidden,
                 archived=record.archived, runtime_revision=record.runtime_revision, runtime_generation=record.runtime_generation,
                 target_ended_at=target["ended_at"].timestamp() if target is not None and target["ended_at"] is not None else None,
+                last_turn=ended[sid]["generation"] if sid in ended else None,
+                last_turn_outcome=ended[sid]["outcome"] if sid in ended else None,
             )
         pending: dict[SessionId, list[PendingAdmissionRef]] = {}
         wanted = set(session_ids)

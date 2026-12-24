@@ -47,7 +47,7 @@ from hermes_cli.web_server_profiles import (
 from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_count, _session_rows
 from gateway.session_persistence import owner_rule
 from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
-from persistence.conversation.sessions import SessionQuery, SessionWindow
+from persistence.conversation.sessions import SessionQuery, SessionWindow, SettledFilter
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
@@ -598,7 +598,7 @@ def get_profiles_sessions(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, settled: SettledFilter = "include"):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
@@ -612,6 +612,8 @@ def get_profiles_sessions(
         raise HTTPException(status_code=400, detail="archived must be one of: exclude, only, include")
     if order not in ("created", "recent"):
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
+    if settled != "include" and order != "recent":
+        raise HTTPException(status_code=400, detail="settled needs order=recent")
 
     targets = ([_cron_profile_home(profile)] if profile and profile != "all"
                else _profile_targets("GET /api/profiles/sessions"))
@@ -642,14 +644,17 @@ def get_profiles_sessions(
                 home, source=filters["source"], sources=filters["sources"],
                 exclude_sources=filters["exclude_sources"])
             scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
+            # The plain count cannot see lineage activity, so a settled view counts the rows it read.
+            read_whole = row_filter.active or settled != "include"
             rows = _session_rows(
-                store, limit=None if row_filter.active else per_profile, offset=0,
+                store, limit=None if read_whole else per_profile, offset=0, settled=settled,
                 order_by_last_active=order == "recent",
                 # Same SQL-level blob skip as /api/sessions.
                 compact_rows=not full, include_pinned=True, **scoped)
-            if row_filter.active:
+            if read_whole:
                 pinned = _PinnedReach(store, row_filter.owner) if row_filter.exclude_pinned else None
-                rows = [row for row in rows if row_filter.matches(row, pinned)]
+                if row_filter.active:
+                    rows = [row for row in rows if row_filter.matches(row, pinned)]
                 totals[name] = len(rows)
                 merged.extend(_tag_rows(rows, name, now))
                 return
@@ -657,7 +662,8 @@ def get_profiles_sessions(
             merged.extend(_tag_rows(rows, name, now))
         _read_profile_db(name, home, errors, _read)
 
-    sort_key = "last_active" if order == "recent" else "started_at"
+    # The settled page keeps each store's order: by when a chat was settled, newest first.
+    sort_key = "settled_at" if settled == "only" else "last_active" if order == "recent" else "started_at"
     merged.sort(key=lambda s: s.get(sort_key) or s.get("started_at") or 0, reverse=True)
     if archived == "only" and not row_filter.active:
         # Pinned live chats back-fill this view, but cannot consume positions
@@ -684,11 +690,12 @@ def get_profiles_sessions(
 @_sidebar_singleflight_cache(fingerprint=_sidebar_sessions_fingerprint)
 def _sidebar_sessions_payload(
     recents_profile: str = "all", recents_limit: int = 20, recents_exclude: str | None = None,
-    cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None):
+    cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None,
+    settled: SettledFilter = "include"):
     """Batched sidebar session slices (recents / cron / messaging) — one profile-DB open per
     refresh instead of three ``/api/profiles/sessions`` calls. Same row projection and 300s
     active heuristic as the per-slice endpoint; all slices use ``min_messages=1`` /
-    ``archived=exclude`` / recency order.
+    ``archived=exclude`` / recency order. ``settled`` narrows recents and messaging.
 
     ``recents_profile`` scopes the WHOLE payload, not just recents — the sidebar has one
     scope, so a concrete profile must never show another profile's Telegram threads or
@@ -722,7 +729,7 @@ def _sidebar_sessions_payload(
             store, source=source, exclude_sources=exclude or None, limit=cap[key], offset=0,
             min_message_count=1, include_archived=False, archived_only=False,
             order_by_last_active=True, compact_rows=True, include_pinned=True,
-            include_subagents=include_subagents)
+            settled="include" if key == "cron" else settled, include_subagents=include_subagents)
 
     def _build_slices(store, cache_key, recents_subagents):
         # ``usage`` is aggregated in SQL rather than over the recents window: the window is a
@@ -755,7 +762,7 @@ def _sidebar_sessions_payload(
         recents_subagents = subagent_listing_scope(home, exclude_sources=recents_exclude_list or None)
         profile_cache_key = (str(db_path), _sidebar_db_fingerprint(db_path), cap["recents"],
                              tuple(recents_exclude_list), cap["cron"], cap["messaging"],
-                             tuple(messaging_exclude_list), recents_subagents[0])
+                             tuple(messaging_exclude_list), recents_subagents[0], settled)
         slices = _sidebar_profile_cache_get(profile_cache_key)
         if slices is None:
             slices = _read_profile_db(
@@ -827,7 +834,8 @@ def _sidebar_sessions_payload(
 def get_profiles_sessions_sidebar(
     request: Request = None,
     recents_profile: str = "all", recents_limit: int = 20, recents_exclude: str | None = None,
-    cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None):
+    cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None,
+    settled: SettledFilter = "include"):
     """The batched sidebar read with the conditional treatment ``/api/sessions`` gets (#165247).
 
     The payload comes from the singleflight cache, keyed on the query parameters ONLY; the
@@ -838,7 +846,7 @@ def get_profiles_sessions_sidebar(
     body = _sidebar_sessions_payload(
         recents_profile=recents_profile, recents_limit=recents_limit,
         recents_exclude=recents_exclude, cron_limit=cron_limit,
-        messaging_limit=messaging_limit, messaging_exclude=messaging_exclude)
+        messaging_limit=messaging_limit, messaging_exclude=messaging_exclude, settled=settled)
     if request is None:
         return body
     # Function-level import: the same sibling-router pattern files.py uses for

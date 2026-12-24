@@ -1,0 +1,71 @@
+"""Settling a project: the folder keeps its identity, remembers when it was settled, and can be reopened."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+
+import pytest
+
+from hermes_cli import projects_db as pdb
+from tui_gateway import server
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    return home
+
+
+def _call(method, params):
+    resp = server._methods[method](1, params)
+    assert "error" not in resp, resp
+    return resp["result"]
+
+
+def _listed(payload, pid):
+    return next(p for p in payload["projects"] if p["id"] == pid)
+
+
+def test_settling_a_project_is_remembered_and_changes_nothing_else(tmp_path):
+    site = _call("projects.create", {"name": "Site", "folders": [str(tmp_path / "site")], "color": "red"})["project"]
+    other = _call("projects.create", {"name": "Empty", "folders": [str(tmp_path / "empty")]})["project"]
+    assert site["settled_at"] is None
+
+    before = time.time()
+    _call("projects.settle", {"id": site["id"]})
+
+    listed = _call("projects.list", {})
+    settled = _listed(listed, site["id"])
+    assert before <= settled["settled_at"] <= time.time()
+    assert {**settled, "settled_at": None} == site
+    assert _listed(listed, other["id"]) == other
+
+
+def test_reopening_a_project_clears_the_mark(tmp_path):
+    pid = _call("projects.create", {"name": "Site", "folders": [str(tmp_path)]})["project"]["id"]
+    _call("projects.settle", {"id": pid})
+
+    payload = _call("projects.settle", {"id": pid, "reopen": True})
+
+    assert _listed(payload, pid)["settled_at"] is None
+
+
+def test_settling_an_unknown_project_is_refused():
+    assert server._methods["projects.settle"](1, {"id": "nope"})["error"]["code"] == 5062
+
+
+def test_a_store_from_before_settling_gains_the_mark_and_keeps_its_projects(tmp_path):
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as old:
+        old.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,"
+                    " description TEXT, created_at INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0)")
+        old.execute("INSERT INTO projects VALUES ('p_1', 'site', 'Site', NULL, 1, 0)")
+    old.close()
+
+    with pdb.connect_closing(path) as conn:
+        assert pdb.get_project(conn, "p_1").settled_at is None
+        pdb.settle_project(conn, "p_1")
+        assert pdb.get_project(conn, "p_1").settled_at is not None

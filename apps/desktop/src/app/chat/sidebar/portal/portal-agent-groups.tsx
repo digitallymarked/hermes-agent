@@ -49,7 +49,8 @@ import {
   $portalAgentProjects,
   activePortalProjects,
   agentPortalProjectsFor,
-  clearPendingPortalProjectNewChat
+  clearPendingPortalProjectNewChat,
+  portalProjectCacheKey
 } from '@/store/portal-projects'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -99,6 +100,8 @@ interface PortalAgentGroupsProps {
   expanded: Record<string, boolean>
   filtering?: boolean
   hideMessaging?: boolean
+  /** `portalProjectCacheKey` of each settled project: listed on the Settled shelf, not under its agent. */
+  settledProjects?: ReadonlySet<string>
   pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
@@ -670,6 +673,14 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // A card states its chats, never its open unsent drafts: those are views of a
   // draft tab, so counting one would make an agent with no history read "1 chat".
   const storedChatsOf = (agent: SimplifiedAgent) => chatsOf(agent).filter(row => !row.provisional)
+  const listedProjectCount = (agent: SimplifiedAgent) => {
+    const projectOwner = agentOwner(agent)
+
+    return activePortalProjects(agentPortalProjectsFor(allProjects, projectOwner).projects).filter(
+      project => !props.settledProjects?.has(portalProjectCacheKey(projectOwner, project.id))
+    ).length
+  }
+
   const [armedMachine, setArmedMachine] = useState<null | string>(null)
   const machineDragOrigin = useRef<MachineDragOrigin | null>(null)
   const [dragMachine, setDragMachine] = useState<null | string>(null)
@@ -807,7 +818,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           collapsedSessions.length > 0 ||
           Boolean(props.hasMore?.(agent)) ||
           (!props.filtering &&
-            activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 0)
+            listedProjectCount(agent) > 0)
         }
         onNewSessionSplit={props.onNewSessionSplit}
         onOpenAgent={props.onOpenAgent}
@@ -818,7 +829,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         projectCount={
           props.filtering
             ? 0
-            : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length
+            : listedProjectCount(agent)
         }
         viewedAgentKeyOf={viewedAgentKeyOf}
       />

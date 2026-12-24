@@ -8,8 +8,12 @@ import concurrent.futures
 import json
 import os
 import threading
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    from persistence.conversation.sessions import SettledFilter
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -130,6 +134,13 @@ def _(rid, params, pdb, conn) -> dict:
     proj = _require_project(pdb, conn, params)
     updated = pdb.set_project_agents(conn, proj.id, _validated_agents(params) or [])
     return _ok(rid, {"project": updated.to_dict()})  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.settle")
+def _(rid, params, pdb, conn) -> dict:
+    proj = _require_project(pdb, conn, params)
+    (pdb.reopen_project if params.get("reopen") else pdb.settle_project)(conn, proj.id)
+    return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
 
 
 @_projects_method("projects.archive")
@@ -416,7 +427,7 @@ def _project_tree_row(entry) -> dict:
 
 def _project_tree_inputs(
     persistence, session_limit: int | None, *, include_discovered: bool, include_pinned: bool = False,
-    include_preview: bool = True,
+    include_preview: bool = True, settled: SettledFilter = "include",
 ) -> tuple[list[dict], list[dict], list[dict], str | None]:
     """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
     ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
@@ -426,7 +437,7 @@ def _project_tree_inputs(
     rows = persistence.sessions.list_sessions(
         SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
                      exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
-                     include_pinned=include_pinned),
+                     include_pinned=include_pinned, settled=settled),
         SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
     sessions = [_project_tree_row(r) for r in rows]
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
@@ -516,13 +527,14 @@ def _build_project_tree(
     db, *, preview_limit: int, hydrate: bool, session_limit: int | None, include_discovered: bool, persistence=None,
     only_project_id: str | None = None, include_pinned: bool = False, include_lane_counts: bool = False,
     collect_sessions: dict | None = None, fetched_count_out: list[int] | None = None, include_preview: bool = True,
+    settled: SettledFilter = "include",
 ) -> tuple[dict, str | None]:
     """Gather inputs and run the one authoritative builder. Returns (tree, active_id)."""
     from tui_gateway import project_tree
     with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as persistence:
         sessions, projects, discovered, active_id = _project_tree_inputs(
             persistence, session_limit, include_discovered=include_discovered, include_pinned=include_pinned,
-            include_preview=include_preview)
+            include_preview=include_preview, settled=settled)
     if fetched_count_out is not None:
         fetched_count_out[:] = [len(sessions)]
     # build_tree also resolves declared project folders and discovered roots — warm them too.

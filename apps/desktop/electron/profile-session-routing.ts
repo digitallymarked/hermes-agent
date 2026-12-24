@@ -1,5 +1,5 @@
 import { mapWithConcurrency } from './map-with-concurrency'
-import { deriveProfilesTruncated } from './session-slice-assembly'
+import { deriveProfilesTruncated, sessionListSortField } from './session-slice-assembly'
 
 export interface SessionListResponse {
   sessions: unknown[]
@@ -324,6 +324,13 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
 
   if (messagingExclude) {
     messaging.set('exclude_sources', messagingExclude)
+  }
+
+  const settled = searchParams.get('settled')
+
+  if (settled) {
+    recents.set('settled', settled)
+    messaging.set('settled', settled)
   }
 
   return {
@@ -1591,7 +1598,7 @@ async function readProfileSessionRows(
 async function allProfilesSessionList(url: URL, profiles: readonly string[], fetchPage: FetchProfilePage) {
   const limit = Math.max(0, Number(url.searchParams.get('limit') ?? 20) || 0)
   const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
-  const created = url.searchParams.get('order') === 'created'
+  const field = sessionListSortField(url.searchParams)
   const reads = await readEachProfile(profiles, profile => readProfileSessionRows(url, profile, limit + offset, fetchPage))
 
   const rows: unknown[] = []
@@ -1612,7 +1619,7 @@ async function allProfilesSessionList(url: URL, profiles: readonly string[], fet
     errors.push(...(errorsOf(read.data) ?? []))
   }
 
-  const key = created ? (row: any) => Number(row?.started_at || 0) : recencyOf
+  const key = field === 'last_active' ? recencyOf : (row: any) => Number(row?.[field] || 0)
 
   return {
     sessions: sortedWindow(rows, key, offset, limit),

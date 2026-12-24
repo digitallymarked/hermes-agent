@@ -3103,6 +3103,24 @@
       }
     },
     {
+      "name": "projects.settle",
+      "summary": "Settle (or with ``reopen`` bring back) a project; its chats are settled on their own. Answers the full listing.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsSettleParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsPayload"
+        }
+      }
+    },
+    {
       "name": "projects.tree",
       "summary": "Project \u2192 repo \u2192 lane overview with counts and a few preview sessions per project.",
       "params": [
@@ -14127,6 +14145,11 @@
           "project_sessions_paging": {
             "default": false,
             "title": "Project Sessions Paging",
+            "type": "boolean"
+          },
+          "session_settling": {
+            "default": false,
+            "title": "Session Settling",
             "type": "boolean"
           },
           "device_bridge": {
@@ -36312,6 +36335,18 @@
             "title": "Archived",
             "type": "boolean"
           },
+          "settled_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Settled At"
+          },
           "created_at": {
             "title": "Created At",
             "type": "integer"
@@ -37476,6 +37511,22 @@
             ],
             "default": null,
             "title": "Pinned Ids"
+          },
+          "settled": {
+            "anyOf": [
+              {
+                "enum": [
+                  "include",
+                  "exclude"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Settled"
           }
         },
         "required": [
@@ -37655,6 +37706,37 @@
         "title": "ProjectsSetAgentsParams",
         "type": "object"
       },
+      "ProjectsSettleParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reopen": {
+            "default": false,
+            "title": "Reopen",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ProjectsSettleParams",
+        "type": "object"
+      },
       "ProjectsTreeParams": {
         "additionalProperties": false,
         "properties": {
@@ -37720,6 +37802,22 @@
             ],
             "default": null,
             "title": "Pinned Ids"
+          },
+          "settled": {
+            "anyOf": [
+              {
+                "enum": [
+                  "include",
+                  "exclude"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Settled"
           }
         },
         "title": "ProjectsTreeParams",
@@ -42164,6 +42262,29 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "turn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn"
+          },
+          "turn_outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TurnOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -53497,6 +53618,15 @@
         ],
         "title": "TranscriptMessage",
         "type": "object"
+      },
+      "TurnOutcome": {
+        "enum": [
+          "completed",
+          "failed",
+          "interrupted"
+        ],
+        "title": "TurnOutcome",
+        "type": "string"
       },
       "TurnStatus": {
         "description": "``prompt_turn._result_status``.",

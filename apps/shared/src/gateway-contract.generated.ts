@@ -2262,6 +2262,7 @@ export interface ClientCapabilitiesResult {
   client_activity?: boolean
   client_activity_connection?: boolean
   project_sessions_paging?: boolean
+  session_settling?: boolean
   device_bridge?: boolean
   device_bridge_profiles?: boolean
   device_bridge_connections?: boolean
@@ -2840,6 +2841,7 @@ export interface ProjectInfo {
   board_slug?: string | null
   primary_path?: string | null
   archived?: boolean
+  settled_at?: number | null
   created_at: number
   folders?: ProjectFolder[]
   agents?: string[] | null
@@ -2902,6 +2904,11 @@ export interface ProjectsArchiveParams {
   profile?: string | null
   id: string
   restore?: boolean
+}
+export interface ProjectsSettleParams {
+  profile?: string | null
+  id: string
+  reopen?: boolean
 }
 /** The full set of agents (profiles) the project should be shared with; never empty. */
 export interface ProjectsSetAgentsParams {
@@ -2979,6 +2986,7 @@ export interface ProjectsTreeParams {
   session_limit?: number | null
   per_project_limit?: number | null
   pinned_ids?: string[] | null
+  settled?: 'include' | 'exclude' | null
 }
 export interface ProjectsTreeResult {
   projects: ProjectTreeNode[]
@@ -3064,6 +3072,7 @@ export interface ProjectsProjectSessionsParams {
   limit?: number | null
   cursor?: string | null
   pinned_ids?: string[] | null
+  settled?: 'include' | 'exclude' | null
 }
 export interface ProjectsProjectSessionsResult {
   project?: ProjectTreeNode | null
@@ -3861,8 +3870,11 @@ export interface SessionActiveItem {
   started_at: number
   status: LiveSessionStatus
   title: string
+  turn?: number | null
+  turn_outcome?: TurnOutcome | null
 }
 export type LiveSessionStatus = 'idle' | 'starting' | 'waiting' | 'working' | 'streaming' | 'resuming'
+export type TurnOutcome = 'completed' | 'failed' | 'interrupted'
 /** ``session_id`` is the STORED id. */
 export interface SessionDeleteParams {
   session_id: string
@@ -7516,6 +7528,8 @@ export interface RpcMethods {
   'projects.set_agents': { params: ProjectsSetAgentsParams; result: ProjectResult }
   /** Make one attached folder the project's primary path. */
   'projects.set_primary': { params: ProjectFolderParams; result: ProjectResult }
+  /** Settle (or with ``reopen`` bring back) a project; its chats are settled on their own. Answers the full listing. */
+  'projects.settle': { params: ProjectsSettleParams; result: ProjectsPayload }
   /** Project → repo → lane overview with counts and a few preview sessions per project. */
   'projects.tree': { params: ProjectsTreeParams; result: ProjectsTreeResult }
   /** Patch a project's display fields; answers the refreshed project. */
@@ -7897,6 +7911,7 @@ export const RPC_METHODS = [
   'projects.set_active',
   'projects.set_agents',
   'projects.set_primary',
+  'projects.settle',
   'projects.tree',
   'projects.update',
   'prompt.background',

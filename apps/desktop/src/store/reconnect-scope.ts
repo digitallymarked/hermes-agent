@@ -1,4 +1,9 @@
 import { backendScopePrefix } from '@hermes/shared'
+import { atom } from 'nanostores'
+
+/** Ticks once a live-status answer has settled the turns a reconnect parked. One let go in the chat being
+ *  read lights no dot, so this is how the Inbox's Working dock (inbox-turns.ts) hears of it. */
+export const $parkedReconnectsAnsweredTick = atom(0)
 
 export type ReconcileBusyReconnectScope =
   | string

@@ -37,6 +37,19 @@ export function searchResultToSession(result: SessionSearchResult): SessionInfo 
     source: result.source ?? null,
     started_at: ts,
     title: result.title?.trim() || null,
-    tool_call_count: 0
+    tool_call_count: 0,
+    // Only a paged answer files its hits: absent must stay absent, which reads as "no opinion".
+    ...(result.project_id === undefined
+      ? {}
+      : {
+          _branched_from: result._branched_from,
+          _reset_from: result._reset_from,
+          cwd: result.cwd ?? null,
+          git_repo_root: result.git_repo_root,
+          parent_session_id: result.parent_session_id,
+          pinned: result.pinned,
+          project_id: result.project_id,
+          settled_at: result.settled_at
+        })
   }
 }

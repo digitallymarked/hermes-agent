@@ -595,6 +595,7 @@ export interface HermesConfig {
   }
   desktop?: {
     font_family?: string
+    inbox_sidebar?: boolean
     repo_scan_enabled?: boolean
     repo_scan_roots?: string[]
     repo_scan_exclude_paths?: string[]
@@ -763,6 +764,8 @@ export interface SessionInfo {
    *  explicitly marked unread or a response arrived after it was last read.
    *  Undefined against a backend predating the flag; treat as read. */
   unread?: boolean
+  /** When the user settled the chat (epoch seconds); null when not. Later activity or a pin makes it active again. */
+  settled_at?: null | number
   preview: null | string
   source: null | string
   started_at: number
@@ -1531,9 +1534,20 @@ export interface SessionSearchResult {
    *  owning profile — the one a synthesized row's actions must route to.
    *  Older gateways omit it; callers fall back to the requested scope. */
   profile?: string | null
+  /** What files the hit like a listed row. Sent only with a paged answer. */
+  _branched_from?: null | string
+  _reset_from?: null | string
+  cwd?: null | string
+  git_repo_root?: null | string
+  parent_session_id?: null | string
+  pinned?: boolean
+  project_id?: null | string
+  settled_at?: null | number
 }
 
 export interface SessionSearchResponse {
+  /** Whether matches remain past this page. Absent from a backend that does not page. */
+  has_more?: boolean
   results: SessionSearchResult[]
 }
 

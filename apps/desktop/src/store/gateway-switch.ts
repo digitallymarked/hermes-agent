@@ -42,6 +42,7 @@ import {
 } from '@/store/session'
 import { clearAllSessionControl } from '@/store/session-control'
 import { resetSessionPinMirror } from '@/store/session-pin-sync'
+import { resetSettledSessions } from '@/store/session-settled'
 import { clearAllSessionStates } from '@/store/session-states'
 import { resetSidebarSnapshotLiveState } from '@/store/sidebar-snapshot'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
@@ -240,6 +241,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // would ride the new connection (and could hit an unrelated same-id copy),
   // so drop the entry and its toast with the rest of that backend's state.
   resetArchiveUndoHistory()
+  resetSettledSessions()
   resetProviderAuthHealthForGatewaySwitch()
   clearNotifications()
   // Project ids belong to the outgoing backend's projects.db; a scope left

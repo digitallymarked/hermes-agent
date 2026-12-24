@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type DragEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { $contextMenu } from '@/app/context-menu/store'
@@ -18,7 +18,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
-import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
+import { Check, ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -27,7 +27,7 @@ import { confirm } from '@/store/confirm'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { notify } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import {
   $portalProjectOrderByAgent,
   moveProjectOrder,
@@ -50,6 +50,7 @@ import {
   ownerSupportsProjectMembership,
   PORTAL_PROJECT_NAME_MAX,
   type PortalProject,
+  portalProjectCacheKey,
   setPortalProjectExpanded
 } from '@/store/portal-projects'
 import { $portalProjectImporting, importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
@@ -84,7 +85,9 @@ import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-col
 import { useCollapsedLiveSummary } from './portal-live-mark'
 import { buildProjectWorktreeTags, type PortalWorktreeTags } from './portal-project-worktree-tags'
 import { usePortalProjectsCopy } from './portal-projects-copy'
+import { usePortalSettleCopy } from './portal-settle-copy'
 import { agentsOnMachine, backendProfileOf, isSharedProject, ShareAgentsDialog } from './portal-share-agents'
+import { settleProject } from './settle-actions'
 
 /** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
 const PROJECT_DRAG_TYPE = 'application/x-hermes-portal-project'
@@ -117,6 +120,7 @@ interface ProjectRowProps {
   roster: readonly SimplifiedAgent[]
   searching: boolean
   sessions: SessionInfo[]
+  settled: boolean
   worktreeTags?: PortalWorktreeTags
   open: boolean
   onToggleOpen: () => void
@@ -149,11 +153,52 @@ interface PortalProjectMenuProps {
   onMove?: (delta: -1 | 1) => void
   onRequestDelete: () => void
   onRequestRename: () => void
+  /** Absent for a project that is already settled, which a search still lists. */
+  onSettle?: () => void
   onShare: () => void
   shareable: boolean
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   owner: AgentSidebarOwner
   project: PortalProject
+}
+
+/** Settle project, always on the row so it is one click away; the project menu carries it too. */
+function SettleProjectButton({ busy, name, onSettle }: { busy: boolean; name: string; onSettle: () => void }) {
+  const copy = usePortalSettleCopy()
+  const ref = useRef<HTMLButtonElement>(null)
+
+  // Settling takes the row away: a keyboard user goes on from the neighbouring project, not the page's top.
+  useLayoutEffect(() => {
+    const button = ref.current
+
+    return () => {
+      if (button?.matches(':focus-visible')) {
+        const group = button.closest('.portal-project-group')
+        const neighbour = group?.nextElementSibling ?? group?.previousElementSibling
+        neighbour?.querySelector<HTMLElement>('.portal-project-row')?.focus()
+      }
+    }
+  }, [])
+
+  return (
+    <Tip label={copy.settleProject}>
+      <Button
+        aria-disabled={busy || undefined}
+        aria-label={`${copy.settleProject}: ${name}`}
+        className="portal-project-action-btn portal-project-settle"
+        // Its own drag source, which goes nowhere: otherwise a drag from here picks up the row.
+        draggable
+        // The next project moves up under the pointer, so a double click must not settle that one too.
+        onClick={event => event.detail < 2 && onSettle()}
+        onDragStart={event => event.preventDefault()}
+        ref={ref}
+        size="icon-xs"
+        variant="ghost"
+      >
+        <Check aria-hidden />
+      </Button>
+    </Tip>
+  )
 }
 
 /** Shared project actions for both the ⋯ dropdown and the row's right-click menu. */
@@ -166,6 +211,7 @@ function PortalProjectMenuItems({
   onMove,
   onRequestDelete,
   onRequestRename,
+  onSettle,
   onShare,
   shareable,
   onStartChat,
@@ -175,6 +221,7 @@ function PortalProjectMenuItems({
   const { t } = useI18n()
   const p = t.sidebar.projects
   const copy = usePortalProjectsCopy()
+  const settleCopy = usePortalSettleCopy()
   const activeProjectId = useStore($activeProjectId)
 
   return (
@@ -183,6 +230,12 @@ function PortalProjectMenuItems({
         <Plus aria-hidden className="size-3.5" />
         {copy.newChat}
       </kit.Item>
+      {onSettle && (
+        <kit.Item onSelect={onSettle}>
+          <Codicon aria-hidden name="check-all" size="0.875rem" />
+          {settleCopy.settleProject}
+        </kit.Item>
+      )}
       <kit.Separator />
       {project.path ? (
         <>
@@ -574,6 +627,7 @@ function PortalProjectRow({
   roster,
   searching,
   sessions,
+  settled,
   worktreeTags,
   onNewSessionSplit,
   dragging = false,
@@ -599,6 +653,9 @@ function PortalProjectRow({
   const [shareOpen, setShareOpen] = useState(false)
   const [sharedDeleteOpen, setSharedDeleteOpen] = useState(false)
   const suppressCloseFocusRef = useRef(false)
+  const settlingRef = useRef(false)
+  const [settling, setSettling] = useState(false)
+  const settleCopy = usePortalSettleCopy()
 
   const machineAgents = agentsOnMachine(roster.length ? roster : [agent], owner.connectionId)
   const shareable = Boolean(project.backend) && Array.isArray(project.agents) && machineAgents.length >= 2
@@ -697,6 +754,26 @@ function PortalProjectRow({
     notify({ durationMs: 2_000, kind: 'success', message: project.path, title: t.common.copied })
   }
 
+  const settleThisProject = async () => {
+    const onError = (error: unknown) => notifyError(error, t.errors.genericFailure)
+
+    if (settlingRef.current) {
+      return
+    }
+
+    settlingRef.current = true
+    setSettling(true)
+
+    try {
+      await settleProject(owner, project, sessions, settleCopy, onError)
+    } catch (error) {
+      onError(error)
+    } finally {
+      settlingRef.current = false
+      setSettling(false)
+    }
+  }
+
   const confirmDelete = async () => {
     deletePortalProjectSynced(owner, project)
     notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
@@ -754,6 +831,7 @@ function PortalProjectRow({
     onMove,
     onRequestDelete: requestDelete,
     onRequestRename: requestRename,
+    onSettle: settled ? undefined : () => void settleThisProject(),
     onShare: () => setShareOpen(true),
     onStartChat: startChatInProject,
     owner,
@@ -814,6 +892,9 @@ function PortalProjectRow({
               </Tip>
               <PortalProjectMenu {...menuProps} />
             </div>
+          )}
+          {!renaming && menuProps.onSettle && (
+            <SettleProjectButton busy={settling} name={project.name} onSettle={menuProps.onSettle} />
           )}
         </div>
       </ActionsContextMenu>
@@ -898,6 +979,8 @@ export interface PortalAgentProjectsProps {
   projectLoading?: ReadonlyMap<string, boolean>
   projectLoadingMore?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
+  /** `portalProjectCacheKey` of each settled project. */
+  settledProjects?: ReadonlySet<string>
   searching: boolean
   renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
 }
@@ -946,7 +1029,8 @@ export function PortalAgentProjects({
   projects,
   renderChats,
   searching,
-  sessionsByProject
+  sessionsByProject,
+  settledProjects
 }: PortalAgentProjectsProps) {
   const expanded = useStore($portalProjectExpanded)
   const projectOrder = useStore($portalProjectOrderByAgent)
@@ -1028,7 +1112,7 @@ export function PortalAgentProjects({
         const target = event.target as HTMLElement
 
         // The row's verbs and its chats are not drag handles.
-        if (target.closest('.portal-project-actions, .portal-project-chats')) {
+        if (target.closest('.portal-project-actions, .portal-project-settle, .portal-project-chats')) {
           event.preventDefault()
 
           return
@@ -1147,6 +1231,7 @@ export function PortalAgentProjects({
             roster={agentRoster ?? [agent]}
             searching={searching}
             sessions={chats}
+            settled={Boolean(settledProjects?.has(portalProjectCacheKey(owner, project.id)))}
             worktreeTags={worktreeTagsByProject.get(project.id)}
           />
         )

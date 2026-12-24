@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Optional
 
-from persistence.conversation.sessions import SessionCountQuery
+from persistence.conversation.sessions import SessionCountQuery, SettledFilter
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -502,11 +502,12 @@ def _session_count(store, **filters) -> int:
 
 
 def _session_rows(store, *, limit: Optional[int], offset: int = 0, order_by_last_active: bool = False,
-                  compact_rows: bool = False, include_pinned: bool = False, **filters) -> list:
+                  compact_rows: bool = False, include_pinned: bool = False, settled: SettledFilter = "include",
+                  **filters) -> list:
     """The listing's row dicts on the storage handle ``store`` for :func:`_listing_filters`' ``filters``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
 
-    query = SessionQuery(**_listing_filters(**filters), include_pinned=include_pinned,
+    query = SessionQuery(**_listing_filters(**filters), include_pinned=include_pinned, settled=settled,
                          order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT)
     entries = store.sessions.list_sessions(query, SessionWindow(limit=limit, offset=offset), compact_rows=compact_rows)
     return [entry.as_list_row() for entry in entries]
@@ -520,7 +521,7 @@ _last_auto_archive_check: dict[str, float] = {}
 
 
 def _maybe_auto_archive_for_profile(profile: Optional[str]) -> None:
-    """Config-gated owner-lifetime maintenance, never invoked by browsing.
+    """Config-gated owner-lifetime maintenance (auto-archive and the idle settle), never invoked by browsing.
 
     The standalone serve ticker maintains its own profile; a composed HTTP
     listener relies on its gateway owner's startup and housekeeping hooks.
@@ -546,7 +547,9 @@ def _maybe_auto_archive_for_profile(profile: Optional[str]) -> None:
             cfg = (_load_full_config().get("sessions") or {})
         finally:
             reset_hermes_home_override(_home_token)
-        if not cfg.get("auto_archive", False):
+        from session_retention import auto_settle_days, auto_settle_due, run_auto_archive, run_auto_settle
+
+        if not (cfg.get("auto_archive", False) or auto_settle_due(profile_home, cfg)):
             return
         from hermes_cli.profiles import _check_gateway_running
 
@@ -561,13 +564,14 @@ def _maybe_auto_archive_for_profile(profile: Optional[str]) -> None:
         if _check_gateway_running(profile_home):
             return
         from persistence_assembly import open_persistence, profile_scope
-        from session_retention import run_auto_archive
 
         store = open_persistence(profile_scope(home=profile_home))
         try:
-            run_auto_archive(
-                store, idle_days=float(cfg.get("auto_archive_days", 3)),
-                min_interval_hours=int(cfg.get("min_interval_hours", 24)))
+            if cfg.get("auto_archive", False):
+                run_auto_archive(
+                    store, idle_days=float(cfg.get("auto_archive_days", 3)),
+                    min_interval_hours=int(cfg.get("min_interval_hours", 24)))
+            run_auto_settle(store, auto_settle_days(cfg))
         finally:
             store.close()
     except Exception as exc:

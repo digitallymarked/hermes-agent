@@ -10,6 +10,7 @@ import {
   mergeBackendPortalProjects,
   type PortalProject
 } from '@/store/portal-projects'
+import { setPortalProjectSettledSynced } from '@/store/portal-projects-settle'
 import { removePortalProjectAgentSynced, setPortalProjectAgentsSynced } from '@/store/portal-projects-sync'
 
 const requestGatewayForAgent = vi.fn()
@@ -88,6 +89,50 @@ describe('setPortalProjectAgentsSynced', () => {
         expect.anything()
       )
     )
+  })
+})
+
+describe('setPortalProjectSettledSynced', () => {
+  const listed = (settled_at: null | number) => ({
+    projects: [
+      {
+        agents: ['default', 'ops'],
+        created_at: 1,
+        id: 'p_shared',
+        name: 'Shared',
+        primary_path: '/srv/shared',
+        settled_at
+      }
+    ]
+  })
+
+  it.each([
+    ['settling', true, 50],
+    ['reopening', false, null]
+  ])('%s a shared project reads it again for the agents it is shared with', async (_name, settled, settledAt) => {
+    mergeBackendPortalProjects(owner, listed(settled ? null : 50).projects)
+    requestGatewayForAgent.mockResolvedValue(listed(settledAt))
+
+    await setPortalProjectSettledSynced(owner, project(['default', 'ops']), settled)
+
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects[0].settledAt).toBe(settledAt ?? undefined)
+    await vi.waitFor(() =>
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'ops',
+        'projects.list',
+        { profile: 'ops' },
+        expect.anything()
+      )
+    )
+  })
+
+  it('reads nothing again for a project of one agent', async () => {
+    requestGatewayForAgent.mockResolvedValue({ projects: [] })
+
+    await setPortalProjectSettledSynced(owner, project(['default']), true)
+
+    expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
   })
 })
 

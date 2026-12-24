@@ -241,6 +241,13 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // from an editable target, so the input keeps its own text undo. Ships bound
   // (unlike `session.archive`) because undo is the safety net, not the action.
   { id: 'session.undoArchive', category: 'session', defaults: ['mod+z'], editableTargetPolicy: 'never' },
+  // The Inbox: settle or reopen its picked chats, else the row with the focus; and take the last settle
+  // back. Both ship unbound, as `session.archive` does: a bare letter would hijack type-to-focus,
+  // ⌘/Ctrl+E and its Shift form are a browser tab's own, and ⌘Z is the archive undo's down to the
+  // native Edit menu. They never fire while typing, and decline (`passthrough`) when the Inbox has
+  // nothing to act on, so a chord shared with another action still reaches it.
+  { id: 'session.settle', category: 'session', defaults: [], editableTargetPolicy: 'never', passthrough: true },
+  { id: 'session.undoSettle', category: 'session', defaults: [], editableTargetPolicy: 'never', passthrough: true },
   // ⌘⇧B — "b" for branch: spin up a new git worktree from the active repo.
   { id: 'workspace.newWorktree', category: 'session', defaults: ['mod+shift+b'] },
   // ⌘O — the editor-standard "open folder" chord (VS Code ⌘O, Zed's

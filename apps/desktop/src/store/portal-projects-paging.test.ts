@@ -14,7 +14,7 @@ const gatewayMock = vi.hoisted(() => ({
   activeGateway: vi.fn(),
   activeGatewayConnectionId: vi.fn<() => null | string>(() => 'local'),
   ensureActiveGatewayOpen: vi.fn(),
-  gatewayRouteState: vi.fn<() => { gateway: { projectSessionsPaging?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
+  gatewayRouteState: vi.fn<() => { gateway: { projectSessionsPaging?: boolean; sessionSettling?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
     gateway: null,
     open: false
   })),
@@ -58,6 +58,7 @@ import {
 } from '@/store/portal-projects'
 import {
   fetchPortalProjectSessions,
+  listPortalProjectChats,
   loadMorePortalProjectSessions,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
@@ -137,6 +138,84 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
   afterEach(() => {
     $connectionsRegistry.set(null)
     $connection.set(null)
+  })
+
+  describe('settled chats', () => {
+    const settlingGateway = () =>
+      gatewayMock.gatewayRouteState.mockReturnValue({
+        gateway: { projectSessionsPaging: true, sessionSettling: true, waitForCapabilities: async () => undefined },
+        open: true
+      })
+    const page = (rows: SessionInfo[], nextCursor: null | string, shelfSessions: SessionInfo[] = []) => ({
+      project: {
+        hasMore: nextCursor !== null,
+        id: 'p_big',
+        nextCursor,
+        repos: [{ groups: [{ id: 'main', sessions: rows }] }],
+        shelfSessions
+      }
+    })
+
+    it('lists every open chat of a project across its pages', async () => {
+      settlingGateway()
+      gatewayMock.requestGatewayForAgent
+        .mockResolvedValueOnce(page([makeSession('s-3', 30), makeSession('s-2', 20)], 'cur-1', [makeSession('s-1', 10)]))
+        .mockResolvedValueOnce(page([makeSession('s-1', 10), makeSession('s-0', 5)], null))
+
+      const rows = await listPortalProjectChats(owner, 'p_big')
+
+      expect(rows.map(row => row.id).sort()).toEqual(['s-0', 's-1', 's-2', 's-3'])
+      expect(rows.every(row => row.profile === 'default')).toBe(true)
+      expect(gatewayMock.requestGatewayForAgent.mock.calls.map(call => call[3])).toEqual([
+        expect.objectContaining({ project_id: 'p_big', settled: 'exclude' }),
+        expect.objectContaining({ cursor: 'cur-1', project_id: 'p_big', settled: 'exclude' })
+      ])
+    })
+
+    it('leaves settled chats out of the project reads, but never sends the key to a backend that refuses it', async () => {
+      gatewayMock.requestGatewayForAgent.mockResolvedValue({ project: null, projects: [] })
+      await syncPortalAgentProjects(owner)
+      await fetchPortalProjectSessions(owner, 'p_big', { force: true })
+      expect(gatewayMock.requestGatewayForAgent.mock.calls.some(call => 'settled' in call[3])).toBe(false)
+
+      gatewayMock.requestGatewayForAgent.mockClear()
+      settlingGateway()
+      await syncPortalAgentProjects(owner)
+      await fetchPortalProjectSessions(owner, 'p_big', { force: true })
+      const reads = gatewayMock.requestGatewayForAgent.mock.calls.filter(call => call[2] !== 'projects.list')
+      expect(reads.map(call => [call[2], call[3].settled])).toEqual([
+        ['projects.tree', 'exclude'],
+        ['projects.project_sessions', 'exclude']
+      ])
+    })
+  })
+
+  it('counts a loaded chat older than the first page once: the backend total already has it', () => {
+    const chats = Array.from({ length: 31 }, (_, i) => makeSession(`s-${i}`, 1_700_000_000 - i * 10))
+    const page = chats.slice(0, 25)
+    const count = (loaded: SessionInfo[]) => {
+      applyBackendProjectTreeCounts(owner, [
+        { hasMore: true, id: 'p_big', nextCursor: 'c', previewSessions: page, sessionCount: 31, sessionIds: page.map(s => s.id) }
+      ])
+
+      return mergePortalProjectView({
+        agentProjects: $portalAgentProjects.get()[agentSidebarKey(owner)],
+        allAgentSessionsById: new Map(loaded.map(row => [row.id, row])),
+        archivedIds: new Set(),
+        backendEntry: $portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')],
+        backendSupportsProjectId: true,
+        isPinned: () => false,
+        loadedProjectSessions: loaded,
+        owner,
+        project,
+        removedIds: new Set(),
+        searching: false
+      }).count
+    }
+
+    expect(count(chats)).toBe(31)
+    expect(count(chats.map(row => ({ ...row, is_active: true })))).toBe(31)
+    expect(count([makeSession('just-started', 1_700_000_500), ...chats])).toBe(32)
   })
 
   it('keeps exact total count (80) on an expanded paged project with 25 loaded rows and surfaces running shelf items when filtering', () => {

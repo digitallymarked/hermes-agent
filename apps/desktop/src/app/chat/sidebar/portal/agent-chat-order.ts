@@ -11,7 +11,8 @@ export type TurnActivity = ReadonlyMap<SessionInfo, TurnRank>
 
 const activity = (row: SessionInfo) => (row.last_active ?? row.started_at) * 1000
 
-function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
+/** When a chat was last active (epoch ms), as the Updated order ranks it. */
+export function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
   const at = turns?.get(row)?.activity
 
   return at === undefined ? activity(row) : at * 1000

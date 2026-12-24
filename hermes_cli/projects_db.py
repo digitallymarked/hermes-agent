@@ -155,7 +155,7 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
             if conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone() is None:
                 conn.execute(
                     "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
-                    "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "primary_path, created_at, archived, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         pid, _migration_slug(conn, str(_legacy_value(row, "slug") or "project"), profile),
                         row["name"] or pid,
@@ -164,6 +164,7 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
                         _legacy_value(row, "primary_path"),
                         int(_legacy_value(row, "created_at") or now),
                         int(_legacy_value(row, "archived") or 0),
+                        _legacy_value(row, "settled_at"),
                     ),
                 )
             conn.execute(
@@ -224,7 +225,8 @@ CREATE TABLE IF NOT EXISTS projects (
     board_slug    TEXT,
     primary_path  TEXT,
     created_at    INTEGER NOT NULL,
-    archived      INTEGER NOT NULL DEFAULT 0
+    archived      INTEGER NOT NULL DEFAULT 0,
+    settled_at    REAL
 );
 
 CREATE TABLE IF NOT EXISTS project_folders (
@@ -359,6 +361,8 @@ def connect(
             for col in _OPTIONAL_PROJECT_COLUMNS:
                 if col not in cols:
                     _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
+            if "settled_at" not in cols:
+                _add_column_if_missing(conn, "projects", "settled_at", "settled_at REAL")
             _INITIALIZED_PATHS.add(resolved)
         _backfill_legacy_rows(conn)
         if migrate:
@@ -404,12 +408,13 @@ class Project:
     board_slug: Optional[str] = None
     primary_path: Optional[str] = None
     archived: bool = False
+    settled_at: Optional[float] = None
     folders: list[ProjectFolder] = field(default_factory=list)
     agents: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
-        return {**d, "archived": bool(self.archived), "created_at": self.created_at,
+        return {**d, "archived": bool(self.archived), "settled_at": self.settled_at, "created_at": self.created_at,
                 "folders": [f.to_dict() for f in self.folders], "agents": list(self.agents)}
 
 
@@ -432,6 +437,7 @@ def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
     return Project(
         id=row["id"], slug=row["slug"], name=row["name"], created_at=row["created_at"],
         archived=bool(row["archived"]) if "archived" in keys else False,
+        settled_at=row["settled_at"] if "settled_at" in keys else None,
         folders=[ProjectFolder(r["path"], r["label"], bool(r["is_primary"]), r["added_at"]) for r in folders],
         agents=_project_agents(conn, row["id"]),
         **{f: row[f] for f in _OPTIONAL_ROW_FIELDS if f in keys},
@@ -838,6 +844,20 @@ def restore_project(conn: sqlite3.Connection, project_id: str, *, profile: Optio
     return _execute_rowcount(conn, "UPDATE projects SET archived = 0 WHERE id = ?", (project_id,)) > 0
 
 
+def settle_project(conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None) -> bool:
+    """Mark the project as done for now. A watermark like ``sessions.settled_at``: the sidebar shows the
+    project again once one of its chats is open or was active after it."""
+    if get_project(conn, project_id, profile=profile) is None:
+        return False
+    return _execute_rowcount(conn, "UPDATE projects SET settled_at = ? WHERE id = ?", (time.time(), project_id)) > 0
+
+
+def reopen_project(conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None) -> bool:
+    if get_project(conn, project_id, profile=profile) is None:
+        return False
+    return _execute_rowcount(conn, "UPDATE projects SET settled_at = NULL WHERE id = ?", (project_id,)) > 0
+
+
 def delete_project(conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None) -> bool:
     """Hard-delete a project and its folders/agent links (cascade). Clears a stale legacy
     ``active_id`` mirror so older readers never point at a vanished project."""
@@ -942,9 +962,10 @@ def clone_profile_projects(source: Path, staging: Path, *, keep_ids: bool = Fals
             pid = project.id if keep_ids else "p_" + secrets.token_hex(4)
             dst.execute(
                 "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
-                "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "primary_path, created_at, archived, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pid, project.slug, project.name, project.description, project.icon, project.color,
-                 project.board_slug, project.primary_path, project.created_at, project.archived),
+                 project.board_slug, project.primary_path, project.created_at, project.archived,
+                 project.settled_at),
             )
             dst.executemany(
                 "INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)",

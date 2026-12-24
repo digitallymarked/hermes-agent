@@ -74,6 +74,15 @@ export function deriveProfilesTruncated(
   return flags
 }
 
+/** What a merged list is ordered by. The Settled shelf leads with what was settled last, not what was active last. */
+export function sessionListSortField(searchParams: URLSearchParams): 'last_active' | 'settled_at' | 'started_at' {
+  if (searchParams.get('settled') === 'only') {
+    return 'settled_at'
+  }
+
+  return searchParams.get('order') === 'created' ? 'started_at' : 'last_active'
+}
+
 /** The flags a sidebar slice carries for its profiles: "another page exists?" per profile. */
 export type ProfilesTruncated = Record<string, boolean>
 

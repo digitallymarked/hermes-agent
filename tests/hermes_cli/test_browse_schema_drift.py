@@ -233,7 +233,7 @@ def _owned(home):
     return owner
 
 
-@pytest.mark.parametrize("missing_column", ["archived", "pinned", "last_activity_at"])
+@pytest.mark.parametrize("missing_column", ["archived", "pinned", "last_activity_at", "settled_at"])
 def test_session_list_reconciles_once_only_when_unowned(own_store_client, missing_column):
     client, path = own_store_client
     _drop_session_column(path, missing_column)

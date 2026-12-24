@@ -8,8 +8,10 @@ import {
   memo,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState
 } from 'react'
@@ -23,6 +25,7 @@ import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timesta
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
 import { ActionsContextMenu, ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import { RowButton } from '@/components/ui/row-button'
 import {
   isKeyboardFocusVisible,
@@ -36,12 +39,13 @@ import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
-import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
+import { Check, CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
+import { $inboxOutcomes, type InboxOutcomeKind, rowOutcome } from '@/store/inbox-outcomes'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
@@ -51,6 +55,7 @@ import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
+import { settledKey } from '@/store/session-settled'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
@@ -58,6 +63,9 @@ import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
 
+import { dayHeadings } from './inbox/day-groups'
+import { useInboxCopy } from './inbox/inbox-copy'
+import { $inboxSelection, pickByClick, startInboxPicking } from './inbox/inbox-selection'
 import { mergeVisibleReorder } from './order'
 import {
   capAgentChats,
@@ -76,6 +84,7 @@ import {
 import { PortalRowMark } from './portal/portal-live-mark'
 import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
+import { usePortalSettleCopy } from './portal/portal-settle-copy'
 import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
@@ -274,8 +283,20 @@ interface SimplifiedSessionListProps {
   onArchiveSession: (id: string, session?: SessionInfo) => void
   onBranchSession: (id: string, profile?: string, session?: SessionInfo) => void
   onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => void
+  /** Settle an active chat, or reopen one of `settledKeys`; absent where chats cannot be settled. */
+  onSettle?: (row: SessionInfo, settled: boolean) => void
+  /** By `settledKey`. */
+  settledKeys?: ReadonlySet<string>
+  /** One row per chat, in the order given: a branch is a chat of its own, not a row under its parent. */
+  flat?: boolean
+  /** The Inbox's second line of a row, and how its last turn ended until it is read. */
+  renderDetail?: (row: SessionInfo) => ReactNode
   /** Makes the rows draggable: called with every row of the list in its new order. */
   onReorder?: (rows: SessionInfo[]) => void
+  /** The time (epoch ms) the list is ordered by, newest first: its rows then sit under day headings. */
+  dayOf?: (row: SessionInfo) => number
+  /** The Inbox's rows can be picked several at a time (inbox/inbox-selection.ts). */
+  selectable?: boolean
 }
 
 type ListSurface = 'search' | 'pinned' | 'agent'
@@ -427,10 +448,10 @@ function sessionRowAccessibleName(
     .join(', ')
 }
 
-/** An archived chat a search found outside the Archived view (HADESK-792): its spoken and
- *  visible "Archived", and the row attribute that steps its title back. */
-function archivedRowMark(row: SessionInfo, mark: boolean | undefined, t: Translations) {
-  const label = mark && row.archived ? t.sidebar.filter.archived : undefined
+/** An archived or settled chat a search found (HADESK-792): its spoken and visible tag, and the
+ *  row attribute that steps its title back. */
+function archivedRowMark(row: SessionInfo, mark: boolean | undefined, t: Translations, settledLabel?: string) {
+  const label = mark && row.archived ? t.sidebar.filter.archived : settledLabel
 
   return {
     attr: label ? ('true' as const) : undefined,
@@ -449,6 +470,127 @@ function ArchivedRowTag({ label }: { label?: string }) {
     <span aria-hidden="true" className="portal-session-branch" data-slot="session-archived-tag">
       {label}
     </span>
+  )
+}
+
+/** The row's Settle or Reopen verb. A chat that is running or waiting on the user keeps the verb in
+ *  place, unavailable, and says why. */
+function useRowSettle(
+  row: SessionInfo,
+  { onSettle, settledKeys }: Pick<SessionRowProps, 'onSettle' | 'settledKeys'>,
+  dotState: SessionDotState
+) {
+  const copy = usePortalSettleCopy()
+
+  if (!onSettle || row.archived) {
+    return undefined
+  }
+
+  const settled = Boolean(settledKeys?.has(settledKey(row)))
+  const blocked =
+    settled || !hasLiveTurn(dotState) ? undefined : dotState === 'needs-input' ? copy.needsAnswer : copy.stillRunning
+
+  return {
+    blocked,
+    label: settled ? copy.reopen : copy.settle,
+    onSelect: () => !blocked && onSettle(row, !settled),
+    settled,
+    settledLabel: copy.settled
+  }
+}
+
+/** What a list that settles and picks its chats adds to a row: how the last turn ended, the second
+ *  line, the Settle verb and whether the row is picked. A list without those props gets none of it. */
+function useInboxRow(
+  row: SessionInfo,
+  props: Pick<SessionRowProps, 'ambiguousIds' | 'onSettle' | 'renderDetail' | 'selectable' | 'settledKeys'>,
+  dotState: SessionDotState,
+  surface: ListSurface
+) {
+  const copy = useInboxCopy()
+  const { renderDetail } = props
+  const ended = useStoreSelector($inboxOutcomes, outcomes => (renderDetail ? rowOutcome(outcomes, row) : undefined))
+  const outcome = hasLiveTurn(dotState) ? undefined : ended
+  const detail = renderDetail?.(row)
+  const settle = useRowSettle(row, props, dotState)
+  const ambiguous = props.ambiguousIds.has(row.id)
+  const rowKey = sessionRowKey(row)
+  const selectable = Boolean(props.selectable) && !ambiguous
+  // A button that is picked or not while chats are being picked; at rest it only opens its chat.
+  const picked = useStoreSelector($inboxSelection, ({ keys, picking }) =>
+    !selectable ? undefined : keys.has(rowKey) ? true : picking ? false : undefined
+  )
+
+  return {
+    detail,
+    /** The row element's attributes. */
+    mark: {
+      detail: detail ? '' : undefined,
+      outcome: settle?.settled ? undefined : outcome,
+      selected: picked ? '' : undefined
+    },
+    outcome,
+    outcomeLabel: outcome && copy[outcome],
+    picked,
+    /** Whether the click picked the row instead of opening its chat. */
+    pickedByClick: (event: MouseEvent) => selectable && pickByClick(event, rowKey),
+    select: selectable ? { label: copy.select, onSelect: () => startInboxPicking(rowKey) } : undefined,
+    settle,
+    settleButton: ambiguous ? undefined : settle,
+    settledTag: surface === 'search' && settle?.settled ? settle.settledLabel : undefined
+  }
+}
+
+/** Settle or Reopen beside the row's ⋯ menu, for the pointer and Tab; the menu carries it too. */
+function RowSettleButton({ settle, title }: { settle: ReturnType<typeof useRowSettle>; title: string }) {
+  if (!settle) {
+    return null
+  }
+
+  return <RowSettleControl settle={settle} title={title} />
+}
+
+function RowSettleControl({ settle, title }: { settle: NonNullable<ReturnType<typeof useRowSettle>>; title: string }) {
+  const { blocked, label, onSelect, settled } = settle
+  const ref = useRef<HTMLButtonElement>(null)
+  const settling = useRef(false)
+
+  // Settling takes the row away: a keyboard user goes on from the neighbouring chat, not the page's top.
+  useLayoutEffect(() => {
+    const button = ref.current
+
+    return () => {
+      if (!settling.current || !button?.matches(':focus-visible')) {
+        return
+      }
+
+      const rows = [...(button.closest('.portal-session-list')?.querySelectorAll('.portal-session-item') ?? [])]
+      const index = rows.indexOf(button.closest('.portal-session-item')!)
+      const neighbour = rows[index + 1] ?? rows[index - 1]
+      neighbour?.querySelector<HTMLElement>('.portal-session-open')?.focus()
+    }
+  }, [])
+
+  return (
+    <Tip label={blocked ?? label}>
+      <Button
+        aria-disabled={blocked ? true : undefined}
+        aria-label={[`${label}: ${title}`, blocked].filter(Boolean).join(', ')}
+        className="portal-row-action portal-row-settle"
+        // The next chat moves up under the pointer, so a double click must not settle that one too.
+        onClick={event => {
+          if (event.detail < 2) {
+            settling.current = !blocked
+            onSelect()
+          }
+        }}
+        ref={ref}
+        size="icon-xs"
+        variant="ghost"
+      >
+        {settled ? <Codicon aria-hidden name="discard" size="0.875rem" /> : <Check aria-hidden />}
+      </Button>
+    </Tip>
   )
 }
 
@@ -481,6 +623,7 @@ interface SessionRowTrailingMetaProps {
   mode: InterfaceMode
   now: number
   onTransitionStart: (revealAtMs: number) => void
+  outcome?: InboxOutcomeKind
   pinned: boolean
   row: SessionInfo
   showAgent?: boolean
@@ -523,11 +666,13 @@ function SessionRowTrailingMeta({
   mode,
   now,
   onTransitionStart,
+  outcome,
   pinned,
   row,
   showAgent
 }: SessionRowTrailingMetaProps) {
   const { t } = useI18n()
+  const inboxCopy = useInboxCopy()
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
@@ -564,7 +709,13 @@ function SessionRowTrailingMeta({
         label
       ) : (
         <time aria-label={`${age}, ${absolute}`} dateTime={iso} title={absolute}>
-          {label}
+          {outcome ? (
+            <span className="portal-session-outcome" data-outcome={outcome}>
+              {inboxCopy[outcome]}
+            </span>
+          ) : (
+            label
+          )}
         </time>
       )}
     </span>
@@ -573,7 +724,7 @@ function SessionRowTrailingMeta({
 
 interface SessionRowProps extends Omit<
   SimplifiedSessionListProps,
-  'sessions' | 'activeSessionId' | 'cap' | 'onReorder'
+  'sessions' | 'activeSessionId' | 'cap' | 'dayOf' | 'flat' | 'onReorder'
 > {
   row: SessionInfo
   selected: boolean
@@ -712,13 +863,16 @@ function StoredSessionRow({
   const popoverOpenHere = useStoreSelector($subagentPopoverTarget, target => target?.sessionId === row.id)
   const { onTransitionStart, revealing, titleRef, titleStyle } = useTitleRevealMask()
   const liveTurn = hasLiveTurn(dotState)
+  const inboxRow = useInboxRow(row, props, dotState, surface)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
   const stateLabel =
-    rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
+    rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ??
+    inboxRow.outcomeLabel ??
+    sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const archived = archivedRowMark(row, props.markArchived, t)
+  const archived = archivedRowMark(row, props.markArchived, t, inboxRow.settledTag)
   const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
   const rowAccessibleName = archived.spoken(spokenName)
 
@@ -761,7 +915,9 @@ function StoredSessionRow({
     ownerRoute: sessionOwnerRouteFromRow(row),
     pinned,
     profile: row.profile,
+    select: inboxRow.select,
     sessionId: row.id,
+    settle: inboxRow.settle,
     title,
     unread
   }
@@ -787,7 +943,11 @@ function StoredSessionRow({
       className="portal-session-row"
       data-archived={archived.attr}
       data-working={liveTurn ? 'true' : undefined}
-      onClick={event =>
+      onClick={event => {
+        if (inboxRow.pickedByClick(event)) {
+          return
+        }
+
         activateSessionRow({
           event,
           navigate,
@@ -796,7 +956,7 @@ function StoredSessionRow({
           row,
           surface
         })
-      }
+      }}
       // Alt+Up/Down moves the row a place, the keyboard's way to the order a drag makes.
       onKeyDown={
         onMove &&
@@ -863,6 +1023,7 @@ function StoredSessionRow({
         aria-current={selected ? 'page' : undefined}
         aria-describedby={popoverOpenHere ? popoverId : undefined}
         aria-label={rowAccessibleName}
+        aria-pressed={inboxRow.picked}
         className="portal-session-open"
         onBlur={() => {
           setBranchTipOpen(false)
@@ -911,6 +1072,7 @@ function StoredSessionRow({
         mode={mode}
         now={now}
         onTransitionStart={onTransitionStart}
+        outcome={inboxRow.outcome}
         pinned={pinned}
         row={row}
         showAgent={props.showAgent}
@@ -924,13 +1086,18 @@ function StoredSessionRow({
       data-actions={ambiguous ? undefined : ''}
       data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
+      data-detail={inboxRow.mark.detail}
       data-dragging={sortable?.dragging || undefined}
+      data-outcome={inboxRow.mark.outcome}
       data-search-context-parent={searchContextParent ? 'true' : undefined}
+      data-selected={inboxRow.mark.selected}
       data-session-key={sessionRowKey(row)}
       ref={sortable?.ref}
       style={sortable?.style}
     >
       {button}
+      {inboxRow.detail}
+      <RowSettleButton settle={inboxRow.settleButton} title={title} />
       {!ambiguous && (
         <Tooltip>
           <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
@@ -1130,6 +1297,8 @@ function useMinuteClock(enabled: boolean) {
   return now
 }
 
+const NO_BRANCHES: PortalBranchCluster['nesting'] = new Map()
+
 // One object for the list's life: dnd-kit rebuilds its sensors, and with them the context every
 // sortable row reads, whenever the options are a new one.
 const ROW_DRAG_SENSOR = { activationConstraint: { distance: 6 } }
@@ -1139,10 +1308,13 @@ export function SimplifiedSessionList({
   cap,
   sessions,
   activeSessionId,
+  dayOf,
+  flat,
   onReorder,
   ...props
 }: SimplifiedSessionListProps) {
   const { t } = useI18n()
+  const inboxCopy = useInboxCopy()
   const branchCopy = usePortalBranchCopy()
   const sensors = useSensors(useSensor(PointerSensor, ROW_DRAG_SENSOR))
   const isSelected = useFocusedOwner(activeSessionId)
@@ -1185,18 +1357,20 @@ export function SimplifiedSessionList({
     keys: []
   })
 
-  const allClusters = groupPortalBranches(sessions, {
-    contextSessions: props.contextSessions,
-    preserveOrder: Boolean(props.showAgent || props.searching),
-    searching: Boolean(props.searching)
-  })
+  const allClusters: PortalBranchCluster[] = flat
+    ? sessions.map(parent => ({ branches: [], nesting: NO_BRANCHES, parent }))
+    : groupPortalBranches(sessions, {
+        contextSessions: props.contextSessions,
+        preserveOrder: Boolean(props.showAgent || props.searching),
+        searching: Boolean(props.searching)
+      })
 
   // A search lists pinned matches first, then the rest. They are a partition of their own: a row
   // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first
   // order undoes. (A resting agent list holds no pinned chats — the Pinned section owns them — so
   // its first partition is empty and every row can still be dragged onto Pinned.)
   const partitionClusters = (clusters: PortalBranchCluster[]) =>
-    props.showAgent
+    props.showAgent || flat
       ? [clusters]
       : [
           clusters.filter(cluster => isPinned(cluster.parent)),
@@ -1405,13 +1579,41 @@ export function SimplifiedSessionList({
       )
     }
 
+    // A heading rides with the first row of its day, so a windowed list mounts and measures them together.
+    const days =
+      dayOf && !props.searching
+        ? dayHeadings(
+            clusters.map(cluster => dayOf(cluster.parent)),
+            now
+          )
+        : []
+
+    // Every row of a headed list keeps one shape, so a row that gains or loses its heading (a newer
+    // chat arriving, midnight) is not remounted out of its focus or its open menu.
+    const renderRow = !days.length
+      ? renderCluster
+      : (index: number) => {
+          const day = days[index]
+
+          return (
+            <Fragment key={keys[index]}>
+              {day && (
+                <h3 className="portal-inbox-day" data-slot="inbox-day">
+                  {inboxCopy[day]}
+                </h3>
+              )}
+              {renderCluster(index)}
+            </Fragment>
+          )
+        }
+
     // An open project or a search can hold thousands of chats: past WINDOW_ROWS_AT only the rows
     // near the sidebar's viewport mount (the drag context still holds every key).
     const list =
       clusters.length > WINDOW_ROWS_AT ? (
-        <WindowedRows keys={keys} renderRow={renderCluster} />
+        <WindowedRows keys={keys} renderRow={renderRow} />
       ) : (
-        clusters.map((_, index) => renderCluster(index))
+        clusters.map((_, index) => renderRow(index))
       )
 
     // Each partition owns its drag context, so a drag cannot cross into the other.

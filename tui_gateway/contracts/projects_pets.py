@@ -41,6 +41,8 @@ class ProjectInfo(Result):
     board_slug: str | None = None
     primary_path: str | None = None
     archived: bool = False
+    #: When the user settled the project (epoch seconds); null when not. A chat active after it brings the project back.
+    settled_at: float | None = None
     created_at: int
     folders: list[ProjectFolder] = Field(default_factory=list)
     agents: list[str] | None = None
@@ -132,6 +134,14 @@ class ProjectsArchiveParams(ProjectIdParams):
 
 method("projects.archive", params=ProjectsArchiveParams, result=ProjectsPayload,
        doc="Archive (or with ``restore`` un-archive) a project; answers the full listing.")
+
+
+class ProjectsSettleParams(ProjectIdParams):
+    reopen: bool = False
+
+
+method("projects.settle", params=ProjectsSettleParams, result=ProjectsPayload,
+       doc="Settle (or with ``reopen`` bring back) a project; its chats are settled on their own. Answers the full listing.")
 method("projects.delete", params=ProjectIdParams, result=ProjectsPayload,
        doc="Delete a project and its folders; answers the full listing.")
 
@@ -312,6 +322,8 @@ class ProjectsTreeParams(ProfileParams):
     per_project_limit: int | None = None
     #: Client-known pinned session ids (honored alongside DB ``sessions.pinned``) for ``shelfSessions``.
     pinned_ids: list[str] | None = None
+    #: Paged mode only: ``exclude`` leaves settled chats out of the rows and the counts.
+    settled: Literal["include", "exclude"] | None = None
 
 
 class ProjectsTreeResult(Result):
@@ -334,6 +346,8 @@ class ProjectsProjectSessionsParams(ProfileParams):
     cursor: str | None = None
     #: Client-known pinned session ids (honored on page 1 alongside DB ``sessions.pinned``).
     pinned_ids: list[str] | None = None
+    #: Paged mode only: ``exclude`` leaves settled chats out of the rows and the counts.
+    settled: Literal["include", "exclude"] | None = None
 
 
 class ProjectsProjectSessionsResult(Result):

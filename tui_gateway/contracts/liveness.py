@@ -148,6 +148,8 @@ class ClientCapabilitiesResult(Result):
     #: ``pinned_ids``) and ``projects.project_sessions`` (``limit``, ``cursor``, ``pinned_ids``).
     #: Older backends refuse unknown param keys with ``4000``, so clients opt in only when true.
     project_sessions_paging: bool = False
+    #: Chats can be settled here: the paged project reads accept ``settled``, and ``PATCH /api/sessions/{id}`` takes it.
+    session_settling: bool = False
     #: This backend accepts ``device`` (the user's computer) and sends the ``device.*`` requests.
     device_bridge: bool = False
     #: This backend reads a device declaration's ``off_profiles``: the setting is per agent. An older one

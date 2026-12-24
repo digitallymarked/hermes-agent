@@ -88,6 +88,7 @@ SESSION_RECORD_DEFAULTS: dict[str, Any] = {
     "prompt_cache_clock": None,
     "project_id": None,
     "fork_after_row_id": None,
+    "settled_at": None,
 }
 
 

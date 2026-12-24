@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
 import type { SessionInfo, SessionSearchResponse } from '@/hermes'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
+import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
 
@@ -16,18 +17,48 @@ interface SearchScope {
   profile: string
 }
 
+interface PageRead {
+  offset: number
+  scope: SearchScope
+}
+
+/** Page through the whole history instead of taking each agent's first hits. */
+export interface SearchPaging {
+  /** Ask only these agents; absent asks them all. */
+  owners?: readonly AgentSidebarOwner[]
+}
+
+export const SEARCH_PAGE_SIZE = 50
+
+const noMore = async () => {}
+
+const NOTHING_FOUND = {
+  rows: [] as SessionInfo[],
+  // Activity each hit explicitly reported, by row key; excludes the mapper's start-time/clock fallback.
+  reportedActivity: new Map<string, number>() as ReadonlyMap<string, number>,
+  pending: false,
+  /** Every agent asked last refused. */
+  failed: false,
+  hasMore: false,
+  loadingMore: false,
+  loadMore: noMore
+}
+
+/** Which agents a search asks, and how much of each at a time. */
+function searchReach(paging?: SearchPaging) {
+  const asked = paging?.owners && new Set(paging.owners.map(agentSidebarKey))
+
+  // A narrowed search reads past chats of other projects, so it takes the backend's largest page.
+  return { asked, limit: asked ? 2 * SEARCH_PAGE_SIZE : SEARCH_PAGE_SIZE, paged: Boolean(paging) }
+}
+
 /** Only v2 searches the union of agents; classic keeps its existing search contract. */
-export function useSimplifiedSessionSearch(query: string) {
+export function useSimplifiedSessionSearch(query: string, paging?: SearchPaging) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const owner = useSimplifiedOwner()
-  const [state, setState] = useState({
-    rows: [] as SessionInfo[],
-    // Activity each hit explicitly reported, by row key; excludes the mapper's start-time/clock fallback.
-    reportedActivity: new Map<string, number>(),
-    pending: false,
-    failed: false
-  })
+  const [state, setState] = useState(NOTHING_FOUND)
+  const { asked, limit, paged } = searchReach(paging)
   // An untagged capability scope rides the ambient request; this is the connection that request
   // actually lands on. The same backend reached through an explicit `local` pin (a profile row's
   // scope, a roster agent's `connectionId`) must not be searched a second time: both answers would
@@ -41,8 +72,9 @@ export function useSimplifiedSessionSearch(query: string) {
     const pinned = (connectionId ?? '').trim()
     const scope = pinned ? { connectionId: pinned, profile } : { profile }
     const key = JSON.stringify([pinned || ambientConnection || '', profile])
+    const wanted = !asked || asked.has(agentSidebarKey({ connectionId: pinned || ambientConnection || null, profile }))
 
-    if (!scopes.has(key)) {
+    if (wanted && !scopes.has(key)) {
       scopes.set(key, scope)
     }
   }
@@ -87,25 +119,40 @@ export function useSimplifiedSessionSearch(query: string) {
   }
 
   const scopeKey = JSON.stringify([...scopes.values()])
+
   useEffect(() => {
     let cancelled = false
-    setState({ rows: [], reportedActivity: new Map(), pending: Boolean(query), failed: false })
+    setState({ ...NOTHING_FOUND, pending: Boolean(query) })
 
     if (!query) {
       return
     }
 
-    const targets: SearchScope[] = JSON.parse(scopeKey)
+    let next: PageRead[] = JSON.parse(scopeKey).map((scope: SearchScope) => ({ offset: 0, scope }))
+    let first = true
     // Stamped once: a connection switch mid-flight must not relabel rows that answer the old one.
     const ambientStamp = getApiRequestConnection() ?? undefined
 
-    const timer = window.setTimeout(async () => {
+    const readPages = async () => {
+      if (cancelled) {
+        return
+      }
+
+      const reads = next
+
+      if (!first) {
+        setState(current => ({ ...current, failed: false, loadingMore: true, loadMore: noMore }))
+      }
+
       const results = await Promise.allSettled(
-        targets.map(async scope => {
+        reads.map(async ({ offset, scope }) => {
           const response = await hermesApi<SessionSearchResponse>({
             ...capabilityScoped(scope),
-            path: `/api/sessions/search?q=${encodeURIComponent(query)}&profile=${encodeURIComponent(scope.profile)}`
+            path:
+              `/api/sessions/search?q=${encodeURIComponent(query)}&profile=${encodeURIComponent(scope.profile)}` +
+              (paged ? `&limit=${limit}&offset=${offset}` : '')
           })
+          const count = response.results.length
 
           // Tag the row with the owner its actions must route to. A scope that resolves to the
           // ambient machine keeps the ambient stamp the loaded list uses (null stays bare), so a
@@ -116,7 +163,7 @@ export function useSimplifiedSessionSearch(query: string) {
           const connectionId = sameMachine ? ambientStamp : scope.connectionId
 
           // Canonical chats have their own row and opening flow; never expose ordinary session actions.
-          return response.results
+          const hits = response.results
             .filter(hit => hit.title !== CANONICAL_CHAT_TITLE)
             .map(hit => ({
               connectionId,
@@ -124,55 +171,74 @@ export function useSimplifiedSessionSearch(query: string) {
               row: searchResultToSession(hit),
               reported: hit.last_active
             }))
+
+          // Only a backend that pages says so; an older one answers every offset with the same page.
+          return { hits, next: response.has_more && count > 0 ? [{ offset: offset + count, scope }] : [] }
         })
       )
 
       if (!cancelled) {
-        const hits = results.flatMap(result => (result.status === 'fulfilled' ? result.value : []))
-        const rows = new Map<string, SessionInfo>()
-        const reportedActivity = new Map<string, number>()
+        const hits = results.flatMap(result => (result.status === 'fulfilled' ? result.value.hits : []))
+        const failed = results.length > 0 && results.every(result => result.status === 'rejected')
 
-        for (const { connectionId, profile, row, reported } of hits) {
-          const owned: SessionInfo = {
-            ...row,
-            connection_id: connectionId,
-            profile
-          }
-          const key = sessionRowKey(owned)
+        // An agent that answered before is asked for the same page again; one that never did stays out.
+        next = results.flatMap((result, index) =>
+          result.status === 'fulfilled' ? result.value.next : first ? [] : [reads[index]]
+        )
+        first = false
+        const hasMore = next.length > 0
 
-          if (!rows.has(key)) {
-            rows.set(key, owned)
+        setState(current => {
+          const rows = new Map(current.rows.map(row => [sessionRowKey(row), row]))
+          const reportedActivity = new Map(current.reportedActivity)
 
-            if (typeof reported === 'number' && Number.isFinite(reported)) {
-              reportedActivity.set(key, reported)
+          for (const { connectionId, profile, row, reported } of hits) {
+            const owned: SessionInfo = {
+              ...row,
+              connection_id: connectionId,
+              profile
+            }
+            const key = sessionRowKey(owned)
+
+            if (!rows.has(key)) {
+              rows.set(key, owned)
+
+              if (typeof reported === 'number' && Number.isFinite(reported)) {
+                reportedActivity.set(key, reported)
+              }
             }
           }
-        }
 
-        setState({
-          rows: [...rows.values()],
-          reportedActivity,
-          pending: false,
-          failed: results.length > 0 && results.every(result => result.status === 'rejected')
+          return {
+            rows: [...rows.values()],
+            reportedActivity,
+            pending: false,
+            failed,
+            hasMore,
+            loadingMore: false,
+            loadMore: hasMore ? readPages : noMore
+          }
         })
       }
-    }, 200)
+    }
+
+    const timer = window.setTimeout(() => void readPages(), 200)
 
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [ambientConnection, query, scopeKey])
+  }, [ambientConnection, limit, paged, query, scopeKey])
 
   // A recents refresh does not replace a search-only hit for an unchanged query.
-  function saveUnread(row: SessionInfo, unread: boolean) {
+  function saveHit(row: SessionInfo, change: Partial<Pick<SessionInfo, 'settled_at' | 'unread'>>) {
     const key = sessionRowKey(row)
     setState(current => {
       const index = current.rows.findIndex(hit => sessionRowKey(hit) === key)
 
-      return index < 0 ? current : { ...current, rows: current.rows.with(index, { ...current.rows[index], unread }) }
+      return index < 0 ? current : { ...current, rows: current.rows.with(index, { ...current.rows[index], ...change }) }
     })
   }
 
-  return { ...state, saveUnread }
+  return { ...state, saveHit }
 }

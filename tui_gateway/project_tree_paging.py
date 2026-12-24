@@ -596,7 +596,7 @@ def handle_projects_tree_paged(rid: Any, params: dict[str, Any], db: Any) -> dic
     raw_session_limit = params.get("session_limit")
     session_limit = int(raw_session_limit) if raw_session_limit is not None else None
     tree, active_id = build_paged_tree(
-        lambda **kw: build_tree(db, **kw),
+        lambda **kw: build_tree(db, settled=params.get("settled") or "include", **kw),
         profile_home=profile_home,
         profile_name=profile_name,
         per_project_limit=int(params["per_project_limit"]),
@@ -628,7 +628,7 @@ def handle_project_sessions_paged(
     session_limit = int(raw_session_limit) if raw_session_limit is not None else None
     try:
         node = build_paged_project_sessions(
-            lambda **kw: build_tree(db, **kw),
+            lambda **kw: build_tree(db, settled=params.get("settled") or "include", **kw),
             profile_home=profile_home,
             profile_name=profile_name,
             project_id=project_id,

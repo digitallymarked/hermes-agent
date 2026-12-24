@@ -20,7 +20,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
+    _placeholders as _session_ids_placeholders, _settled_clause, _source_match_clause, launch_stub_filter_sql,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -932,9 +932,12 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
                                        extra_set_sql: str = ""):
     """Return affected IDs so authority revisions share this exact lineage selector. A plain
     ``archived`` write (canonical mutation, user/CLI/API) is the DELIBERATE archive and clears
-    the idle sweep's ``auto_archived`` provenance, same as :meth:`set_session_archived`."""
+    the idle sweep's ``auto_archived`` provenance, same as :meth:`set_session_archived`. A pin
+    un-settles: a chat the user keeps in view is not one they are finished with."""
     if column == "archived" and not extra_set_sql:
         extra_set_sql = ", auto_archived = 0"
+    if column == "pinned" and value:
+        extra_set_sql += ", settled_at = NULL"
     return [row[0] for row in conn.execute(
         _LINEAGE_CTE_SQL + f"""
             UPDATE sessions
@@ -1317,10 +1320,10 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None, include_preview: bool = True,
+    workspace_key: str | None = None, include_preview: bool = True, settled: str = "include",
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
-    by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
+    by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query`` / ``settled``);
     ``include_pinned`` back-fills pins the page missed, still obeying the other
     filters except archived: a pin is an explicit keep, so a pinned row stamped
     archived must still return. ``local_created_sources`` restricts ``source='local'``
@@ -1374,6 +1377,12 @@ def list_sessions_rich(
         seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
             "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
         outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
+        effective_last_active = (f"COALESCE(cm.effective_last_active, {_sql_session_last_active('s')},\n"
+                                 f"                                 {_sql_in_window('s.started_at')})")
+        if settled_clause := _settled_clause(settled, effective_last_active):
+            outer_where = f"{outer_where} AND {settled_clause}" if outer_where else f"WHERE {settled_clause}"
+        # The Settled shelf leads with what was settled last, however long ago that chat was active.
+        rank, row_rank = ("s.settled_at",) * 2 if settled == "only" else ("effective_last_active", "_effective_last_active")
         query = f"""
                 WITH RECURSIVE chain(root_id, cur_id) AS (
                     SELECT s.id, s.id FROM sessions s {seed_where}
@@ -1398,12 +1407,11 @@ def list_sessions_rich(
                 ),
                 page AS (
                     SELECT s.id AS page_id,
-                        COALESCE(cm.effective_last_active, {_sql_session_last_active("s")},
-                                 {_sql_in_window("s.started_at")}) AS effective_last_active
+                        {effective_last_active} AS effective_last_active
                     FROM sessions s
                     LEFT JOIN chain_max cm ON cm.root_id = s.id
                     {outer_where}
-                    ORDER BY effective_last_active DESC, s.started_at DESC, s.id DESC
+                    ORDER BY {rank} DESC, s.started_at DESC, s.id DESC
                     LIMIT ? OFFSET ?
                 )
                 {select_head}{_sql_session_last_active("s")} AS last_active,
@@ -1411,7 +1419,7 @@ def list_sessions_rich(
                 FROM page
                 JOIN sessions s ON s.id = page.page_id
                 {prompt_join}
-                ORDER BY _effective_last_active DESC, s.started_at DESC, s.id DESC
+                ORDER BY {row_rank} DESC, s.started_at DESC, s.id DESC
             """
         params = params + params + id_params + [limit, offset]  # WHERE binds twice (seed + outer)
     else:
@@ -1435,7 +1443,7 @@ def list_sessions_rich(
     # projects to its tip like any other row. Do not inherit the archived
     # constraint: the sidebar lists with include_archived=False, and a pin
     # must stay reachable even when that row is also archived.
-    if include_pinned:
+    if include_pinned and settled != "only":
         seen_ids = {s["id"] for s in sessions}
         pinned_clauses, pinned_params = _session_filter_where(
             exclude_children=not include_children, source=source, sources=sources,

@@ -14,6 +14,7 @@ from persistence.authority.runtime import (
     COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation, parse_project_membership,
 )
 from persistence.core.errors import AuthorityRefusal
+from persistence.housekeeping.maintenance import AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SINCE_KEY
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
 
@@ -167,6 +168,9 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
             affected.update(_set_lineage_column_in_transaction(holder, conn, 'project_id', session_id, stored))
             result['project_membership'] = membership.to_wire()
             result['project_id'] = stored
+        elif key in _FLAG_WRITERS:
+            affected.update(_FLAG_WRITERS[key](holder, conn, session_id, value))
+            result[key] = value
         else:
             column = 'last_read_at' if key == 'unread' else key
             stored = (0.0 if value else time.time()) if key == 'unread' else int(value)
@@ -176,6 +180,30 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
                 affected.update(_retire_canonical_bot_chat_in_transaction(holder, conn, session_id))
             result[key] = value
     return affected, result
+
+
+def _set_settled(holder, conn, session_id, settled):
+    """Settling refuses while any segment of the chat has queued or running work, and drops its pin."""
+    from ._runtime_guards import require_idle
+    from ..conversation._store.local import owned_lineage_ids
+    from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
+    if not settled:
+        was_settled = conn.execute('SELECT 1 FROM sessions WHERE id=? AND settled_at IS NOT NULL', (session_id,)).fetchone()
+        reopened = _set_lineage_column_in_transaction(holder, conn, 'settled_at', session_id, None)
+        sweep_on = conn.execute("SELECT 1 FROM state_meta WHERE key=? AND value<>''", (AUTO_SETTLE_SINCE_KEY,)).fetchone()
+        if was_settled and sweep_on:
+            # The idle sweep reads this: a chat reopened by hand stays until it has activity after the reopen.
+            conn.executemany('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                             [(AUTO_SETTLE_REOPENED_PREFIX + sid, str(time.time())) for sid in reopened])
+        return reopened
+    lineage = [row[0] for row in conn.execute(_LINEAGE_CTE_SQL + 'SELECT id FROM lineage', (session_id, session_id))]
+    require_idle(holder, conn, list(dict.fromkeys([*lineage, *owned_lineage_ids(conn, session_id)])))
+    return _set_lineage_column_in_transaction(holder, conn, 'settled_at', session_id, time.time(),
+                                              extra_set_sql=', pinned = 0')
+
+
+#: Sidebar flags whose write is more than one lineage column: key -> ``(holder, conn, session_id, value)`` -> affected ids.
+_FLAG_WRITERS = {'settled': _set_settled}
 
 
 def _delete(holder, conn, session_id, payload, *, media_root, owner):

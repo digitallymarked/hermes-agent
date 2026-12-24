@@ -130,6 +130,7 @@ import {
 } from '../chat/composer/focus'
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
+import { runInboxShortcut } from '../chat/sidebar/inbox/inbox-selection'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
 import { openSession, promoteSessionToMain } from '../open-session'
 import {
@@ -458,6 +459,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'session.togglePin': deps.toggleSelectedPin,
     'session.archive': deps.archiveSelectedSession,
     'session.undoArchive': () => deps.undoArchivedSession?.(),
+    'session.settle': () => runInboxShortcut('settle'),
+    'session.undoSettle': () => runInboxShortcut('undoSettle'),
     'conversation.scrollPageUp': () => requestThreadPageScroll(-1, $focusedStoredSessionId.get()),
     'conversation.scrollPageDown': () => requestThreadPageScroll(1, $focusedStoredSessionId.get()),
     // openWorktreeDialog resolves the target. There is no test for a repo

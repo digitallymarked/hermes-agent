@@ -9,12 +9,14 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { forgetRowOutcome } from '@/store/inbox-outcomes'
 import {
   $pinnedSessionIds,
   $sessionsLimit,
   $sidebarOrdering,
   $sidebarShowArchived,
-  $sidebarStatusFilter
+  $sidebarStatusFilter,
+  setPinnedSessionOrder
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
@@ -42,6 +44,14 @@ import {
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
+import {
+  $settledSessionKeys,
+  $shelvedSessions,
+  forgetSettledSession,
+  isLiveChat,
+  isSettledRow,
+  settledKey
+} from '@/store/session-settled'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { markSessionUnread } from '@/store/session-unread-remote'
 import { $sessionWindows } from '@/store/session-windows'
@@ -57,6 +67,8 @@ import {
   hasPortalSessionFilter,
   narrowingStatusFilter
 } from './portal/portal-session-filter'
+import { usePortalSettleCopy } from './portal/portal-settle-copy'
+import { reopenChats, settleChat } from './portal/settle-actions'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
@@ -64,7 +76,7 @@ import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
-import { useSimplifiedSessionSearch } from './use-simplified-session-search'
+import { type SearchPaging, useSimplifiedSessionSearch } from './use-simplified-session-search'
 
 import type { ChatSidebar } from './index'
 
@@ -80,7 +92,7 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
 /** Session ownership and writes for the normal agent sidebar. */
 const NO_DOT_STATES: Readonly<Record<string, SessionDotState>> = Object.freeze({})
 
-export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
+export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searchPaging?: SearchPaging) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
   // The twin guard and the merged search rows read the ambient owner at render; subscribing
@@ -112,6 +124,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const archivedSessions = useStore($archivedSessions)
+  const settledKeys = useStore($settledSessionKeys)
+  const shelvedSessions = useStore($shelvedSessions)
+  const settleCopy = usePortalSettleCopy()
   // Each row paints its own dot. Up here live status is read by the status sort and a narrowing
   // status filter alone, so only they subscribe: otherwise every turn starting or ending anywhere
   // would re-render the whole sidebar.
@@ -235,7 +250,15 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     pinWrites.rows
   ])
 
-  const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
+  const all = useMemo(
+    () => allCandidates.filter(row => !row.archived && !settledKeys.has(settledKey(row))),
+    [allCandidates, settledKeys]
+  )
+
+  const settled = useMemo(
+    () => shelvedSessions.filter(row => !removed.has(row.id) && !removed.has(sessionRowKey(row))),
+    [removed, shelvedSessions]
+  )
 
   const archivedCandidates = useMemo(
     () =>
@@ -253,7 +276,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [trimmedQuery]
   )
 
-  const search = useSimplifiedSessionSearch(trimmedQuery)
+  const search = useSimplifiedSessionSearch(trimmedQuery, searchPaging)
   const restingPool = showArchived ? archivedCandidates : all
   const searchRows = useMemo(
     () =>
@@ -280,6 +303,19 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       search.rows,
       showArchived
     ]
+  )
+
+  // A paged search finds settled chats older than the ones the shelf has read.
+  const searchPaged = Boolean(searchPaging)
+  const shownSettledKeys = useMemo(
+    () =>
+      isSearching && searchPaged
+        ? new Set([
+            ...settledKeys,
+            ...searchRows.filter(row => isSettledRow(row) && !isLiveChat(row.id)).map(settledKey)
+          ])
+        : settledKeys,
+    [isSearching, searchPaged, searchRows, settledKeys]
   )
 
   // Archived chats stay out of the resting list unless the Archived filter or search is active;
@@ -372,6 +408,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     onArchiveSession: props.onArchiveSession,
     onBranchSession: props.onBranchSession,
     ambiguousIds,
+    onSettle: (row: SessionInfo, value: boolean) => (value ? settleRow(row) : reopenRow(row)),
+    settledKeys: shownSettledKeys,
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
       void updateRow(row, field, value)
     }
@@ -382,14 +420,57 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       if (field === 'pinned') {
         await pinWrites.setPinned(row, value)
 
+        if (value) {
+          forgetSettledSession(row)
+        }
+
         return
       }
 
+      if (!value) {
+        forgetRowOutcome(row)
+      }
+
       await markSessionUnread(row, value)
-      search.saveUnread(row, value)
+      search.saveHit(row, { unread: value })
       await props.onRetrySessions()
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
+    }
+  }
+
+  // A pin says "keep in view", so settling drops it through the sidebar's own pin write; a settle that
+  // is refused, or undone, puts it back where it was.
+  async function settleRow(row: SessionInfo) {
+    const order = $pinnedSessionIds.get()
+
+    const repin = async (chat = row) => {
+      await updateRow(chat, 'pinned', true)
+      setPinnedSessionOrder(order)
+    }
+
+    if (!pinnedIds.has(sessionRowKey(row))) {
+      await settleChat(row, settleCopy)
+
+      return
+    }
+
+    try {
+      await pinWrites.setPinned(row, false)
+    } catch (error) {
+      notifyError(error, t.errors.genericFailure)
+
+      return
+    }
+
+    if (!(await settleChat({ ...row, pinned: false }, settleCopy, repin))) {
+      await repin()
+    }
+  }
+
+  async function reopenRow(row: SessionInfo) {
+    if ((await reopenChats([row], settleCopy)).length === 0) {
+      search.saveHit(row, { settled_at: null })
     }
   }
 
@@ -547,6 +628,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     filtering,
     statusOrArchivedFiltering,
     pinned,
+    settled,
     agentHasMore
   }
 }

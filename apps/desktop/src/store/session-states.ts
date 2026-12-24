@@ -775,7 +775,7 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
     // (or a re-assert proves it alive). A SCOPED (secondary/background-profile)
     // reconcile lights immediately: the active profile's poll never lists that
     // socket's runtimes.
-    if (deferringReconcileUnread && previous) {
+    if ($deferringReconcileUnread.get() && previous) {
       unconfirmedReconnectSettles.set(storedId, { runtimeId, snapshotScope: liveSnapshotScope(previous) })
 
       return
@@ -791,7 +791,7 @@ type ParkedOwner = (parked: ParkedReconnect) => boolean
 
 const unconfirmedReconnectSettles = new Map<string, ParkedReconnect>()
 export const parkedReconnects: ReadonlyMap<string, ParkedReconnect> = unconfirmedReconnectSettles
-let deferringReconcileUnread = false
+export const $deferringReconcileUnread = atom(false)
 
 export function matchesParkedReconnect(runtimeId: string, storedId: string, owns: ParkedOwner): boolean {
   return [...unconfirmedReconnectSettles].every(
@@ -990,7 +990,7 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
   const focusedRuntimeId = $activeSessionId.get()
   let retiredFocusedTurn = false
   const isPrimary = scope === undefined || typeof scope !== 'string'
-  deferringReconcileUnread = isPrimary
+  $deferringReconcileUnread.set(isPrimary)
 
   try {
     for (const [runtimeId, state] of Object.entries(states)) {
@@ -1023,7 +1023,7 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
       }
     }
   } finally {
-    deferringReconcileUnread = false
+    $deferringReconcileUnread.set(false)
   }
 
   if (isPrimary) {

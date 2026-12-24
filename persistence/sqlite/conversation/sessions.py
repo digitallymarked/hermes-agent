@@ -225,6 +225,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
+        settled_at=row.get("settled_at"),
         fork_after_row_id=(
             fid
             if isinstance(
@@ -930,7 +931,7 @@ class SQLiteSessionRepository:
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
-                include_preview=include_preview,
+                include_preview=include_preview, settled=query.settled,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
 
@@ -1130,6 +1131,12 @@ class SQLiteSessionRepository:
                 "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
                 "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
                 "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
+            # Only a claim stamps ``transcript_mark``, so steers and cancelled prompts are skipped; the
+            # inner read walks the pending index backwards and stops at the first claimed row.
+            ended = {row['target_session_id']: row for row in conn.execute(
+                "SELECT a.target_session_id, a.generation, a.outcome FROM json_each(?) ids JOIN session_admissions a "
+                "ON a.seq = (SELECT t.seq FROM session_admissions t WHERE t.target_session_id = ids.value "
+                "AND t.status = 'terminal' AND t.transcript_mark IS NOT NULL ORDER BY t.seq DESC LIMIT 1)", (ids,))}
         by_session: dict[SessionId, list[PendingAdmissionRef]] = {}
         for row in pending:
             by_session.setdefault(SessionId(row['target_session_id']), []).append(
@@ -1142,6 +1149,8 @@ class SQLiteSessionRepository:
                     message_count=row['message_count'], model=row['model'], hidden=bool(row['hidden']),
                     archived=bool(row['archived']), runtime_revision=int(row['runtime_revision'] or 0),
                     runtime_generation=int(row['runtime_generation'] or 0), target_ended_at=row['target_ended_at'],
+                    last_turn=ended[row['id']]['generation'] if row['id'] in ended else None,
+                    last_turn_outcome=ended[row['id']]['outcome'] if row['id'] in ended else None,
                 )
                 for row in rows
             },

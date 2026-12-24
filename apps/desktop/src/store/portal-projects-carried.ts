@@ -676,6 +676,109 @@ function rowBelongsInPagedWindow(
   return ts > tail.ts || (ts === tail.ts && row.id > tail.id)
 }
 
+/** Whether a loaded row is missing from the backend's paged total: it is newer than the page's oldest chat
+ *  yet not on the page, or a move into the project is still in flight. An older row, active or not, is
+ *  already in that total. */
+function rowAddsToPagedTotal(
+  row: SessionInfo,
+  pageRows: readonly SessionInfo[],
+  optimisticTarget: string | null | undefined,
+  projectId: string
+): boolean {
+  return rowBelongsInPagedWindow(
+    { ...row, is_active: false },
+    new Set(),
+    pagedTailBoundary(pageRows),
+    optimisticTarget,
+    projectId
+  )
+}
+
+export function computePagedPortalProjectCount(params: {
+  allAgentSessionsById: ReadonlyMap<string, SessionInfo>
+  backendEntry: { hasMore?: boolean; sessionCount: number; sessionIds: string[]; sessions: SessionInfo[] | null }
+  backendOwnerMap?: ReadonlyMap<string, string>
+  backendRows: readonly SessionInfo[]
+  excludedByState: (
+    id: string,
+    row?: Pick<SessionInfo, 'archived' | 'connection_id' | 'cwd' | 'id' | 'profile' | 'project_id'>
+  ) => boolean
+  loadedProjectSessions: readonly SessionInfo[]
+  mergedById: ReadonlyMap<string, SessionInfo>
+  optimisticFor: (id: string) => string | null | undefined
+  projectId: string
+  visibleCount: number
+}): number {
+  const {
+    allAgentSessionsById,
+    backendEntry,
+    backendOwnerMap,
+    backendRows,
+    excludedByState,
+    loadedProjectSessions,
+    mergedById,
+    optimisticFor,
+    projectId,
+    visibleCount
+  } = params
+  const knownBackendRows = new Map<string, SessionInfo | undefined>()
+
+  for (const id of backendEntry.sessionIds) {
+    if (id) {
+      knownBackendRows.set(id, undefined)
+    }
+  }
+
+  for (const row of backendRows) {
+    if (row.id) {
+      knownBackendRows.set(row.id, row)
+    }
+  }
+
+  const excludedBackendIds = new Set<string>()
+
+  for (const [id, row] of knownBackendRows) {
+    if (excludedByState(id, row)) {
+      excludedBackendIds.add(id)
+    }
+  }
+
+  for (const [id, liveRow] of allAgentSessionsById) {
+    if (excludedBackendIds.has(id) || knownBackendRows.has(id)) {
+      continue
+    }
+
+    const ownedHere =
+      liveRow.project_id === projectId || (backendOwnerMap?.get(id) === projectId && liveRow.project_id !== '')
+
+    if (ownedHere && excludedByState(id, liveRow)) {
+      excludedBackendIds.add(id)
+    }
+  }
+
+  // On the final page (`hasMore === false`), the backend's `sessionCount` can already include
+  // mid-scroll live arrivals that weren't walked in earlier pages — adding `liveAddedCount`
+  // would double-count them. Use the greater of authoritative backend total minus exclusions
+  // and `visibleCount` instead.
+  if (!backendEntry.hasMore) {
+    return Math.max(visibleCount, backendEntry.sessionCount - excludedBackendIds.size)
+  }
+
+  let liveAddedCount = 0
+
+  for (const row of loadedProjectSessions) {
+    if (
+      mergedById.has(row.id) &&
+      !knownBackendRows.has(row.id) &&
+      rowAddsToPagedTotal(row, backendEntry.sessions ?? [], optimisticFor(row.id), projectId)
+    ) {
+      liveAddedCount += 1
+    }
+  }
+
+  return Math.max(visibleCount, backendEntry.sessionCount - excludedBackendIds.size + liveAddedCount)
+}
+
 /** Seed live `$sessions` rows into a project view, clipping rows older than page 1's tail while
  *  paged `hasMore` is active (unless filtering). */
 export function seedMergedLiveRows(params: {

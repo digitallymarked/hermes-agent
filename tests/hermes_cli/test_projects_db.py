@@ -430,12 +430,44 @@ def test_mutators_require_profile_attachment(tmp_path, monkeypatch):
         assert pdb.set_primary(conn, pid, "/missing") is False
         assert pdb.archive_project(conn, pid) is False
         assert pdb.restore_project(conn, pid) is False
+        assert pdb.settle_project(conn, pid) is False
+        assert pdb.settle_project(conn, pid, profile="ops") is True
+        assert pdb.reopen_project(conn, pid) is False
+        assert pdb.get_project(conn, pid, profile="ops").settled_at is not None
         assert pdb.delete_project(conn, pid) is False
 
         with pytest.raises(ValueError):
             pdb.set_active(conn, pid)
         with pytest.raises(ValueError):
             pdb.set_project_agents(conn, pid, ["default", "ops"])
+
+
+def test_legacy_profile_import_keeps_a_project_settled(tmp_path, monkeypatch):
+    root = _host(tmp_path, monkeypatch)
+    with pdb.connect_closing(db_path=root / "profiles" / "work" / "projects.db") as legacy:
+        pid = pdb.create_project(legacy, name="Done", folders=["/done"])
+        pdb.settle_project(legacy, pid)
+        settled_at = pdb.get_project(legacy, pid).settled_at
+
+    with pdb.connect_closing(db_path=root / "projects.db", profile="work") as conn:
+        assert pdb.get_project(conn, pid, profile="work").settled_at == settled_at
+
+
+@pytest.mark.parametrize("keep_ids", [False, True])
+def test_a_copied_agent_keeps_its_projects_settled(tmp_path, monkeypatch, keep_ids):
+    root = _host(tmp_path, monkeypatch)
+    with pdb.connect_closing() as conn:
+        pdb.create_project(conn, name="Open", folders=["/open"])
+        pid = pdb.create_project(conn, name="Done", folders=["/done"])
+        pdb.settle_project(conn, pid)
+        settled_at = pdb.get_project(conn, pid).settled_at
+    staging = tmp_path / "staging"
+    staging.mkdir()
+
+    pdb.clone_profile_projects(root, staging, keep_ids=keep_ids)
+
+    with pdb.connect_closing(db_path=staging / "projects.db", migrate=False) as staged:
+        assert {p.name: p.settled_at for p in pdb.list_projects(staged)} == {"Open": None, "Done": settled_at}
 
 
 def test_open_empty_store_takes_no_write_transaction(tmp_path, monkeypatch):

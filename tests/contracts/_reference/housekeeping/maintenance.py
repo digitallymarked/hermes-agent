@@ -22,6 +22,7 @@ from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, S
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
 from persistence.housekeeping.maintenance import (
+    AUTO_SETTLE_REOPENED_PREFIX,
     GHOST_SESSION_MIN_AGE,
     GHOST_SESSION_SOURCE,
     IMPORT_MAX_SESSIONS,
@@ -477,6 +478,43 @@ class InMemoryMaintenance:
                 table[sid].update(archived=True, auto_archived=True)
         return True
 
+    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float) -> bool:
+        from ..authority.admissions_rows import local_lineage_owner, local_receipt  # the authority package imports this module
+        from ..authority.mutation_guards import _states
+
+        table = self._rows()
+        if session_id not in table:
+            return False
+        sessions, meta = self._backend.sessions, state_meta_table(self._backend, self._scope)
+        ids = [sid for sid in sessions._lineage_ids(table, session_id) if sid in table]
+        lineage = [table[sid] for sid in ids]
+        last_active = max(self._recency(row) for row in lineage)
+        if any(row["pinned"] or row["archived"] or row["hidden"] for row in lineage) or not active_after < last_active <= idle_before:
+            return False
+        if any(row.get("settled_at") is not None and last_active <= row["settled_at"] for row in lineage):
+            return False
+        reopened = [AUTO_SETTLE_REOPENED_PREFIX + sid for sid in ids]
+        if any(last_active <= float(meta[key]) for key in reopened if key in meta):
+            return False
+        delegated = sessions._delegate_children(table, ids)
+        if any(self._recency(table[sid]) > idle_before for sid in delegated):
+            return False
+        authority = authority_state(self._backend, self._scope).snapshot
+        owner = local_lineage_owner(authority, self._backend.scope_store(self._scope), session_id)
+        owned = [*ids, owner, *(local_receipt(authority, owner) or {}).get("lineage", ())]
+        reads = [row["last_read_at"] for row in lineage if row.get("last_read_at") is not None]
+        ran = sorted((row for row in authority["admissions"].values() if row["target_session_id"] in owned
+                      and row.get("status") == "terminal" and row.get("transcript_mark") is not None), key=lambda row: row["seq"])
+        if last_active > min(reads) if reads else bool(ran) and ran[-1]["outcome"] == "failed":
+            return False
+        chat = list(dict.fromkeys([*owned, *delegated]))
+        if any(_states(authority, sid, ("queued", "started", "unknown")) or self._guarded(sid) for sid in chat):
+            return False
+        for key in reopened:
+            meta.pop(key, None)
+        sessions._set_lineage_flag(self._scope, session_id, {"settled_at": settled_at})
+        return True
+
     # ── logical export ────────────────────────────────────────────────────
 
     def _messages(self, session_id: SessionId, include_compacted: bool, include_inactive: bool) -> tuple[Any, ...]:
@@ -548,6 +586,7 @@ class InMemoryMaintenance:
             source=str(raw.get("source") or "import"), system_prompt=raw.get("system_prompt"),
             started_at=datetime.fromtimestamp(time.time() if started is None else started, UTC),
             ended_at=None if ended is None else datetime.fromtimestamp(ended, UTC), parent_session_id=None, project_id=project_id,
+            settled_at=_finite_or_none(raw.get("settled_at")),
             **{column: raw.get(column) for column in _IMPORT_PASSTHROUGH}, **flags,
         )
         tables["sessions"][session_id] = row

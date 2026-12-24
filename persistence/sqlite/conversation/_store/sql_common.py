@@ -230,6 +230,14 @@ def _sql_session_last_active_by_id(session_id_expr: str) -> str:
         f"(SELECT started_at FROM sessions _act_s WHERE _act_s.id = {session_id_expr})")
 
 
+def _settled_clause(settled: str, last_active_sql: str) -> str:
+    """The listing predicate of ``SessionQuery.settled`` ("" for ``include``)."""
+    if settled == "include":
+        return ""
+    is_settled = f"(s.settled_at IS NOT NULL AND s.pinned = 0 AND {last_active_sql} <= s.settled_at)"
+    return is_settled if settled == "only" else f"NOT {is_settled}"
+
+
 # Cap on user-controlled FTS5 query input before sanitizer processing.
 MAX_FTS5_QUERY_CHARS = 2_048
 

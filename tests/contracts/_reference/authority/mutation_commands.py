@@ -17,7 +17,7 @@ from persistence.core.canonical import canonical_json
 from persistence.core.conventions import RowVisibility
 from persistence.core.errors import AuthorityRefusal, CapabilityUnsupported
 from persistence.core.identity import SessionId
-from persistence.housekeeping.maintenance import IMPORT_MAX_SESSIONS
+from persistence.housekeeping.maintenance import AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SINCE_KEY, IMPORT_MAX_SESSIONS
 from session_rules.imports import validate_import_payload
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
@@ -26,9 +26,11 @@ from .._authority import session_runtime
 from ..conversation import _turn_policy as policy
 from ..conversation.lineage import compression_tip
 from ..conversation.transcript_store import _messages_namespace, _replay_dict, advance_conversation_generation, insert_rows
+from ..housekeeping.state_meta import state_meta_table
 from . import admissions_rows as rows
 from . import mutation_guards as guards
 from .bindings import binding_text
+from .bindings_lineage import local_lineage_owner
 
 #: Meta key prefixes of the deferred-pick slot and of a viewer close.
 DEFERRED_PICK_PREFIX = "gateway.deferred_pick.v1."
@@ -37,6 +39,15 @@ VIEWER_CLOSE_PREFIX = "gateway.viewer_close.v1:"
 
 def _ctx(repo: Any) -> tuple[Any, dict[str, Any], dict[str, Any]]:
     return repo._backend, repo._state().snapshot, repo._tables()
+
+
+def _require_settleable(repo: Any, session_id: str) -> None:
+    """Queued or running work on any segment of the chat refuses the settle."""
+    store, authority, tables = _ctx(repo)
+    owner = local_lineage_owner(authority["meta"], tables["sessions"], session_id)
+    receipt = rows.local_receipt(authority, owner) or {}
+    lineage = store.sessions._lineage_ids(tables["sessions"], session_id)
+    guards.require_idle(store, authority, tables, list(dict.fromkeys([*lineage, owner, *receipt.get("lineage", ())])))
 
 
 def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[set[str], dict[str, Any]]:
@@ -67,10 +78,24 @@ def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[s
             result["project_membership"] = membership.to_wire()
             result["project_id"] = stored
             continue
+        if key == "settled":
+            if value:
+                _require_settleable(repo, session_id)
+            stamp = {"settled_at": time.time(), "pinned": False} if value else {"settled_at": None}
+            meta = state_meta_table(store, store.scope)
+            reopened = not value and store.sessions.get(SessionId(session_id)).settled_at is not None and meta.get(AUTO_SETTLE_SINCE_KEY)
+            written = store.sessions._set_lineage_flag(store.scope, SessionId(session_id), stamp)
+            affected.update(written)
+            if reopened:
+                meta.update({AUTO_SETTLE_REOPENED_PREFIX + sid: str(time.time()) for sid in written})
+            result[key] = value
+            continue
         column = "last_read_at" if key == "unread" else key
         values: dict[str, Any] = {column: (0.0 if value else time.time()) if key == "unread" else bool(value)}
         if key == "archived":
             values["auto_archived"] = False
+        if key == "pinned" and value:
+            values["settled_at"] = None
         affected.update(store.sessions._set_lineage_flag(store.scope, SessionId(session_id), values))
         if key == "archived" and value:
             affected.update(store.sessions._retire_canonical_bot_chat(store.scope, session_id))

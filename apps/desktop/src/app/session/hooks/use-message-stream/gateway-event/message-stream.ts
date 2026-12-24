@@ -39,6 +39,7 @@ import { continueStoppedReply } from '../interrupted-reply'
 import { segmentStamp } from '../segment-identity'
 
 import { oweTurnEndReport } from './turn-end-report'
+import { noteTurnEnd, noteTurnStart } from './turn-outcome'
 import type { GatewayEventContext } from './types'
 
 function firstBillingLine(text: string): string {
@@ -435,6 +436,8 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     setTurnStartedAt(sessionStateByRuntimeIdRef.current.get(sessionId)?.turnStartedAt ?? Date.now())
   }
 
+  noteTurnStart(ctx, sessionId)
+
   return true
 }
 
@@ -628,7 +631,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
     // The view mirrors this runtime only while bound to it (settled-turns.ts).
     noteTurnSettled(sessionId, deps.activeSessionIdRef.current === sessionId)
-    completeAssistantMessage(
+    const outcome = completeAssistantMessage(
       sessionId,
       finalText,
       payload?.response_previewed,
@@ -640,6 +643,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       payload?.response_reused === true,
       typeof payload?.failure_reason === 'string' ? payload.failure_reason : undefined
     )
+    noteTurnEnd(ctx, sessionId, outcome, payload?.status === 'interrupted')
 
     // The continuation a pause waited for has ended: sends held for it go now. Interrupted to be continued
     // by its interrupter (session.interrupt `resume`, the first pause or another one): paused, not stopped.

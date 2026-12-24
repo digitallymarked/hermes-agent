@@ -54,6 +54,7 @@ import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
+import { $portalShell } from '@/store/shell-variant'
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
@@ -650,7 +651,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             recentsExclude: sidebarExcludedSources(),
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
-            messagingExclude: MESSAGING_EXCLUDED_SOURCES
+            messagingExclude: MESSAGING_EXCLUDED_SOURCES,
+            // The classic sidebar has no Settled shelf, so it keeps listing settled chats.
+            settled: $portalShell.get() ? 'exclude' : 'include'
           })
         }
 

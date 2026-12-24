@@ -1,4 +1,4 @@
-"""Post-commit work of the session delete, prune and archive verbs, and the automatic archive and prune passes, over the persistence contracts.
+"""Post-commit work of the session delete, prune and archive verbs, and the automatic archive, settle and prune passes, over the persistence contracts.
 
 A delete or prune verb returns the ids it removed; its caller runs ``after_sessions_removed`` right after the verb commits: the ``on_session_delete`` plugin hook, then retired-media collection, then transcript-file removal. An archive that hid rows runs ``emit_session_deleted`` with ``reason="archive"``. The plugin dispatch, the media release and the spillover reference scan are application services, imported where they run.
 """
@@ -16,7 +16,8 @@ from hermes_startup_watchdog import report_startup_progress
 from persistence.core.admin import AdminUnsupported, StoreAdmin
 from persistence.core.artifacts import SessionArtifacts
 from persistence.core.identity import SessionId
-from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, PruneCriteria
+from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES, SessionOrder, SessionQuery, SessionWindow
+from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, AUTO_SETTLE_SINCE_KEY, PruneCriteria
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
@@ -174,6 +175,83 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
             )
     except Exception as exc:  # health: allow BLE001 -- the automatic archive never raises; the error rides in the result
         logger.warning("state.db auto-archive failed: %s", exc)
+        result["error"] = str(exc)
+    return result
+
+
+#: Sources the idle settle sweep never touches: scheduled and delegated runs and the internal listings are not chats.
+_NEVER_SETTLED_SOURCES = ("cron", "subagent", *INTERNAL_LISTING_SOURCES)
+
+
+#: Store homes this process has swept with the idle settle off, so their start is known to be cleared.
+_auto_settle_off: set[str] = set()
+
+
+def auto_settle_days(sessions_config) -> float:
+    """``sessions.auto_settle_days`` as a period in days; 0 (off) for anything but a positive number."""
+    try:
+        value = sessions_config.get("auto_settle_days") or 0
+        days = 0.0 if isinstance(value, bool) else float(value)
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+    return days if days > 0 else 0.0
+
+
+def auto_settle_due(store_home, sessions_config) -> bool:
+    """Whether ``run_auto_settle`` has work on this home's store: every time while the sweep is on, and once after it is off, to clear its start. Lets an owner with the sweep off skip opening the store."""
+    home = os.path.realpath(store_home)
+    if auto_settle_days(sessions_config) > 0:
+        # Another process may own the store and record the start, so what this one knew of it no longer holds.
+        _auto_settle_off.discard(home)
+        return True
+    from persistence_assembly import profile_scope, store_exists
+    # No store, no start to clear: opening one here would create it.
+    return home not in _auto_settle_off and store_exists(profile_scope(home=Path(store_home)))
+
+
+def run_auto_settle(store, idle_days: float, *, now: Optional[float] = None) -> dict[str, Any]:
+    """Settle the chats left idle for ``idle_days``; ``0`` is off. Never raises.
+
+    Only activity after the sweep was switched on counts, so switching it on settles nothing. That start is the ``AUTO_SETTLE_SINCE_KEY`` state key: a period change keeps it, and it is cleared while off so the next switch-on starts afresh. Candidates are the rows the sidebar lists as active chats; ``auto_settle_lineage`` decides each one inside its own write, so a chat that changed after this read is left alone.
+    """
+    result: dict[str, Any] = {"settled": 0}
+    try:
+        now = time.time() if now is None else now
+        try:
+            since = float(store.state_meta.get(AUTO_SETTLE_SINCE_KEY) or 0.0)
+        except ValueError:
+            since = 0.0  # corrupt meta; start afresh
+        home = os.path.realpath(store.scope.profile_dir)
+        if idle_days <= 0:
+            if since:
+                store.state_meta.set(AUTO_SETTLE_SINCE_KEY, "")
+            _auto_settle_off.add(home)
+            return result
+        _auto_settle_off.discard(home)
+        if not since:
+            # A clock running behind would date the start before chats that are already here: start after the newest.
+            newest = store.sessions.list_sessions(
+                SessionQuery(order=SessionOrder.LAST_ACTIVE, include_archived=True, include_hidden=True),
+                SessionWindow(limit=1), compact_rows=True)
+            since = max([now, *(entry.last_active for entry in newest if entry.last_active is not None)])
+            store.state_meta.set(AUTO_SETTLE_SINCE_KEY, str(since))
+            return result
+        idle_before = now - float(idle_days) * 86400.0
+        # Startup-watchdog lease, as for the archive sweep: the listing read is I/O-bound.
+        report_startup_progress(900.0, phase="state_db_auto_settle")
+        # Drafts and the rows the sidebar does not file as chats are left out here, as is anything unread.
+        query = SessionQuery(order=SessionOrder.LAST_ACTIVE, settled="exclude", min_message_count=1,
+                             exclude_sources=_NEVER_SETTLED_SOURCES)
+        idle = [entry for entry in store.sessions.list_sessions(query, SessionWindow(limit=None), compact_rows=True)
+                if not entry.unread and entry.last_active is not None and since < entry.last_active <= idle_before]
+        for entry in idle:
+            if store.maintenance.auto_settle_lineage(
+                    entry.session.session_id, active_after=since, idle_before=idle_before, settled_at=now):
+                result["settled"] += 1
+        if result["settled"]:
+            logger.info("state.db auto-settle: settled %d chat(s) idle >= %s days", result["settled"], idle_days)
+    except Exception as exc:  # health: allow BLE001 -- the automatic settle never raises; the error rides in the result
+        logger.warning("state.db auto-settle failed: %s", exc)
         result["error"] = str(exc)
     return result
 

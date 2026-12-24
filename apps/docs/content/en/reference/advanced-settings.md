@@ -34,6 +34,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `compression.abort_on_summary_failure` | `false` | Keep the existing context when summarization fails rather than continuing with a lossy fallback. |
 | `compression.max_attempts` | `3` | Maximum compression attempts in a cycle, from 1 to 10. |
 | `sessions.auto_archive_days` | `3` | Days of inactivity before hiding a chat when `sessions.auto_archive` is enabled. This does not delete it. |
+| `sessions.auto_settle_days` | `0` | Days of inactivity before Hermes Desktop settles a chat. Zero never settles. Only activity after you turn it on counts, and a settled chat returns on new activity. |
 | `sessions.fts_optimize_notice` | `"advise"` | How to report search-index maintenance: `advise`, `require` or `off`. |
 | `sessions.show_subagents` | `false` | Include delegated runs in supported session lists. Turn it on to investigate a worker's history. |
 

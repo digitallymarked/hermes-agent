@@ -103,7 +103,7 @@ interface InFlightPortalJob {
   promise: Promise<void>
 }
 
-const SYNC_TIMEOUT_MS = 8_000
+export const SYNC_TIMEOUT_MS = 8_000
 const TREE_SYNC_TIMEOUT_MS = 15_000
 const inFlightSync = new Map<string, InFlightPortalJob>()
 const inFlightProjectSessions = new Map<string, InFlightPortalJob>()
@@ -263,7 +263,7 @@ export function portalOwnersOnConnection(owner: AgentSidebarOwner, agents: reado
 }
 
 /** Re-read the project list for every agent sharing *owner*'s machine after a share/unshare. */
-function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly string[]): void {
+export function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly string[]): void {
   for (const affected of portalOwnersOnConnection(owner, agents)) {
     if (agentSidebarKey(affected) === agentSidebarKey(owner)) {
       refreshActiveProjectStores(owner)
@@ -792,6 +792,14 @@ async function agentSupportsProjectSessionsPaging(connectionId: null | string, p
   return gateway.projectSessionsPaging === true
 }
 
+/** Settled chats live on the sidebar's Settled shelf, so project reads leave them out. An older backend
+ *  refuses the unknown key; read this once its capabilities are in. */
+function withoutSettled(owner: AgentSidebarOwner): { settled?: 'exclude' } {
+  const gateway = gatewayRouteState?.(owner.connectionId, owner.profile)?.gateway
+
+  return gateway?.sessionSettling === true ? { settled: 'exclude' } : {}
+}
+
 function dropTombstonedPortalRows(
   rows: SessionInfo[],
   removalSnapshot: ReturnType<typeof captureSessionTombstoneGenerations>
@@ -840,7 +848,8 @@ export function fetchPortalProjectSessions(
           limit: PROJECT_SESSIONS_PAGE_SIZE,
           profile: owner.profile,
           project_id: projectId,
-          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {}),
+          ...withoutSettled(owner)
         }
       : { profile: owner.profile, project_id: projectId }
     const fetchStartedAt = nextDeltaFenceTick()
@@ -910,6 +919,46 @@ export function fetchPortalProjectSessions(
   return job
 }
 
+/** The backend's largest project page. */
+const PROJECT_LISTING_PAGE_SIZE = 200
+
+/** Every open (not settled) chat of a backend project, past the pages the sidebar has loaded. */
+export async function listPortalProjectChats(owner: AgentSidebarOwner, projectId: string): Promise<SessionInfo[]> {
+  const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
+  const rows = new Map<string, SessionInfo>()
+  const cursors = new Set<string>()
+  let cursor: null | string = null
+
+  do {
+    const payload: { project?: SidebarProjectTree | null } = await requestGatewayForAgent(
+      owner.connectionId,
+      owner.profile,
+      'projects.project_sessions',
+      {
+        profile: owner.profile,
+        project_id: projectId,
+        ...(paged ? { limit: PROJECT_LISTING_PAGE_SIZE, ...withoutSettled(owner) } : {}),
+        ...(cursor ? { cursor } : {})
+      },
+      TREE_SYNC_TIMEOUT_MS
+    )
+    const node = payload?.project
+    const shelf = (node?.shelfSessions ?? []).map(row => tagPortalProjectSession(row, owner))
+
+    for (const row of [...(node ? flattenProjectTreeSessions(node, owner) : []), ...shelf]) {
+      rows.set(row.id, row)
+    }
+
+    cursor = node?.nextCursor && !cursors.has(node.nextCursor) ? node.nextCursor : null
+
+    if (cursor) {
+      cursors.add(cursor)
+    }
+  } while (cursor)
+
+  return [...rows.values()]
+}
+
 /** Fetch the next 25 older chats for a paged backend project and append without duplicates. */
 export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
   if (!isPortalOwnerRegistered(owner)) {
@@ -943,7 +992,8 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
       cursor,
       limit: PROJECT_SESSIONS_PAGE_SIZE,
       profile: owner.profile,
-      project_id: projectId
+      project_id: projectId,
+      ...withoutSettled(owner)
     },
     TREE_SYNC_TIMEOUT_MS
   )
@@ -1013,7 +1063,8 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       ? {
           per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
           profile: owner.profile,
-          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {}),
+          ...withoutSettled(owner)
         }
       : { preview_limit: 3, profile: owner.profile }
     const treeFetchStartedAt = nextDeltaFenceTick()

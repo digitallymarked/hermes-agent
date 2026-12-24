@@ -1,0 +1,238 @@
+/* The Inbox's own layout. Rows, drawers and colours are the redesigned sidebar's (portal-sidebar.css). */
+
+.portal-inbox-scroll {
+  display: flex;
+  min-height: 6rem;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 0.25rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.portal-inbox-scroll > * {
+  flex-shrink: 0;
+}
+
+/* Settled and Agents fold to their headings; an open one scrolls inside its share. */
+.portal-inbox-drawers {
+  display: flex;
+  max-height: 45%;
+  flex-shrink: 0;
+  flex-direction: column;
+}
+
+.portal-inbox-drawers > .portal-settled-shelf {
+  max-height: none;
+  min-height: calc(var(--portal-sidebar-row) + 0.5rem);
+  flex-shrink: 1;
+}
+
+/* A folded heading covers no rows, so it needs no ground of its own. */
+.portal-inbox-drawers .portal-hidden-heading[aria-expanded='false'] {
+  background: transparent;
+}
+
+.portal-inbox-working {
+  display: flex;
+  max-height: 33%;
+  flex-shrink: 0;
+  flex-direction: column;
+  border-top: 1px solid var(--ui-stroke-tertiary);
+}
+
+.portal-inbox-working-rows {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* ── Day headings: a quiet caption on the titles' inset, over the first chat of each day ─────── */
+
+.portal-inbox-day {
+  padding-block: 0.5rem 0.125rem;
+  padding-inline: var(--portal-sidebar-chat-title) var(--portal-sidebar-chat-end);
+  color: var(--portal-sidebar-label);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1rem;
+}
+
+/* ── Picked chats: the hover fill inside the hover rule, so a pick reads apart from the open chat's
+   brand fill and from the focus ring. The rule traces the fill, as it does on a dragged row. ──── */
+
+.portal-inbox .portal-session-item[data-selected] > .portal-session-row::before,
+.portal-inbox .portal-session-item[data-selected] > .portal-session-row::after {
+  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-hover-rule);
+}
+
+.portal-inbox .portal-session-item[data-selected] > .portal-session-row:not([aria-current='page'])::before {
+  opacity: 1;
+}
+
+.portal-inbox .portal-session-item[data-selected] > .portal-session-row {
+  color: var(--portal-sidebar-row-selected-ink);
+}
+
+/* ── Settled rows start their titles where the active list's do, over their own detail line: the
+   shelf is outside the chat list, whose row inset and mark gap it would otherwise miss by 2px. ── */
+
+.portal-inbox .portal-settled-shelf .portal-session-row {
+  gap: var(--portal-sidebar-chat-dot-gap);
+  padding-inline-start: var(--portal-sidebar-chat-start);
+}
+
+/* The end edge too, at a weight every rule that clears room for a row's actions still outranks. */
+.portal-inbox :where(.portal-settled-shelf) .portal-session-row {
+  padding-inline-end: var(--portal-sidebar-chat-end);
+}
+
+/* ── A row's second line: its project, then its agent when it is not the default one ─────────── */
+
+.portal-inbox .portal-session-item[data-detail] > .portal-session-row {
+  min-height: calc(var(--portal-sidebar-chat-row) + 0.75rem);
+  padding-bottom: 1rem;
+}
+
+/* The row's actions stay on its title's line. */
+.portal-inbox .portal-session-item[data-detail] > .portal-row-action {
+  top: calc(50% - 0.5rem);
+}
+
+.portal-inbox-detail {
+  position: absolute;
+  z-index: 1;
+  bottom: 0.4375rem;
+  display: flex;
+  max-width: calc(100% - var(--portal-sidebar-chat-title) - 4.5rem);
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--portal-sidebar-meta);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1rem;
+  inset-inline-start: var(--portal-sidebar-chat-title);
+  pointer-events: none;
+}
+
+.portal-inbox-project,
+.portal-inbox-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-inbox .portal-inbox-project {
+  border-radius: 0.25rem;
+  pointer-events: auto;
+}
+
+.portal-inbox .portal-inbox-project:hover {
+  color: var(--ui-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ── How a turn ended, with Settle beside it at rest ─────────────────────────────────────────── */
+
+.portal-session-outcome {
+  color: var(--portal-sidebar-green);
+}
+
+.portal-session-outcome[data-outcome='failed'] {
+  color: var(--ui-text-destructive, var(--destructive));
+}
+
+/* Settle keeps the row's end, so it is in one place at rest and under the pointer. */
+.portal-inbox .portal-row-settle {
+  inset-inline-end: 0.375rem;
+}
+
+.portal-inbox .portal-session-item:has(> .portal-row-settle) > .portal-row-action:not(.portal-row-settle) {
+  inset-inline-end: 2.125rem;
+}
+
+.portal-inbox .portal-session-item[data-outcome] > .portal-row-settle {
+  opacity: 1;
+}
+
+.portal-inbox .portal-session-item[data-outcome] > .portal-session-row {
+  padding-inline-end: 2.375rem;
+}
+
+.portal-inbox
+  .portal-session-item[data-outcome]:is(:hover, :has(:focus-visible), :has(.portal-row-action[data-state='open']))
+  > .portal-session-row {
+  padding-inline-end: 4.125rem;
+}
+
+/* ── One project at a time ───────────────────────────────────────────────────────────────────── */
+
+.portal-inbox-project-header {
+  display: flex;
+  min-height: var(--portal-sidebar-row);
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding-inline: var(--portal-sidebar-chat-start) 0.375rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-sidebar-hover);
+}
+
+.portal-inbox-project-header > .portal-project-name {
+  flex: 1;
+}
+
+.portal-inbox-agent {
+  display: flex;
+  width: 100%;
+  min-height: var(--portal-sidebar-chat-row);
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding-inline: var(--portal-sidebar-chat-start) var(--portal-sidebar-chat-end);
+  border-radius: var(--portal-sidebar-chat-radius);
+  color: var(--portal-sidebar-chat-ink);
+}
+
+.portal-inbox-agent:hover {
+  background: var(--portal-sidebar-hover);
+  color: var(--ui-text-primary);
+}
+
+/* Touch shows the actions at rest. ✓ and ⋯ stand side by side where the age was; how a turn ended keeps
+   its words, and ⋯ then waits behind a long press. */
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox .portal-row-settle {
+    inset-inline-end: 0;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal']
+    .portal-inbox
+    .portal-session-item:has(> .portal-row-settle)
+    > .portal-row-action:not(.portal-row-settle) {
+    inset-inline-end: var(--portal-touch-target);
+  }
+
+  .portal-inbox .portal-session-item[data-actions]:has(> .portal-row-settle):not([data-outcome]) time {
+    display: none;
+  }
+
+  .portal-inbox .portal-session-item[data-outcome] > .portal-row-action:not(.portal-row-settle) {
+    display: none;
+  }
+
+  .portal-inbox .portal-session-item[data-actions][data-outcome]:has(> .portal-row-settle) > .portal-session-row {
+    padding-inline-end: 2.375rem;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal']
+    .portal-inbox
+    .portal-session-item[data-actions][data-outcome]:has(> .portal-row-settle)
+    > .portal-session-row {
+    padding-inline-end: var(--portal-touch-target);
+  }
+
+  .portal-inbox .portal-inbox-project {
+    min-height: 1.5rem;
+  }
+}

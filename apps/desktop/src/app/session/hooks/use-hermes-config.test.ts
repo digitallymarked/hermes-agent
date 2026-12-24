@@ -6,6 +6,7 @@ import { resolveOwnerNow } from '@/api/client'
 import { $terminalFontFamily, setTerminalFontFamilyFromConfig } from '@/app/right-sidebar/terminal/terminal-font'
 import { getHermesConfig } from '@/hermes'
 import { persistString } from '@/lib/storage'
+import { $inboxSidebar, $inboxSidebarChoice, setInboxSidebar, setInboxSidebarFromConfig } from '@/store/chat-inbox'
 import { $showReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import {
   $currentCwd,
@@ -235,5 +236,36 @@ describe('useHermesConfig refreshHermesConfig', () => {
     expect($currentReasoningEffort.get()).toBe('low')
     expect($currentFastMode.get()).toBe(false)
     expect($currentServiceTier.get()).toBe('normal')
+  })
+
+  it('takes the sidebar default from desktop.inbox_sidebar on the read it already makes, under the choice made here', async () => {
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+    const refresh = async (config: Record<string, unknown>) => {
+      mockConfig(config)
+      await act(async () => {
+        await result.current.refreshHermesConfig()
+      })
+    }
+
+    try {
+      vi.mocked(getHermesConfig).mockClear()
+      await refresh({ desktop: { inbox_sidebar: true } })
+      expect($inboxSidebar.get()).toBe(true)
+      expect(getHermesConfig).toHaveBeenCalledTimes(1)
+
+      await refresh({ desktop: { font_family: '' } })
+      expect($inboxSidebar.get()).toBe(false)
+
+      setInboxSidebar(true)
+      await refresh({ desktop: { inbox_sidebar: false } })
+      expect($inboxSidebar.get()).toBe(true)
+
+      setInboxSidebar(false)
+      await refresh({ desktop: { inbox_sidebar: true } })
+      expect($inboxSidebar.get()).toBe(false)
+    } finally {
+      $inboxSidebarChoice.set(null)
+      setInboxSidebarFromConfig(false)
+    }
   })
 })

@@ -4006,9 +4006,8 @@ def _profile_sessions_dir(launch: Optional[tuple[Path, Path]]) -> Path:
 
 
 def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None) -> None:
-    """Stale-session auto-archive plus auto-prune/VACUUM for ONE profile's state.db; both are gated
-    by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own handle
-    on the profile's store and closes it when done.
+    """Auto-archive, idle settle and auto-prune/VACUUM for ONE profile's state.db, on its own handle;
+    archive and prune are gated by sessions.min_interval_hours (VACUUM also by its own throttles).
 
     Profile-scoped by its caller: ``profile_scope()``, ``get_hermes_home()`` and ``load_config()`` all
     resolve through the active scope, so an unscoped run swept only the LAUNCH profile's store with
@@ -4017,12 +4016,12 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
     gateway owns (``web_server_sessions``). *launch* carries the launch home's configured transcript
     dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
     from hermes_cli.config import load_config as _load_full_config
+    from session_retention import auto_settle_days, auto_settle_due, run_auto_archive, run_auto_prune_and_vacuum, run_auto_settle
     _sess_cfg = (_load_full_config().get("sessions") or {})
-    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
+    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False) or auto_settle_due(get_hermes_home(), _sess_cfg)):
         return
     from gateway.session_ingress_media import native_inputs_root
     from persistence_assembly import open_persistence, open_store_admin, profile_scope
-    from session_retention import run_auto_archive, run_auto_prune_and_vacuum
     scope = profile_scope()
     store = open_persistence(scope, eager=True)
     try:
@@ -4030,6 +4029,7 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
             run_auto_archive(
                 store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
                 min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)))
+        run_auto_settle(store, auto_settle_days(_sess_cfg))
         if _sess_cfg.get("auto_prune", False):
             run_auto_prune_and_vacuum(
                 store, open_store_admin(scope, read_only=False), store_home=scope.profile_dir,

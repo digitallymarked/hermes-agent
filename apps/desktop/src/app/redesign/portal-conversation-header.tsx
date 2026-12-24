@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback } from 'react'
+import { type ReactNode, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
@@ -42,6 +42,7 @@ import {
   SIMPLE_CHAT_CHIP_HOST_SLOT,
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
+import { $inboxSidebar } from '@/store/chat-inbox'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
@@ -119,13 +120,15 @@ function CloseConversationPane({ groupId }: { groupId: string }) {
 function conversationZoneChrome(opts: {
   active: string
   compact: boolean
+  /** One chat on screen: the sidebar is the only list of them, so a lone chat column draws no tabs. */
+  inbox: boolean
   isAdvanced: boolean
   node: GroupNode
   overflowTabs: () => OverflowTabEntry[]
   shown: readonly string[]
   zones: PortalConversationZones
 }): ZoneHeaderChrome {
-  const { active, compact, isAdvanced, node, overflowTabs, shown, zones } = opts
+  const { active, compact, inbox, isAdvanced, node, overflowTabs, shown, zones } = opts
   const isSplit = zones.count > 1
   const isLeading = !isSplit || zones.leadingId === node.id
   const isTrailing = !isSplit || zones.trailingId === node.id
@@ -137,6 +140,19 @@ function conversationZoneChrome(opts: {
         (isAdvanced ? <PortalConversationHeader paneId={active} /> : <PortalSimpleStackedTools paneId={active} />)}
     </>
   )
+
+  // A chat pane beside a full page is not in that column: its bar is the only way to name and close it.
+  if (inbox && !isSplit && shown.includes('workspace')) {
+    return {
+      conversationBar: false,
+      conversationHeader: (
+        <PortalSimpleFloatingToggle groupId={node.id} paneId={active} trailing={isAdvanced && <PortalViewMenu />} />
+      ),
+      hideNewTab: true,
+      stripless: true,
+      stripVisible: false
+    }
+  }
 
   if (!isAdvanced) {
     // One chat keeps the lone floating toggle: no top bar, no tabs — but only the workspace
@@ -206,6 +222,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const panelMenuItems = usePortalPanelMoreItems(options.shown)
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
+  const inbox = useStore($inboxSidebar)
   const compact = useStore($widthClass) === 'compact'
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
@@ -294,6 +311,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   if (zoneKind === 'conversation') {
     return conversationZoneChrome({
       compact,
+      inbox,
       isAdvanced: advanced,
       node,
       overflowTabs: toOverflowEntries,
@@ -372,7 +390,15 @@ function simplePageTabChrome(zone: {
  *  the list can be folded and restored without the rail), the agent chip host, and the 32px
  *  right-sidebar toggle at the trailing edge (Figma M0/J1/N1). Below wide the chat list is a sheet;
  *  the same control is that sheet's one button (HADESK-318, HADESK-602). */
-function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
+function PortalSimpleFloatingToggle({
+  groupId,
+  paneId,
+  trailing
+}: {
+  groupId: string
+  paneId: string
+  trailing?: ReactNode
+}) {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const hostId = simpleChatChipHostId(groupId)
@@ -400,6 +426,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
       />
       {!compact && <PortalChatsToggle variant="simple" />}
       <PortalSimplePanelToggle />
+      {trailing}
     </div>
   )
 }

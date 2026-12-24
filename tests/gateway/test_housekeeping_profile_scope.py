@@ -132,6 +132,38 @@ def test_multiplexed_auto_archive_tick_sweeps_every_served_profile_store(two_hom
     assert swept == [a / "state.db", b / "state.db"]
 
 
+def test_multiplexed_idle_settle_tick_sweeps_each_served_profile_by_its_own_period(two_homes):
+    """The idle settle reaches each served profile's OWN state.db under its OWN ``sessions.auto_settle_days``:
+    B's week has passed for its idle chat, while A's ``0`` (Never) leaves the same chat alone and forgets A's start.
+    Real stores, real config files; only the chats' and the switch-on's timestamps are injected."""
+    import time
+
+    import session_retention
+    from agent.secret_scope import set_multiplex_active
+    from persistence.housekeeping.maintenance import AUTO_SETTLE_SINCE_KEY
+    from tests.fixtures.storage_seed import seed_messages
+
+    a, b = two_homes
+    for home, days in ((a, 0), (b, 7)):
+        (home / "config.yaml").write_text(f"model:\n  provider: nous\nsessions:\n  auto_settle_days: {days}\n", encoding="utf-8")
+        with open_persistence(profile_scope(home=home)) as store:
+            session_retention.run_auto_settle(store, 7, now=time.time() - 60 * 86400)
+            seed_session(store, "chat", "desktop")
+            seed_messages(store, "chat", {"role": "user", "content": "hello", "timestamp": time.time() - 30 * 86400})
+
+    set_multiplex_active(True)
+    try:
+        _run_60_ticks(SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True)))
+    finally:
+        set_multiplex_active(False)
+
+    state = {}
+    for home in (a, b):
+        with open_persistence(profile_scope(home=home)) as store:
+            state[home.name] = (session_row(store, "chat")["settled_at"] is not None, bool(store.state_meta.get(AUTO_SETTLE_SINCE_KEY)))
+    assert state == {a.name: (False, False), b.name: (True, True)}
+
+
 def test_multiplexed_maintenance_tick_prunes_every_served_profile_store(two_homes, monkeypatch):
     """Prune/VACUUM reaches each served profile's OWN state.db, under its OWN ``sessions:`` config.
 

@@ -172,9 +172,13 @@ export async function listSessions(
 // recents pass `excludeSources: ['cron']`, the cron-jobs section passes
 // `source: 'cron'`. Without this a burst of (always-newest) cron sessions
 // consumes the whole recents page and starves real conversations.
+/** Whether a listing carries settled chats. An older backend ignores it and lists them all. */
+export type SettledFilter = 'exclude' | 'include' | 'only'
+
 export interface SessionSourceFilter {
   source?: string
   excludeSources?: string[]
+  settled?: SettledFilter
 }
 
 export async function listAllProfileSessions(
@@ -193,11 +197,13 @@ export async function listAllProfileSessions(
     ? `&exclude_sources=${encodeURIComponent(filter.excludeSources.join(','))}`
     : ''
 
+  const settledParam = filter.settled ? `&settled=${filter.settled}` : ''
+
   const result = await hermesApi<PaginatedSessions>({
     ...listProfileScoped(profile),
     path:
       `/api/profiles/sessions?limit=${limit}&offset=${Math.max(0, offset)}&min_messages=${Math.max(0, minMessages)}` +
-      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${excludeParam}`,
+      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${excludeParam}${settledParam}`,
     timeoutMs: SESSION_LIST_REQUEST_TIMEOUT_MS
   })
 
@@ -273,6 +279,8 @@ export interface SidebarSessionsRequest {
   cronLimit: number
   messagingLimit: number
   messagingExclude: string[]
+  /** Applies to recents and messaging. */
+  settled?: SettledFilter
 }
 
 // The batched /sidebar endpoint shipped later than the per-slice route, so a
@@ -301,11 +309,13 @@ export function resetSidebarBatchCapability() {
 async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<SidebarSessionsResponse> {
   const [recents, cron, messaging] = await Promise.all([
     listAllProfileSessions(req.recentsLimit, 1, 'exclude', 'recent', req.recentsProfile, {
-      excludeSources: req.recentsExclude
+      excludeSources: req.recentsExclude,
+      settled: req.settled
     }),
     listAllProfileSessions(req.cronLimit, 1, 'exclude', 'recent', req.recentsProfile, { source: 'cron' }),
     listAllProfileSessions(req.messagingLimit, 1, 'exclude', 'recent', req.recentsProfile, {
-      excludeSources: req.messagingExclude
+      excludeSources: req.messagingExclude,
+      settled: req.settled
     })
   ])
 
@@ -380,6 +390,10 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
 
   if (req.messagingExclude.length) {
     params.set('messaging_exclude', req.messagingExclude.join(','))
+  }
+
+  if (req.settled) {
+    params.set('settled', req.settled)
   }
 
   let result: SidebarSessionsResponse
@@ -553,6 +567,10 @@ export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: Pr
     { pinned },
     profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
   )
+}
+
+export function setSessionSettledRemote(id: string, settled: boolean, profile: ProfileScope): Promise<{ ok: boolean }> {
+  return mutateSessionHttp(id, 'PATCH', { settled }, profile)
 }
 
 export function setSessionUnreadRemote(

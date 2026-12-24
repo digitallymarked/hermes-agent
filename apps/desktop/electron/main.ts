@@ -622,7 +622,7 @@ import {
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
-import { assembleSidebarSessionSlices, withProfileTruncatedFlag } from './session-slice-assembly'
+import { assembleSidebarSessionSlices, sessionListSortField, withProfileTruncatedFlag } from './session-slice-assembly'
 import {
   buildInstanceWindowUrl,
   buildSessionWindowUrl,
@@ -14730,7 +14730,7 @@ async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registryS
 async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registrySourcesOverride: RegistrySessionSource[] | null = null, pinned: string | null = null) {
   const limit = Math.max(1, Number(searchParams.get('limit')) || 20)
   const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
-  const order = searchParams.get('order') === 'created' ? 'started_at' : 'last_active'
+  const order = sessionListSortField(searchParams)
 
   const base = (await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
     prefixForMerge: true,

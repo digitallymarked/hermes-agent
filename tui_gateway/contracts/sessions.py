@@ -268,6 +268,12 @@ class SessionActiveListParams(ProfileParams):
     current_session_id: str | None = None
 
 
+class TurnOutcome(WireEnum):
+    completed = "completed"
+    failed = "failed"
+    interrupted = "interrupted"
+
+
 class SessionActiveItem(Result):
     """``server._session_live_item``."""
 
@@ -282,6 +288,10 @@ class SessionActiveItem(Result):
     started_at: float
     status: LiveSessionStatus
     title: str
+    # Session authority only: the execution generation of the running turn, or of the last one to end with
+    # how it ended. A client that missed the end of a turn reads it here; absent, nothing proves it.
+    turn: int | None = None
+    turn_outcome: TurnOutcome | None = None
 
 
 class SessionActiveListResult(Result):

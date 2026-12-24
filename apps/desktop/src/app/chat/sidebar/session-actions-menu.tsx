@@ -216,6 +216,10 @@ interface SessionActions {
   onToggleUnread?: () => void
   onBranch?: () => void
   onArchive?: () => void
+  /** The row's Settle or Reopen verb, with why it is unavailable; absent where chats cannot be settled. */
+  settle?: { blocked?: string; label: string; onSelect: () => void; settled: boolean }
+  /** Start picking several chats from this one; absent where rows cannot be picked. */
+  select?: { label: string; onSelect: () => void }
   onDelete?: () => void
   /** Close this surface (a tile tab) — omitted where nothing closes (sidebar
    *  rows, the main tab). */
@@ -524,6 +528,37 @@ function openInNewTabMenuItem({
   }
 }
 
+/** The verbs a list that sets chats aside adds to a row: pick several, then Settle or Reopen. */
+function settleMenuItems({ select, settle }: Pick<SessionActions, 'select' | 'settle'>): ActionItemSpec[] {
+  const items: ActionItemSpec[] = []
+
+  if (select) {
+    items.push({
+      icon: 'check-all',
+      label: select.label,
+      onSelect: () => {
+        triggerHaptic('selection')
+        select.onSelect()
+      }
+    })
+  }
+
+  if (settle) {
+    items.push({
+      ...(settle.blocked ? { ariaLabel: `${settle.label}, ${settle.blocked}`, hint: settle.blocked } : {}),
+      disabled: Boolean(settle.blocked),
+      icon: settle.settled ? 'discard' : 'check',
+      label: settle.label,
+      onSelect: () => {
+        triggerHaptic('selection')
+        settle.onSelect()
+      }
+    })
+  }
+
+  return items
+}
+
 function useSessionActions({
   sessionId,
   title,
@@ -536,6 +571,8 @@ function useSessionActions({
   onToggleUnread,
   onBranch,
   onArchive,
+  settle,
+  select,
   onDelete,
   onClose,
   onHideTabBar,
@@ -792,6 +829,7 @@ function useSessionActions({
 
   // DANGER — put it away / destroy it (delete stays last, destructive-red).
   const dangerItems: ActionItemSpec[] = [
+    ...settleMenuItems({ select, settle }),
     spec({
       disabled: !onArchive,
       // Already archived (the Archived view): the same verb restores the row

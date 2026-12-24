@@ -4,12 +4,13 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
+import { $inboxSidebarChoice, setInboxSidebar, setInboxSidebarFromConfig } from '@/store/chat-inbox'
 import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { ChatRoutesSurface } from './surfaces'
-import type { WiringActions } from './types'
+import { ChatRoutesSurface, SidebarSurface } from './surfaces'
+import type { SidebarActions, WiringActions } from './types'
 
 vi.mock('@/contrib/react/use-contributions', () => ({ useContributions: vi.fn() }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom('local') }))
@@ -33,7 +34,8 @@ vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
 vi.mock('../discovery/splash-layer', async () => ({
   SplashCoveredRoutes: (await import('./route-cover')).KeptChatRoutes
 }))
-vi.mock('../chat/sidebar/portal/portal-sidebar', () => ({ PortalSidebar: () => null }))
+vi.mock('../chat/sidebar/inbox/inbox-sidebar', () => ({ InboxSidebar: () => <div data-testid="one-list" /> }))
+vi.mock('../chat/sidebar/portal/portal-sidebar', () => ({ PortalSidebar: () => <div data-testid="by-agent" /> }))
 vi.mock('../right-sidebar/terminal/chrome', () => ({ TerminalPaneChrome: () => null }))
 vi.mock('../shell/hooks/use-status-snapshot', () => ({ useStatusSnapshot: () => ({}) }))
 vi.mock('../shell/hooks/use-statusbar-items', () => ({
@@ -46,6 +48,7 @@ vi.mock('../shell/approval-owner', () => ({
 }))
 vi.mock('../routes', () => ({
   contributedRoutes: () => [],
+  isOverlayView: () => false,
   NEW_CHAT_ROUTE: '/new',
   ROUTES_AREA: 'routes',
   sessionRoute: (id: string) => `/${id}`
@@ -87,5 +90,35 @@ describe('ChatRoutesSurface', () => {
     })
 
     expect(screen.getByTestId('gateway').textContent).toBe('b')
+  })
+})
+
+describe('SidebarSurface in the redesign', () => {
+  beforeEach(() => $shellChoice.set(true))
+
+  afterEach(() => {
+    $inboxSidebarChoice.set(null)
+    setInboxSidebarFromConfig(false)
+  })
+
+  const shown = () => ['by-agent', 'one-list'].filter(id => screen.queryByTestId(id))
+
+  it('draws the sidebar by agent unless the one list is asked for, and swaps at once both ways', () => {
+    render(
+      <MemoryRouter>
+        <SidebarSurface actions={{} as SidebarActions} currentView="chat" />
+      </MemoryRouter>
+    )
+
+    expect(shown()).toEqual(['by-agent'])
+
+    act(() => setInboxSidebarFromConfig(true))
+    expect(shown()).toEqual(['one-list'])
+
+    act(() => setInboxSidebar(false))
+    expect(shown()).toEqual(['by-agent'])
+
+    act(() => setInboxSidebar(true))
+    expect(shown()).toEqual(['one-list'])
   })
 })

@@ -36,6 +36,8 @@ import {
   applySidebarHideMessagingChange
 } from '@/store/sidebar-messaging'
 
+import { InboxProjectFilter } from '../inbox/inbox-project-filter'
+
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
 interface FilterOption<T extends string = string> {
@@ -123,6 +125,7 @@ export function PortalFilterMenu() {
       </Tip>
 
       <DropdownMenuContent align="end" className="min-w-52">
+        <InboxProjectFilter />
         <DropdownMenuGroup>
           <DropdownMenuLabel>{f.ordering}</DropdownMenuLabel>
           <DropdownMenuRadioGroup
