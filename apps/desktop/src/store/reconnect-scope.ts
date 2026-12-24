@@ -1,9 +1,17 @@
 import { backendScopePrefix } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { $inboxSidebar } from './chat-inbox'
+
 /** Ticks once a live-status answer has settled the turns a reconnect parked. One let go in the chat being
  *  read lights no dot, so this is how the Inbox's Working dock (inbox-turns.ts) hears of it. */
 export const $parkedReconnectsAnsweredTick = atom(0)
+
+/** Whose retired claims a reconnect parks for a live-status answer instead of counting them ended. `scoped`:
+ *  a secondary gateway's or profile's own socket. Only the Inbox asks for that: a turn still running there
+ *  would drop out of its Working dock and come back. Without the Inbox its dot lights at once, as it always did. */
+export const deferredReconcile = (scope: ReconcileBusyReconnectScope | undefined): false | 'primary' | 'scoped' =>
+  scope === undefined || typeof scope !== 'string' ? 'primary' : $inboxSidebar.get() && 'scoped'
 
 export type ReconcileBusyReconnectScope =
   | string

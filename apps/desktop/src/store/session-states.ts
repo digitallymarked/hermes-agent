@@ -65,7 +65,7 @@ import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
-import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
+import { deferredReconcile, matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import {
   $activeSessionId,
   $connection,
@@ -773,10 +773,10 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
     // here is the false green of #113029. Park the completion until the
     // post-reconnect `session.active_list` snapshot confirms the turn is gone
     // (or a re-assert proves it alive). A SCOPED (secondary/background-profile)
-    // reconcile lights immediately: the active profile's poll never lists that
-    // socket's runtimes.
+    // reconcile lights immediately, unless the Inbox is on (`deferredReconcile`).
+    const scoped = $deferringReconcileUnread.get() === 'scoped'
     if ($deferringReconcileUnread.get() && previous) {
-      unconfirmedReconnectSettles.set(storedId, { runtimeId, snapshotScope: liveSnapshotScope(previous) })
+      unconfirmedReconnectSettles.set(storedId, { runtimeId, scoped, snapshotScope: liveSnapshotScope(previous) })
 
       return
     }
@@ -785,13 +785,13 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
   }
 }
 
-/** A PRIMARY reconnect settle awaiting a list, and which backend's list had reported the turn before it. */
-export type ParkedReconnect = { runtimeId: string; snapshotScope: string | undefined }
+/** A reconnect settle awaiting a list, and which backend's list had reported the turn. `scoped`: its own socket's. */
+export type ParkedReconnect = { runtimeId: string; scoped: boolean; snapshotScope: string | undefined }
 type ParkedOwner = (parked: ParkedReconnect) => boolean
 
 const unconfirmedReconnectSettles = new Map<string, ParkedReconnect>()
 export const parkedReconnects: ReadonlyMap<string, ParkedReconnect> = unconfirmedReconnectSettles
-export const $deferringReconcileUnread = atom(false)
+export const $deferringReconcileUnread = atom<false | 'primary' | 'scoped'>(false)
 
 export function matchesParkedReconnect(runtimeId: string, storedId: string, owns: ParkedOwner): boolean {
   return [...unconfirmedReconnectSettles].every(
@@ -974,7 +974,7 @@ export function clearAllSessionStates() {
  *  a PRIMARY downgrade is blind, so the completion is parked until the
  *  post-reconnect `session.active_list` snapshot confirms the turn is gone
  *  (`confirmReconnectSettlesExcept`) or a busy re-assert proves it alive
- *  (#113029). A SCOPED downgrade lights it at once: no poll covers that socket.
+ *  (#113029). A SCOPED downgrade lights it at once, unless the Inbox is on (`deferredReconcile`).
  *
  *  The downgrade goes through the delegate's `retireBusyClaim` (the wiring
  *  cache's updateSessionState), not straight into this mirror: the claim has
@@ -990,7 +990,7 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
   const focusedRuntimeId = $activeSessionId.get()
   let retiredFocusedTurn = false
   const isPrimary = scope === undefined || typeof scope !== 'string'
-  $deferringReconcileUnread.set(isPrimary)
+  $deferringReconcileUnread.set(deferredReconcile(scope))
 
   try {
     for (const [runtimeId, state] of Object.entries(states)) {

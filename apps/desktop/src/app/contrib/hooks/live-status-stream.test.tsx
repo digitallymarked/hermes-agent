@@ -39,7 +39,9 @@ import { captureSubmissionDestination } from '@/app/session/hooks/use-prompt-act
 import { useSessionStateCache } from '@/app/session/hooks/use-session-state-cache'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { $inboxOutcomes } from '@/store/inbox-outcomes'
 import { $sessionsChangeTick } from '@/store/live-sync'
 import {
   $activeSessionId,
@@ -203,6 +205,9 @@ async function pollAgain() {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
+  $inboxSidebarChoice.set(null)
+  $inboxOutcomes.set({})
   testOverrides.requestGatewayForAgent = null
   testOverrides.resolveSessionOwner = null
   setPrimaryGateway(null)
@@ -605,6 +610,59 @@ it('ignores a late answer about a turn the next reconnect parked', async () => {
   answers[1]({ sessions: [] })
   await settlePolls()
   check('answer about this turn', 'unread')
+})
+
+/** A turn of a second gateway that the Inbox holds through that gateway's own reconnect. */
+function parkOnHomelab() {
+  const mounted = setup()
+  act(() => {
+    setInboxSidebar(true)
+    recordSessionEventScope({ session_id: id, connectionId: 'homelab', profile: 'default' })
+  })
+  mounted.start()
+
+  return { ...mounted, reconnect: () => act(() => reconcileBusyStatesOnReconnect('conn:homelab::default')) }
+}
+
+it('asks a second gateway about the turn its own reconnect parked, as soon as it is back', async () => {
+  const { cache, check, reconnect } = parkOnHomelab()
+  const lists = vi.fn(async (connectionId: unknown, _profile: unknown, method: unknown) => ({
+    sessions:
+      connectionId === 'homelab' && method === 'session.active_list' ? [{ id, session_key: id, status: 'working' }] : []
+  }))
+  testOverrides.requestGatewayForAgent = lists
+  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
+
+  reconnect()
+  check('parked for its own gateway', 'idle')
+  await settlePolls()
+  expect(lists).toHaveBeenCalledWith('homelab', 'default', 'session.active_list', {})
+  check('its own gateway answered', 'working')
+})
+
+it('gives up the parked turn of a second gateway that stays unreachable, without calling it finished', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const { cache, check, reconnect } = parkOnHomelab()
+  testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown) => {
+    if (connectionId === 'homelab') {
+      throw new Error('Hermes gateway unavailable')
+    }
+
+    return { sessions: [] }
+  })
+  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
+
+  reconnect()
+  await settlePolls()
+  await pollAgain()
+  check('unanswered', 'idle')
+
+  // Removed, signed out or parked for good: nobody will say how the turn ended.
+  vi.setSystemTime(Date.now() + 61_000)
+  await pollAgain()
+  check('given up', 'unread')
+  expect(parkedReconnects.size).toBe(0)
+  expect(Object.values($inboxOutcomes.get()).filter(outcome => outcome.kind)).toEqual([])
 })
 
 it('does not reap a runtime rebound to another busy chat before an empty poll', () => {
