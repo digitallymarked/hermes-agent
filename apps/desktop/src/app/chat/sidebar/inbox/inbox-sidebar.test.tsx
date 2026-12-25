@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/compon
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { allKeybindActions } from '@/lib/keybinds/actions'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $inboxAgentsOpen, $inboxProjects, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $inboxOutcomes, noteTurnEnded } from '@/store/inbox-outcomes'
@@ -31,13 +32,27 @@ vi.mock('@/plugins/hermes-bots/i18n', async original =>
   (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
 )
 
+/** A gateway that answers the projects RPCs, for the tests that need one. */
+const gateway = vi.hoisted(() => ({ request: null as null | ((...args: unknown[]) => Promise<unknown>) }))
+
+vi.mock('@/store/gateway', async importOriginal => {
+  const actual = await importOriginal<Record<string, (...args: unknown[]) => Promise<unknown>>>()
+
+  return {
+    ...actual,
+    requestGatewayForAgent: (...args: unknown[]) =>
+      gateway.request ? gateway.request(...args) : actual.requestGatewayForAgent(...args)
+  }
+})
+
 const { document } = window
 const noop = () => {}
 const onResumeSession = vi.fn()
 const onArchiveSession = vi.fn()
 const settled = vi.fn<(id: string, value: unknown) => void>()
+// A gateway that can settle lists `settled_at` on every chat, null while the chat is open.
 const chat = (id: string, title: string, last_active: number, extra = {}) =>
-  makeSessionInfo({ id, last_active, profile: 'default', started_at: 50, title, ...extra })
+  makeSessionInfo({ id, last_active, profile: 'default', settled_at: null, started_at: 50, title, ...extra })
 const chats = [
   chat('trip', 'Plan the trip', 400),
   chat('header', 'Fix the header', 300, { project_id: 'web' }),
@@ -51,6 +66,7 @@ const scoutKey = agentSidebarKey({ connectionId: 'local', profile: 'scout' })
 const done = (row: ReturnType<typeof chat>, settled_at: number) => ({ ...row, settled_at })
 /** What the backend lists as settled, and the chats it can read one by one. */
 let shelfRows: ReturnType<typeof chat>[] = []
+let shelfReads = 0
 let stored: Record<string, ReturnType<typeof chat>> = {}
 /** Every match each agent's backend holds, and the search requests it answered. */
 let history: Record<string, object[]> = {}
@@ -88,6 +104,8 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
   }
 
   if (url.searchParams.get('settled') === 'only') {
+    shelfReads += 1
+
     return { limit: 500, offset: 0, sessions: shelfRows, total: shelfRows.length }
   }
 
@@ -160,6 +178,7 @@ beforeEach(() => {
   $sessions.set(chats)
   $sessionsLoading.set(false)
   shelve()
+  shelfReads = 0
   history = {}
   searches = []
   refused = new Set()
@@ -185,6 +204,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  gateway.request = null
   clearInboxSelection()
   $inboxSidebarChoice.set(null)
   vi.useRealTimers()
@@ -879,6 +899,145 @@ it('a selection lets go of a chat that leaves the list, and of everything when t
   searchFor('the')
   expect(picked()).toEqual([])
   expect(bar()).toBeNull()
+})
+
+// ── A project shared between agents ─────────────────────────────────────────────────────────────
+
+/** `Website` is one project in this computer's projects.db, shared by the default agent and scout. */
+function shareWebsite() {
+  const shared = { agents: ['default', 'scout'], backend: true, createdAt: 1, id: 'web', name: 'Website' }
+
+  $portalAgentProjects.set({
+    [defaultKey]: {
+      projects: [shared, { createdAt: 2, id: 'quiet', name: 'Quiet' }],
+      sessionProject: { header: 'web', notes: 'web' }
+    },
+    [scoutKey]: { projects: [shared], sessionProject: { old: 'web', research: 'web' } }
+  })
+}
+
+it('a project shared between agents is one choice and one list: every agent’s chats, in every section', () => {
+  shareWebsite()
+  $pinnedSessionIds.set(['notes'])
+  shelve(done(chat('old', 'Old comparison', 60, { profile: 'scout' }), 900))
+  $settledShelfOpen.set(true)
+  mount()
+  openFilter()
+
+  expect(screen.getAllByRole('menuitemcheckbox', { name: /Website/ })).toHaveLength(1)
+  fireEvent.click(pick('Website'))
+  expect(pick('Website').getAttribute('aria-checked')).toBe('true')
+
+  expect(titlesIn(region('Pinned')!)).toEqual(['Write the notes'])
+  expect(titlesIn(list())).toEqual(['Fix the header', 'Compare engines'])
+  expect(titlesIn(region('Settled')!)).toEqual(['Old comparison'])
+  // One project: it names itself once in the header, and no row repeats it.
+  expect(region('Website')!.getAttribute('data-slot')).toBe('inbox-project-header')
+  expect(screen.queryByRole('button', { name: 'Show project: Website' })).toBeNull()
+
+  fireEvent.click(pick('Website'))
+  expect(titlesIn(list())).toHaveLength(3)
+})
+
+it('the label of a chat in a shared project shows the whole project, whichever agent the chat is with', async () => {
+  shareWebsite()
+  mount()
+  const scout = screen.getByText('Compare engines').closest<HTMLElement>('.portal-session-item')!
+  fireEvent.click(within(scout).getByRole('button', { name: 'Show project: Website' }))
+
+  expect(titlesIn(document)).toEqual(['Fix the header', 'Write the notes', 'Compare engines'])
+
+  // A search stays in the project, and looks through each of its agents' chats.
+  searchFor('e')
+  await waitFor(() =>
+    expect(new Set(searches.map(params => params.get('profile')))).toEqual(new Set(['default', 'scout']))
+  )
+  expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes', 'Compare engines'])
+})
+
+it('settling a shared project from its header settles it for each agent, with one message and one Undo', async () => {
+  shareWebsite()
+  const asked: [profile: unknown, method: unknown, params: { reopen?: boolean }][] = []
+  gateway.request = async (_connectionId, profile, method, params) => {
+    asked.push([profile, method, params as { reopen?: boolean }])
+
+    return {}
+  }
+  mount()
+  act(() => $inboxProjects.set([web]))
+  fireEvent.click(within(region('Website')!).getByRole('button', { name: 'Settle project: Website' }))
+
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+  const settles = () => asked.filter(([, method]) => method === 'projects.settle')
+  expect(settledCalls(true)).toEqual(['header', 'notes', 'research'])
+  expect(settles().map(([profile, , params]) => [profile, Boolean(params.reopen)])).toEqual([
+    ['default', false],
+    ['scout', false]
+  ])
+  expect($notifications.get()[0].message).toBe('Settled Website with 3 chats. Settled for all 2 agents that share it.')
+
+  asked.length = 0
+  act(() => $notifications.get()[0].action!.onClick())
+  await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'notes', 'research']))
+  expect(settles().map(([profile, , params]) => [profile, Boolean(params.reopen)])).toEqual([
+    ['default', true],
+    ['scout', true]
+  ])
+})
+
+// ── Gateways older than settling ────────────────────────────────────────────────────────────────
+
+/** A chat as a gateway older than settling lists it: with no `settled_at` on the row. */
+const fromOldGateway = ({ settled_at: _unlisted, ...row }: ReturnType<typeof chat>) => row as ReturnType<typeof chat>
+
+it('offers no Settle and no picking for the chats of a gateway that cannot settle, and keeps both for one that can', async () => {
+  $sessions.set([...chats.slice(0, 3), fromOldGateway(chats[3]), chat('later', 'Old plan', 50)])
+  mount()
+
+  expect(screen.getByRole('button', { name: 'Settle: Plan the trip' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Settle: Compare engines' })).toBeNull()
+
+  // A range across that chat takes the ones that can be settled, and Settle acts on those alone.
+  click('Plan the trip')
+  click('Old plan', { shiftKey: true })
+  expect(picked()).toEqual(['Plan the trip', 'Fix the header', 'Write the notes', 'Old plan'])
+  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
+  await waitFor(() => expect(settledCalls(true)).toEqual(['header', 'later', 'notes', 'trip']))
+
+  // The shortcut has nothing to act on there, so the chord is left to whatever else has it.
+  act(() => openButton('Compare engines').focus())
+  expect(runInboxShortcut('settle')).toBe(false)
+
+  fireEvent.contextMenu(openButton('Compare engines'))
+  const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent)
+  expect(items.filter(label => label === 'Settle' || label === 'Select')).toEqual([])
+})
+
+it('a project of an agent whose gateway cannot settle carries no Settle project action', () => {
+  $sessions.set(chats.map(fromOldGateway))
+  mount()
+  act(() => $inboxProjects.set([web]))
+
+  expect(titlesIn(document)).toEqual(['Fix the header', 'Write the notes'])
+  expect(within(region('Website')!).queryByRole('button', { name: /Settle project/ })).toBeNull()
+})
+
+it('with no gateway that can settle, no shelf is read and the settle shortcuts are not on offer', async () => {
+  vi.useFakeTimers()
+  $sessions.set(chats.map(fromOldGateway))
+  $gatewayState.set('open')
+  mount()
+  await act(() => vi.advanceTimersByTimeAsync(1_000))
+
+  expect(shelfReads).toBe(0)
+  expect(region('Settled')).toBeNull()
+  expect(allKeybindActions().filter(action => action.id.endsWith('ettle'))).toEqual([])
+
+  // One agent's gateway can: its chats are read, and the shortcuts are back.
+  act(() => $sessions.set([...chats.slice(0, 3), fromOldGateway(chats[3])]))
+  await act(() => vi.advanceTimersByTimeAsync(1_000))
+  expect(shelfReads).toBe(1)
+  expect(allKeybindActions().filter(action => action.id.endsWith('ettle'))).toHaveLength(2)
 })
 
 it('the settle shortcut acts on the picked chats, else on the focused row, and its undo takes back the last settle', async () => {

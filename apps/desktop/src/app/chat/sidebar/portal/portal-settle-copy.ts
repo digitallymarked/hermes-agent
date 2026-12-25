@@ -16,6 +16,8 @@ export interface PortalSettleCopy {
   settledChats: (count: number) => string
   /** The whole project was settled, with the chats that went with it. */
   settledProject: (count: number, project: string) => string
+  /** Follows `settledProject` for a project shared between agents: it was settled for each of them. */
+  settledForAgents: (count: number) => string
   /** Follows the reasons some chats were left: the project is not settled yet. */
   projectStays: (project: string) => string
   nothingSettled: (project: string) => string
@@ -45,6 +47,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledChats: count => `Settled ${count} ${count === 1 ? 'chat' : 'chats'}.`,
     settledProject: (count, project) =>
       count === 0 ? `Settled ${project}.` : `Settled ${project} with ${count} ${count === 1 ? 'chat' : 'chats'}.`,
+    settledForAgents: count => `Settled for all ${count} agents that share it.`,
     projectStays: project => `${project} stays in the list until then.`,
     nothingSettled: project => `Nothing settled in ${project}.`,
     leftLive: count => `${count} still running or waiting for you.`,
@@ -71,6 +74,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledChats: count => `Abgeschlossene Chats: ${count}.`,
     settledProject: (count, project) =>
       count === 0 ? `${project} abgeschlossen.` : `${project} abgeschlossen, Chats: ${count}.`,
+    settledForAgents: count => `Für alle ${count} Agenten abgeschlossen, die es teilen.`,
     projectStays: project => `${project} bleibt so lange in der Liste.`,
     nothingSettled: project => `In ${project} wurde nichts abgeschlossen.`,
     leftLive: count => `Laufen noch oder warten auf dich: ${count}.`,
@@ -96,6 +100,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledMany: (count, project) => `Chats classés dans ${project} : ${count}.`,
     settledChats: count => `Chats classés : ${count}.`,
     settledProject: (count, project) => (count === 0 ? `${project} classé.` : `${project} classé, chats : ${count}.`),
+    settledForAgents: count => `Classé pour les ${count} agents qui le partagent.`,
     projectStays: project => `${project} reste dans la liste d’ici là.`,
     nothingSettled: project => `Rien n’a été classé dans ${project}.`,
     leftLive: count => `Encore en cours ou en attente de votre réponse : ${count}.`,
@@ -122,6 +127,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledChats: count => `Chats terminados: ${count}.`,
     settledProject: (count, project) =>
       count === 0 ? `${project} terminado.` : `${project} terminado, chats: ${count}.`,
+    settledForAgents: count => `Terminado para los ${count} agentes que lo comparten.`,
     projectStays: project => `${project} sigue en la lista hasta entonces.`,
     nothingSettled: project => `No se terminó nada en ${project}.`,
     leftLive: count => `Aún en curso o a la espera de tu respuesta: ${count}.`,
@@ -148,6 +154,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledChats: count => `チャット ${count} 件を完了にしました。`,
     settledProject: (count, project) =>
       count === 0 ? `${project} を完了にしました。` : `${project} とチャット ${count} 件を完了にしました。`,
+    settledForAgents: count => `共有している ${count} 個のエージェントすべてで完了にしました。`,
     projectStays: project => `それまで ${project} は一覧に残ります。`,
     nothingSettled: project => `${project} で完了にしたチャットはありません。`,
     leftLive: count => `実行中または回答待ち: ${count} 件。`,
@@ -174,6 +181,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledChats: count => `已完结 ${count} 个对话。`,
     settledProject: (count, project) =>
       count === 0 ? `已完结 ${project}。` : `已完结 ${project} 及其 ${count} 个对话。`,
+    settledForAgents: count => `已为共享它的全部 ${count} 个智能体完结。`,
     projectStays: project => `在此之前，${project} 会留在列表中。`,
     nothingSettled: project => `${project} 中没有对话被完结。`,
     leftLive: count => `${count} 个仍在运行或等待你的回答。`,
@@ -200,6 +208,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledChats: count => `已完結 ${count} 個對話。`,
     settledProject: (count, project) =>
       count === 0 ? `已完結 ${project}。` : `已完結 ${project} 及其 ${count} 個對話。`,
+    settledForAgents: count => `已為共用它的全部 ${count} 個代理完結。`,
     projectStays: project => `在此之前，${project} 會留在清單中。`,
     nothingSettled: project => `${project} 中沒有對話被完結。`,
     leftLive: count => `${count} 個仍在執行或等待你的回答。`,
@@ -226,6 +235,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledChats: count => `Завершено чатов: ${count}.`,
     settledProject: (count, project) =>
       count === 0 ? `Проект ${project} завершён.` : `Проект ${project} завершён, чатов: ${count}.`,
+    settledForAgents: count => `Завершён для всех агентов, которым он доступен: ${count}.`,
     projectStays: project => `До тех пор ${project} остаётся в списке.`,
     nothingSettled: project => `В ${project} ничего не завершено.`,
     leftLive: count => `Ещё выполняются или ждут ответа: ${count}.`,
@@ -252,6 +262,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledChats: count => `المحادثات المنتهية: ${count}.`,
     settledProject: (count, project) =>
       count === 0 ? `تم إنهاء ${project}.` : `تم إنهاء ${project}، المحادثات: ${count}.`,
+    settledForAgents: count => `تم الإنهاء لجميع الوكلاء المشتركين فيه: ${count}.`,
     projectStays: project => `سيبقى ${project} في القائمة حتى ذلك الحين.`,
     nothingSettled: project => `لم يتم إنهاء أي محادثة في ${project}.`,
     leftLive: count => `قيد التشغيل أو بانتظارك: ${count}.`,

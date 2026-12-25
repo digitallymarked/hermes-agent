@@ -24,6 +24,8 @@ import { resolveAgentProjectSessions } from '../portal/portal-sidebar'
 import { sessionRowKey } from '../simplified-session-identity'
 import { agentOwner, sessionAgentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
+import { listedProjectKey, projectCopies } from './project-choices'
+
 export interface RowProject {
   owner: AgentSidebarOwner
   project: PortalProject
@@ -110,17 +112,24 @@ export function useShownProjects(shown: readonly InboxProject[]) {
   const localCache = useStore($portalLocalProjectSessions)
   const removed = useStore($removedSessionIds)
 
+  // Every agent's copy of each project shown: a chat is filed in its own agent's copy.
   const items = useMemo(
-    () =>
-      shown.flatMap(({ owner, projectId }): RowProject[] => {
-        const project = agentPortalProjectsFor(all, owner).projects.find(
-          item => item.id === projectId && !item.archived
-        )
-
-        return project ? [{ owner, project }] : []
-      }),
+    () => [
+      ...new Map(shown.flatMap(pick => projectCopies(all, pick)).map(item => [rowProjectKey(item), item])).values()
+    ],
     [all, shown]
   )
+
+  // One entry per project: a shared one stands once, with the copy of each of its agents.
+  const projects = useMemo(() => {
+    const byProject = new Map<string, RowProject[]>()
+
+    for (const item of items) {
+      byProject.set(listedProjectKey(item), [...(byProject.get(listedProjectKey(item)) ?? []), item])
+    }
+
+    return [...byProject.values()]
+  }, [items])
 
   const reads = items.map(item => `${rowProjectKey(item)}\0${item.project.backend ? 'backend' : 'local'}`).join('\n')
 
@@ -149,6 +158,7 @@ export function useShownProjects(shown: readonly InboxProject[]) {
     hasMore: paged.length > 0,
     items,
     keys: new Set(items.map(rowProjectKey)),
+    projects,
     loadMore: () => Promise.all(paged.map(({ owner, project }) => loadMorePortalProjectSessions(owner, project.id))),
     loading: entries.some(({ entry }) => entry?.loading || entry?.loadingMore),
     rows: entries.flatMap(({ entry }) =>

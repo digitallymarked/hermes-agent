@@ -13,7 +13,7 @@ import { canonicalizeCombo } from '@/lib/keybinds/combo'
 import { persistStore } from '@/lib/persist-store'
 import { arraysEqual, persistString, storedString, type WriteOptions } from '@/lib/storage'
 
-import { $inboxSidebar } from './chat-inbox'
+import { $inboxCanSettle, $inboxSidebar } from './chat-inbox'
 import { $portalPreferred, $portalShell } from './shell-variant'
 import { $profileRailAvailable } from './statusbar-strip'
 
@@ -137,10 +137,14 @@ declareKeybindAvailability('nav.forward', $portalPreferred)
 declareKeybindAvailability('agents.new', $portalPreferred)
 // The redesigned shell has no Command Center overlay; its chord would open nothing.
 declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal => !portal))
-// The settle shortcuts act on the Inbox's list; with the sidebar by agent their chords are left alone.
-const $inboxShown = computed([$portalShell, $inboxSidebar], (portal, inbox) => portal && inbox)
-declareKeybindAvailability('session.settle', $inboxShown)
-declareKeybindAvailability('session.undoSettle', $inboxShown)
+// The settle shortcuts act on the Inbox's list; with the sidebar by agent, or against gateways that cannot
+// settle, their chords are left alone.
+const $inboxSettles = computed(
+  [$portalShell, $inboxSidebar, $inboxCanSettle],
+  (portal, inbox, settles) => portal && inbox && settles
+)
+declareKeybindAvailability('session.settle', $inboxSettles)
+declareKeybindAvailability('session.undoSettle', $inboxSettles)
 
 /** Live combos for an action: explicit binding → stored override → default. */
 export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.get()): string[] {

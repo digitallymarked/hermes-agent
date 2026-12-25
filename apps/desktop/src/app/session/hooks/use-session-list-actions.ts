@@ -101,6 +101,9 @@ function sidebarExcludedSources(): string[] {
 // external-platform conversations remain, then split per platform in the UI.
 const MESSAGING_EXCLUDED_SOURCES = ['cron', ...LOCAL_SESSION_SOURCE_IDS]
 
+// The classic sidebar has no Settled shelf, so it keeps listing settled chats.
+const listedSettled = () => ($portalShell.get() ? 'exclude' : 'include')
+
 /** Publish a messaging refresh page and report whether it hit the cap. A
  *  capped page keeps the rows "Load more" paged in past it (see
  *  {@link reconcileMessagingRefresh}); `fetched` is the raw page before the
@@ -374,7 +377,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
-        excludeSources: MESSAGING_EXCLUDED_SOURCES
+        excludeSources: MESSAGING_EXCLUDED_SOURCES,
+        settled: listedSettled()
       })
     }
 
@@ -483,6 +487,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
+          settled: listedSettled(),
           source: platform
         })
       }
@@ -652,8 +657,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingExclude: MESSAGING_EXCLUDED_SOURCES,
-            // The classic sidebar has no Settled shelf, so it keeps listing settled chats.
-            settled: $portalShell.get() ? 'exclude' : 'include'
+            settled: listedSettled()
           })
         }
 

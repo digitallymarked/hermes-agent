@@ -46,6 +46,7 @@ import {
   publishSessionState,
   recordSessionEventScope
 } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 import { resetSidebarSnapshotLiveState } from '@/store/sidebar-snapshot'
 
 import { deferred } from '../../../test/deferred'
@@ -1094,6 +1095,32 @@ describe('messaging profile scope', () => {
     })
 
     expect(listAllProfileSessions.mock.calls[0][4]).toBe('all')
+  })
+
+  it.each([
+    { listed: ['open'], portal: true, sidebar: 'the sidebar with a Settled shelf' },
+    { listed: ['open', 'done'], portal: false, sidebar: 'the classic sidebar' }
+  ])('lists settled messaging chats only in $sidebar, on a refresh and on a further page', async scenario => {
+    $shellChoice.set(scenario.portal)
+    const chats = [row('open', { source: 'signal' }), row('done', { settled_at: 2000, source: 'signal' })]
+    // The backend's own rule: `settled=exclude` leaves settled chats out, and the default lists them.
+    listAllProfileSessions.mockImplementation(async (...args: unknown[]) => {
+      const sessions = (args[5] as { settled?: string }).settled === 'exclude' ? chats.slice(0, 1) : chats
+
+      return { sessions, total: sessions.length }
+    })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshMessagingSessions()
+    })
+    expect($messagingSessions.get().map(s => s.id)).toEqual(scenario.listed)
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('signal')
+    })
+    expect($messagingSessions.get().map(s => s.id)).toEqual(scenario.listed)
+    $shellChoice.set(null)
   })
 
   it('keeps per-platform pagination on the active profile', async () => {

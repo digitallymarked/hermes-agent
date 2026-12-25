@@ -11,6 +11,7 @@ import {
   mergeProfileSessionWindow,
   tagRegistrySessionResponse
 } from '../../electron/profile-session-routing'
+import { sessionListSortField } from '../../electron/session-slice-assembly'
 
 /** Bound background secondary gateway list reads so an offline or slow relay
  *  never blocks the primary sidebar render. Matches Electron's 10s budget. */
@@ -55,11 +56,20 @@ function rowsOf(payload: unknown): SessionRecord[] {
   return Array.isArray(list) ? list.filter((row): row is SessionRecord => Boolean(row && typeof row === 'object')) : []
 }
 
+/** A list's `order`, but `settled` for a settled page: Electron's merge puts that one by settle time too. */
+function listOrder(searchParams: URLSearchParams): string {
+  return sessionListSortField(searchParams) === 'settled_at'
+    ? 'settled'
+    : (searchParams.get('order') || 'recent').trim() || 'recent'
+}
+
 function rowTimestamp(row: SessionRecord, order: string): number {
   const raw =
-    order === 'created'
-      ? (row.started_at ?? row.last_active)
-      : (row.last_active ?? row.started_at)
+    order === 'settled'
+      ? row.settled_at
+      : order === 'created'
+        ? (row.started_at ?? row.last_active)
+        : (row.last_active ?? row.started_at)
 
   return Number(raw) || 0
 }
@@ -707,7 +717,7 @@ function sliceSingleGatewayResponse(
   }
 
   const payload = response as SessionSlicePayload
-  const order = (searchParams.get('order') || 'recent').trim() || 'recent'
+  const order = listOrder(searchParams)
   const archivedOnly = (searchParams.get('archived') || '').trim() === 'only'
   const sorted = sortSessionRows(rowsOf(payload), order)
   const rows = archivedOnly ? sorted.filter(row => Boolean(row.archived)) : sorted
@@ -731,7 +741,7 @@ function mergeFlatGatewayResponses(
 ): SessionSlicePayload {
   const limit = Math.max(1, Number(searchParams.get('limit')) || 20)
   const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
-  const order = (searchParams.get('order') || 'recent').trim() || 'recent'
+  const order = listOrder(searchParams)
   const archivedOnly = (searchParams.get('archived') || '').trim() === 'only'
 
   return mergeSlice(

@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, useEffect, useState } from 'react'
 
+import { remainingTypingQuietMs } from '@/app/contrib/hooks/use-background-sync'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { RowButton } from '@/components/ui/row-button'
@@ -13,10 +14,12 @@ import { notifyError } from '@/store/notifications'
 import { portalProjectCacheKey } from '@/store/portal-projects'
 import { $sessionListProfileScope } from '@/store/profile'
 import { chatsSettledWithProject, type SettledProject } from '@/store/project-settled'
-import { $gatewayState, $sessions } from '@/store/session'
+import { $gatewayState, $messagingSessions, $sessions } from '@/store/session'
 import {
   $settledHasMore,
   $settledShelfOpen,
+  $settledWrites,
+  $settlingPossible,
   loadMoreSettledSessions,
   loadSettledSessions
 } from '@/store/session-settled'
@@ -29,30 +32,71 @@ import { reopenProject } from './settle-actions'
 
 /** A burst of list changes reads the shelf once. */
 const RELOAD_DELAY_MS = 400
+// A streaming turn sends a change notice every two seconds, and each read lists up to a page of every
+// profile's settled chats. The sidebar's own list holds its refresh back the same way
+// (use-scoped-sessions-change-sync.ts): one read per gap, the last notice always read, none under typing.
+const RELOAD_GAP_MS = 10_000
 
-/** Keep the shelf current: chats settled or brought back by any window arrive as list changes. */
+/** Keep the shelf current: chats settled or brought back by any window arrive as list changes. What the
+ *  user settles or reopens here is on the shelf at once, without a read (store/session-settled.ts). */
 function useSettledShelfSync() {
   const scope = useStore($sessionListProfileScope)
   const gatewayState = useStore($gatewayState)
-  const sessions = useStore($sessions)
-  const changeTick = useStore($sessionsChangeTick)
+  // Against gateways older than settling there is no shelf, and the read would list every chat they have.
+  const possible = useStore($settlingPossible)
 
   useEffect(() => {
-    if (gatewayState !== 'open') {
+    if (gatewayState !== 'open' || !possible) {
       return
     }
 
-    const timer = window.setTimeout(() => void loadSettledSessions(), RELOAD_DELAY_MS)
+    let lastReadAt = -Infinity
+    let timer: null | number = null
 
-    return () => window.clearTimeout(timer)
-  }, [changeTick, gatewayState, scope, sessions])
+    const read = () => {
+      const typingFor = remainingTypingQuietMs(Date.now())
+
+      if (typingFor > 0) {
+        timer = window.setTimeout(read, typingFor)
+
+        return
+      }
+
+      timer = null
+      lastReadAt = Date.now()
+      void loadSettledSessions()
+    }
+
+    const readSoon = () => {
+      timer ??= window.setTimeout(read, Math.max(RELOAD_DELAY_MS, lastReadAt + RELOAD_GAP_MS - Date.now()))
+    }
+
+    readSoon()
+    const stops = [$sessionsChangeTick, $sessions, $messagingSessions].map(store => store.listen(readSoon))
+
+    // The user's own settle or reopen is on the shelf already, and the backend's record of it does not
+    // wait out the gap.
+    stops.push(
+      $settledWrites.listen(() => {
+        window.clearTimeout(timer ?? undefined)
+        timer = null
+        lastReadAt = -Infinity
+        readSoon()
+      })
+    )
+
+    return () => {
+      stops.forEach(stop => stop())
+      window.clearTimeout(timer ?? undefined)
+    }
+  }, [gatewayState, possible, scope])
 }
 
 type SessionListProps = Omit<ComponentProps<typeof FocusedSessionList>, 'sessions'>
 
 /** A settled folder: the same row it has under its agent, with Reopen as its one action. */
 function SettledProjectRow({ list, settled }: { list: SessionListProps; settled: SettledProject }) {
-  const { owner, project, sessions } = settled
+  const { project, sessions } = settled
   const { t } = useI18n()
   const copy = usePortalSettleCopy()
   const [open, setOpen] = useState(false)
@@ -63,7 +107,7 @@ function SettledProjectRow({ list, settled }: { list: SessionListProps; settled:
     setReopening(true)
 
     try {
-      await reopenProject(owner, project, chatsSettledWithProject(settled), copy)
+      await reopenProject([settled], chatsSettledWithProject(settled), copy)
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
     } finally {

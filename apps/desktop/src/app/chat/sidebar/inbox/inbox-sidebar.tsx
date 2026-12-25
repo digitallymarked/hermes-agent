@@ -9,14 +9,14 @@ import { RowButton } from '@/components/ui/row-button'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
 import type { SessionInfo } from '@/hermes'
 import { $hiddenSidebarAgents, $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
-import { $inboxProjects } from '@/store/chat-inbox'
+import { $inboxCanSettle, $inboxProjects } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
 import { $inboxTurns, watchInboxTurns } from '@/store/inbox-turns'
 import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
 import { $sessionDotStateById } from '@/store/session-dot-state'
-import { $settledShelfOpen } from '@/store/session-settled'
+import { $settledShelfOpen, $settlingOwners, $settlingPossible, settlesFor } from '@/store/session-settled'
 
 import { FocusedSessionList } from '../focused-session-list'
 import type { ChatSidebar } from '../index'
@@ -121,6 +121,8 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const shelfOpen = useStore($settledShelfOpen)
   const dots = useStore($sessionDotStateById)
   const turns = useStore($inboxTurns)
+  const settlingOwners = useStore($settlingOwners)
+  const settlingPossible = useStore($settlingPossible)
   const listRef = useRef<HTMLDivElement>(null)
 
   useFleetRoster(true)
@@ -129,6 +131,8 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   useSyncPortalBackendProjects(gatewayState, agents.agents, agents.sessionsByAgent, activeConnection, activeProfile)
 
   useEffect(() => watchInboxTurns(), [])
+  // The settle shortcuts are offered by a store that cannot read the chats (store/keybinds.ts).
+  useEffect(() => $inboxCanSettle.set(settlingPossible), [settlingPossible])
 
   const scope = useInboxScope(sidebar, shown)
   const { allSettled, inScope, keys, older, only, pool, projects, searching } = scope
@@ -200,7 +204,8 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
     onReopened: row => search.saveHit(row, { settled_at: null }),
     onSettle: shared.onSettle,
     pinnedIds: shared.pinnedIds,
-    rows: screenRows.filter(row => !row.provisional),
+    // What can be picked: a chat whose gateway cannot settle has no verb to be picked for.
+    rows: screenRows.filter(row => !row.provisional && settlesFor(settlingOwners, row)),
     scope: `${showArchived}\n${scopeKey}`,
     settledKeys: shared.settledKeys
   })
@@ -235,6 +240,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
             onClear={clearProject}
             only={only}
             onlySettled={scope.onlySettled}
+            projects={projects}
             settledCount={scopedSettled.length}
             shown={shown}
           />

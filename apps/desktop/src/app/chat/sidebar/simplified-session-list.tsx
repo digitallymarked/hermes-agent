@@ -55,7 +55,7 @@ import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
-import { settledKey } from '@/store/session-settled'
+import { $settlingOwners, settledKey, settlesFor } from '@/store/session-settled'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
@@ -474,15 +474,16 @@ function ArchivedRowTag({ label }: { label?: string }) {
 }
 
 /** The row's Settle or Reopen verb. A chat that is running or waiting on the user keeps the verb in
- *  place, unavailable, and says why. */
+ *  place, unavailable, and says why. A chat whose gateway cannot settle (`able`) has none. */
 function useRowSettle(
   row: SessionInfo,
   { onSettle, settledKeys }: Pick<SessionRowProps, 'onSettle' | 'settledKeys'>,
-  dotState: SessionDotState
+  dotState: SessionDotState,
+  able: boolean
 ) {
   const copy = usePortalSettleCopy()
 
-  if (!onSettle || row.archived) {
+  if (!onSettle || row.archived || !able) {
     return undefined
   }
 
@@ -512,10 +513,12 @@ function useInboxRow(
   const ended = useStoreSelector($inboxOutcomes, outcomes => (renderDetail ? rowOutcome(outcomes, row) : undefined))
   const outcome = hasLiveTurn(dotState) ? undefined : ended
   const detail = renderDetail?.(row)
-  const settle = useRowSettle(row, props, dotState)
+  const able = useStoreSelector($settlingOwners, owners => settlesFor(owners, row))
+  const settle = useRowSettle(row, props, dotState, able)
   const ambiguous = props.ambiguousIds.has(row.id)
   const rowKey = sessionRowKey(row)
-  const selectable = Boolean(props.selectable) && !ambiguous
+  // Picking is for settling and reopening together: a chat that can do neither is not picked.
+  const selectable = Boolean(props.selectable) && !ambiguous && able
   // A button that is picked or not while chats are being picked; at rest it only opens its chat.
   const picked = useStoreSelector($inboxSelection, ({ keys, picking }) =>
     !selectable ? undefined : keys.has(rowKey) ? true : picking ? false : undefined

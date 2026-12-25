@@ -9,13 +9,16 @@ import {
   $settledHasMore,
   $settledSessionKeys,
   $settledSessions,
+  $settlingOwners,
   $shelvedSessions,
   forgetSettledSession,
   listEverySettledSession,
   loadMoreSettledSessions,
   loadSettledSessions,
+  resetSettledSessions,
   settledKey,
   settleSessions,
+  settlesFor,
   unsettleSessions
 } from './session-settled'
 import { clearAllSessionStates, publishSessionState } from './session-states'
@@ -38,6 +41,8 @@ const patches = vi.fn<(id: string, body: Record<string, unknown>) => void>()
 let patchedOn: (string | undefined)[] = []
 let refused: Record<string, string> = {}
 let shelf: ReturnType<typeof row>[] = []
+/** What the answer says it left out: `uncovered_connections`, `errors`. */
+let coverage: object = {}
 
 async function backend({ body, connectionId, method, path }: ApiRequest): Promise<unknown> {
   const url = new URL(path, 'http://backend')
@@ -61,7 +66,7 @@ async function backend({ body, connectionId, method, path }: ApiRequest): Promis
   const limit = Number(url.searchParams.get('limit'))
   const offset = Number(url.searchParams.get('offset'))
 
-  return { errors: [], limit, offset, sessions: shelf.slice(offset, offset + limit), total: shelf.length }
+  return { errors: [], limit, offset, sessions: shelf.slice(offset, offset + limit), total: shelf.length, ...coverage }
 }
 
 beforeEach(() => {
@@ -72,9 +77,10 @@ beforeEach(() => {
   patchedOn = []
   refused = {}
   shelf = []
+  coverage = {}
   clearAllSessionStates()
   $sessions.set([])
-  $settledSessions.set([])
+  resetSettledSessions()
 })
 
 afterEach(() => {
@@ -167,6 +173,26 @@ it('shows only settled chats when an older backend ignores the filter', async ()
   expect($shelvedSessions.get().map(chat => chat.id)).toEqual(['done'])
 })
 
+it('beside a gateway that can settle, an older one adds no chats to the shelf and no further page', async () => {
+  // The older gateway ignores the filter and answers with every chat it has.
+  shelf = [
+    row('done', { settled_at: NOW - 10 }),
+    ...Array.from({ length: 600 }, (_, index) => row(`open-${index}`, { connection_id: 'old' }))
+  ]
+  await loadSettledSessions()
+
+  expect($shelvedSessions.get().map(chat => chat.id)).toEqual(['done'])
+  expect($settledHasMore.get()).toBe(false)
+})
+
+it('knows which agents can settle from the chats their gateways list', async () => {
+  $sessions.set([row('here', { settled_at: null }), row('there', { connection_id: 'old' })])
+
+  expect(settlesFor($settlingOwners.get(), row('another'))).toBe(true)
+  expect(settlesFor($settlingOwners.get(), row('other', { connection_id: 'old' }))).toBe(false)
+  expect(settlesFor($settlingOwners.get(), row('unlisted', { profile: 'empty' }))).toBe(false)
+})
+
 it('lists by when each chat was settled, so a months-old chat settled now leads', async () => {
   shelf = [row('recent', { settled_at: NOW - 100 }), row('earlier', { settled_at: NOW - 300 })]
   await loadSettledSessions()
@@ -213,6 +239,66 @@ it('reads every settled chat for a batch, however few the shelf has loaded', asy
   shelf.push(row('open'))
 
   expect((await listEverySettledSession()).map(chat => chat.id)).toEqual(shelf.slice(0, 501).map(chat => chat.id))
+})
+
+it.each([
+  {
+    answer: { uncovered_connections: ['studio'] },
+    owner: { connection_id: 'studio' },
+    whose: 'a gateway it did not reach'
+  },
+  {
+    answer: { errors: [{ error: 'disk I/O error', profile: 'work' }] },
+    owner: { profile: 'work' },
+    whose: 'a profile it failed to read'
+  }
+])('a shelf read keeps the settled chats of $whose, so they do not come back as active', async ({ answer, owner }) => {
+  const theirs = row('theirs', { ...owner, settled_at: NOW - 20 })
+  shelf = [row('mine', { settled_at: NOW - 10 }), theirs]
+  await loadSettledSessions()
+  // The list still holds the row it read before the chat was settled: an owner that cannot be read keeps its rows.
+  $sessions.set([row('theirs', owner)])
+
+  // The next answer holds none of that owner's chats, and says so. A chat of an owner it did read is gone.
+  shelf = []
+  coverage = answer
+  await loadSettledSessions()
+
+  expect($shelvedSessions.get().map(chat => chat.id)).toEqual(['theirs'])
+  expect($settledSessionKeys.get().has(settledKey(theirs))).toBe(true)
+
+  // Read in full again, the owner's own answer decides.
+  coverage = {}
+  await loadSettledSessions()
+  expect($shelvedSessions.get()).toEqual([])
+})
+
+it('a listed chat whose own row says settled is settled, wherever the shelf page ends', async () => {
+  shelf = [row('recent', { settled_at: NOW - 10 }), row('earlier', { settled_at: NOW - 300 })]
+  await loadSettledSessions()
+  // Past the page, or read on its own when it was opened or renamed.
+  const opened = row('opened', { settled_at: NOW - 100 })
+  $sessions.set([opened, row('open')])
+
+  expect($shelvedSessions.get().map(chat => chat.id)).toEqual(['recent', 'opened', 'earlier'])
+  expect($settledSessionKeys.get().has(settledKey(opened))).toBe(true)
+  expect($settledSessionKeys.get().has(settledKey(row('open')))).toBe(false)
+})
+
+it('a listed chat that says settled is active while it runs, after newer activity, and when pinned', () => {
+  const settled = { settled_at: NOW - 100 }
+  $sessions.set([row('opened', settled), row('kept', { ...settled, pinned: true })])
+  expect($shelvedSessions.get().map(chat => chat.id)).toEqual(['opened'])
+
+  setRunning('opened', true)
+  expect($shelvedSessions.get()).toEqual([])
+
+  // The turn has ended and the list has not been read again: the row still says settled.
+  setRunning('opened', false)
+  expect($shelvedSessions.get()).toEqual([])
+
+  $sessions.set([row('opened', { ...settled, last_active: NOW + 5 })])
+  expect($shelvedSessions.get()).toEqual([])
 })
 
 it('a chat that was pinned leaves the shelf', async () => {

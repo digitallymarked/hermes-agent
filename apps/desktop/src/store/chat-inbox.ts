@@ -44,3 +44,7 @@ export const $inboxProjects = atom<readonly InboxProject[]>([])
 
 /** The projects the sidebar counts as settled, by `portalProjectCacheKey`, for the filter menu to mark. */
 export const $inboxSettledProjects = atom<ReadonlySet<string>>(new Set())
+
+/** False once the Inbox's chats show that no agent's gateway can settle (session-settled.ts): the settle
+ *  shortcuts are then not offered. */
+export const $inboxCanSettle = atom(true)

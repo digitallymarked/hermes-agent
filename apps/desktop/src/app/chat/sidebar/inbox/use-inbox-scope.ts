@@ -34,9 +34,10 @@ export function useInboxScope(sidebar: AgentSidebar, shown: ReturnType<typeof us
 
   const searching = Boolean(query.trim())
   const keys = shown?.keys
-  // One project names itself in the header; with several, each row says which it is in.
-  const only = shown?.items.length === 1 ? shown.items[0] : null
-  const onlySettled = only !== null && settledProjectKeys.has(rowProjectKey(only))
+  // One project names itself in the header; with several, each row says which it is in. A project shared
+  // between agents is one project, with a copy for each of them.
+  const only = shown?.projects.length === 1 ? shown.projects[0] : null
+  const onlySettled = only !== null && only.every(copy => settledProjectKeys.has(rowProjectKey(copy)))
   // Settled projects have no active chat: their settled ones are what there is to show.
   const allSettled = Boolean(shown?.items.every(item => settledProjectKeys.has(rowProjectKey(item))))
 

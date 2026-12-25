@@ -155,71 +155,102 @@ export async function settleChats(rows: readonly SessionInfo[], copy: PortalSett
   return outcome
 }
 
-/** The project's open chats, including those past the page the sidebar has loaded. */
+/** The project's open chats: the ones its own read lists, past the page the sidebar has loaded, and the ones
+ *  the sidebar files under it (`loaded`). The backend's read leaves messaging chats out, and a project that
+ *  settled without them would take them out of sight still open. */
 async function openProjectChats(owner: AgentSidebarOwner, project: PortalProject, loaded: readonly SessionInfo[]) {
+  let listed: readonly SessionInfo[]
+
   if (project.backend) {
-    return listPortalProjectChats(owner, project.id)
+    listed = await listPortalProjectChats(owner, project.id)
+  } else {
+    await fetchLocalPortalProjectSessions(owner, project.id)
+    listed = portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get())?.sessions ?? []
   }
 
-  await fetchLocalPortalProjectSessions(owner, project.id)
-  const entry = portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get())
+  return [...new Map([...listed, ...loaded].map(row => [row.id, row])).values()]
+}
 
-  return [...new Map([...(entry?.sessions ?? []), ...loaded].map(row => [row.id, row])).values()]
+/** A project as one agent has it. Settling is per agent, so a project its host shares between agents is
+ *  settled, and brought back, through the copy of each. */
+export interface ProjectCopy {
+  owner: AgentSidebarOwner
+  project: PortalProject
+}
+
+/** Mark each copy settled or open. One that cannot be marked settled leaves none of them marked. */
+async function markProject(copies: readonly ProjectCopy[], settled: boolean): Promise<void> {
+  const marked: ProjectCopy[] = []
+
+  try {
+    for (const { owner, project } of copies) {
+      await setPortalProjectSettledSynced(owner, project, settled)
+      marked.push({ owner, project })
+    }
+  } catch (error) {
+    if (settled) {
+      await Promise.allSettled(marked.map(({ owner, project }) => setPortalProjectSettledSynced(owner, project, false)))
+    }
+
+    throw error
+  }
 }
 
 /** Bring a settled project back with the chats that were settled along with it. */
 export async function reopenProject(
-  owner: AgentSidebarOwner,
-  project: PortalProject,
+  copies: readonly ProjectCopy[],
   chats: readonly SessionInfo[],
   copy: PortalSettleCopy
 ): Promise<void> {
-  await setPortalProjectSettledSynced(owner, project, false)
+  await markProject(copies, false)
   await reopenChats(chats, copy)
-  refreshProjects(owner, [project.id])
+  copies.forEach(({ owner, project }) => refreshProjects(owner, [project.id]))
 }
 
-/** Settle a project: its idle, unpinned chats and then the project itself. A chat that is running, waiting
- *  on the user, or could not be saved keeps the project in the list. Says what was settled and what was not,
- *  and resolves to whether the project itself is settled now. */
+/** Settle a project: its idle, unpinned chats and then the project itself, for each agent it is given for
+ *  with that agent's chats on screen. A chat that is running, waiting on the user, or could not be saved
+ *  keeps the project in the list for all of them. Says what was settled and what was not, and resolves to
+ *  whether the project itself is settled now. */
 export async function settleProject(
-  owner: AgentSidebarOwner,
-  project: PortalProject,
-  loaded: readonly SessionInfo[],
+  copies: readonly (ProjectCopy & { loaded: readonly SessionInfo[] })[],
   copy: PortalSettleCopy,
   onError: (error: unknown) => void
 ): Promise<boolean> {
   const held = holdOwners()
   const pins = new Set($pinnedSessionIds.get())
+  const { name } = copies[0].project
+  const open = await Promise.all(copies.map(({ loaded, owner, project }) => openProjectChats(owner, project, loaded)))
   // A chat settled before keeps its own settle time, so it is not part of this batch or of its Undo.
-  const rows = (await openProjectChats(owner, project, loaded))
+  const rows = open
+    .flat()
     .filter(row => !row.provisional && !row.archived && !row.hidden && !isSettledRow(row))
     .map(row => (pins.has(sessionPinId(row)) ? { ...row, pinned: true } : row))
 
   // Marked first: the chats that go with the project then carry a later settle time than it does, which
   // tells them from ones settled before. An open chat keeps the project listed meanwhile.
-  await setPortalProjectSettledSynced(owner, project, true)
+  await markProject(copies, true)
   const { failed, live, pinned, settled } = await settleSessions(rows, { keepPinned: true })
   const stays = live.length > 0 || failed.length > 0
 
   if (stays) {
-    await setPortalProjectSettledSynced(owner, project, false)
+    await markProject(copies, false)
   }
 
   const headline = !stays
-    ? copy.settledProject(settled.length, project.name)
+    ? copy.settledProject(settled.length, name)
     : settled.length > 0
-      ? copy.settledMany(settled.length, project.name)
-      : copy.nothingSettled(project.name)
+      ? copy.settledMany(settled.length, name)
+      : copy.nothingSettled(name)
   const left = [
+    !stays && copies.length > 1 && copy.settledForAgents(copies.length),
     live.length > 0 && copy.leftLive(live.length),
     failed.length > 0 && copy.leftFailed(failed.length),
-    stays && copy.projectStays(project.name),
+    stays && copy.projectStays(name),
     pinned.length > 0 && copy.leftPinned(pinned.length)
   ].filter(Boolean)
-  const undo = () => void reopenProject(owner, project, held(settled), copy).catch(onError)
+  const undo = () => void reopenProject(copies, held(settled), copy).catch(onError)
 
-  refreshProjects(owner, [project.id])
+  copies.forEach(({ owner, project }) => refreshProjects(owner, [project.id]))
   notify({
     ...(!stays || settled.length > 0 ? { action: undoAction(copy, undo) } : {}),
     ...(failed.length > 0 ? {} : { durationMs: UNDO_MS }),

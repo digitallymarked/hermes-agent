@@ -75,6 +75,7 @@ import {
 } from '@/store/projects'
 import { $selectedStoredSessionId } from '@/store/session'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
+import { $settlingOwners, settlesFor } from '@/store/session-settled'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { drawableProjectIcon, ProjectAppearancePicker } from '../projects/project-appearance'
@@ -656,6 +657,10 @@ function PortalProjectRow({
   const settlingRef = useRef(false)
   const [settling, setSettling] = useState(false)
   const settleCopy = usePortalSettleCopy()
+  // A gateway older than settling can settle neither the project nor its chats.
+  const canSettle = useStoreSelector($settlingOwners, owners =>
+    settlesFor(owners, { connection_id: owner.connectionId ?? undefined, profile: owner.profile })
+  )
 
   const machineAgents = agentsOnMachine(roster.length ? roster : [agent], owner.connectionId)
   const shareable = Boolean(project.backend) && Array.isArray(project.agents) && machineAgents.length >= 2
@@ -765,7 +770,7 @@ function PortalProjectRow({
     setSettling(true)
 
     try {
-      await settleProject(owner, project, sessions, settleCopy, onError)
+      await settleProject([{ loaded: sessions, owner, project }], settleCopy, onError)
     } catch (error) {
       onError(error)
     } finally {
@@ -831,7 +836,7 @@ function PortalProjectRow({
     onMove,
     onRequestDelete: requestDelete,
     onRequestRename: requestRename,
-    onSettle: settled ? undefined : () => void settleThisProject(),
+    onSettle: settled || !canSettle ? undefined : () => void settleThisProject(),
     onShare: () => setShareOpen(true),
     onStartChat: startChatInProject,
     owner,

@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
+import { noteRendererKeyboardActivity, resetTypingActivityTracking } from '@/app/contrib/hooks/use-background-sync'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -11,6 +12,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { wipeSessionListsForGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
+import { $sessionsChangeTick } from '@/store/live-sync'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, type PortalProject } from '@/store/portal-projects'
 import { $profiles } from '@/store/profile'
@@ -33,9 +35,11 @@ const onResumeSession = vi.fn()
 const patched = vi.fn<(id: string, settled: unknown) => void>()
 let patchedOn: (string | undefined)[] = []
 let settledOnServer: Set<string>
+let shelfReads = 0
 
+// A gateway that can settle lists `settled_at` on every chat, null while the chat is open.
 const chat = (id: string, title: string) =>
-  makeSessionInfo({ id, last_active: 100, profile: 'default', started_at: 50, title })
+  makeSessionInfo({ id, last_active: 100, profile: 'default', settled_at: null, started_at: 50, title })
 const chats = [chat('one', 'Fix the header'), chat('two', 'Write the notes')]
 
 interface ApiRequest {
@@ -61,6 +65,7 @@ async function api({ body, connectionId, method, path }: ApiRequest) {
   }
 
   if (url.searchParams.get('settled') === 'only') {
+    shelfReads += 1
     const sessions = chats.filter(row => settledOnServer.has(row.id)).map(row => ({ ...row, settled_at: 200 }))
 
     return { limit: 500, offset: 0, sessions, total: sessions.length }
@@ -105,6 +110,7 @@ beforeEach(() => {
   setPortalPreferred(true)
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
   settledOnServer = new Set()
+  shelfReads = 0
   onResumeSession.mockClear()
   patched.mockClear()
   patchedOn = []
@@ -140,6 +146,79 @@ it('the shelf is read once a gateway is connected, not before', async () => {
     act(() => $gatewayState.set('open'))
     await act(() => vi.advanceTimersByTimeAsync(1_000))
     expect($settledSessions.get().map(row => row.id)).toEqual([chats[0].id])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+const notice = () => act(() => $sessionsChangeTick.set($sessionsChangeTick.get() + 1))
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+it('a run of change notices reads the shelf once per gap, and its last notice is still read', async () => {
+  vi.useFakeTimers()
+
+  try {
+    mount()
+    await pass(1_000)
+    expect(shelfReads).toBe(1)
+
+    // A streaming turn: the gateway sends a notice every two seconds.
+    for (let sent = 0; sent < 4; sent += 1) {
+      notice()
+      await pass(2_000)
+    }
+
+    expect(shelfReads).toBe(1)
+    await pass(2_000)
+    expect(shelfReads).toBe(2)
+
+    await pass(30_000)
+    expect(shelfReads).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('a re-read waits for the keyboard to rest', async () => {
+  vi.useFakeTimers()
+
+  try {
+    mount()
+    await pass(15_000)
+    expect(shelfReads).toBe(1)
+
+    notice()
+
+    for (let typed = 0; typed < 5; typed += 1) {
+      noteRendererKeyboardActivity()
+      await pass(1_000)
+    }
+
+    expect(shelfReads).toBe(1)
+    await pass(2_000)
+    expect(shelfReads).toBe(2)
+  } finally {
+    resetTypingActivityTracking()
+    vi.useRealTimers()
+  }
+})
+
+it('what the user settles shows at once, and is read back without waiting out the gap between re-reads', async () => {
+  vi.useFakeTimers()
+
+  try {
+    mount()
+    await pass(1_000)
+    expect(shelfReads).toBe(1)
+
+    fireEvent.click(agents().getByRole('button', { name: 'Settle: Fix the header' }))
+    await pass(100)
+    expect(shelf().getByText('Fix the header')).toBeTruthy()
+    expect(shelfReads).toBe(1)
+
+    await pass(1_000)
+    expect(shelfReads).toBe(2)
+    expect(shelf().getByText('Fix the header')).toBeTruthy()
   } finally {
     vi.useRealTimers()
   }
@@ -336,6 +415,20 @@ describe('projects', () => {
 
     await waitFor(() => expect(folders()).toEqual(['Empty']))
     expect(settle.ownerDocument.activeElement).toBe(agents().getByRole('button', { name: /^Empty/ }))
+  })
+
+  it('a gateway that cannot settle offers no Settle on its chats or its projects', async () => {
+    // A gateway older than settling lists no `settled_at` on its chats.
+    $sessions.set(chats.map(({ settled_at: _unlisted, ...row }) => row))
+    setProjects(website)
+    mount()
+
+    expect(folders()).toEqual(['Website'])
+    expect(agents().queryByRole('button', { name: /^Settle/ })).toBeNull()
+
+    fireEvent.contextMenu(agents().getByText('Website'))
+    const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent)
+    expect(items.filter(label => label === 'Settle project')).toEqual([])
   })
 
   it('an empty project can be settled and reopened', async () => {

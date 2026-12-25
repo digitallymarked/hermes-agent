@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { type ReactNode, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -6,11 +7,10 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check } from '@/lib/icons'
-import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { notifyError } from '@/store/notifications'
 import type { PortalProject } from '@/store/portal-projects'
 import { chatsSettledWithProject } from '@/store/project-settled'
-import { listEverySettledSession } from '@/store/session-settled'
+import { $settlingOwners, listEverySettledSession, settlesFor } from '@/store/session-settled'
 
 import { usePortalSettleCopy } from '../portal/portal-settle-copy'
 import { reopenProject, settleProject } from '../portal/settle-actions'
@@ -23,12 +23,11 @@ import { resolveRowProjects, type RowProject, rowProjectKey, type useShownProjec
 
 interface InboxProjectHeaderProps {
   count: string
-  /** The project's chats on screen; the rest are read when it is settled. */
-  loaded: readonly SessionInfo[]
   onClear: () => void
   /** Bring a settled project back with its batch; given instead of the settle action while it is settled. */
-  onReopen?: () => Promise<void>
-  owner: AgentSidebarOwner
+  onReopen?: () => Promise<unknown>
+  /** Absent where the project's gateway cannot settle. */
+  onSettle?: () => Promise<unknown>
   project: PortalProject
 }
 
@@ -51,11 +50,10 @@ function ClearScope({ onClear }: { onClear: () => void }) {
 }
 
 /** Says the list is one project's, and carries that project's own actions. */
-function InboxProjectHeader({ count, loaded, onClear, onReopen, owner, project }: InboxProjectHeaderProps) {
+function InboxProjectHeader({ count, onClear, onReopen, onSettle, project }: InboxProjectHeaderProps) {
   const { t } = useI18n()
   const settleCopy = usePortalSettleCopy()
   const [busy, setBusy] = useState(false)
-  const onError = (error: unknown) => notifyError(error, t.errors.genericFailure)
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true)
@@ -63,14 +61,11 @@ function InboxProjectHeader({ count, loaded, onClear, onReopen, owner, project }
     try {
       await action()
     } catch (error) {
-      onError(error)
+      notifyError(error, t.errors.genericFailure)
     } finally {
       setBusy(false)
     }
   }
-
-  // Settled, the project has nothing left in the list: go back to all chats, as it would by itself.
-  const settle = async () => (await settleProject(owner, project, loaded, settleCopy, onError)) && onClear()
 
   const action = (label: string, onClick: () => void, icon: ReactNode) => (
     <Tip label={label}>
@@ -98,9 +93,9 @@ function InboxProjectHeader({ count, loaded, onClear, onReopen, owner, project }
       />
       <span className="portal-project-name">{project.name}</span>
       <span className="portal-project-count">{count}</span>
-      {onReopen
-        ? action(settleCopy.reopen, () => void run(onReopen), <Codicon aria-hidden name="discard" size="0.875rem" />)
-        : action(settleCopy.settleProject, () => void run(settle), <Check aria-hidden />)}
+      {onReopen &&
+        action(settleCopy.reopen, () => void run(onReopen), <Codicon aria-hidden name="discard" size="0.875rem" />)}
+      {onSettle && action(settleCopy.settleProject, () => void run(onSettle), <Check aria-hidden />)}
       <ClearScope onClear={onClear} />
     </section>
   )
@@ -122,14 +117,25 @@ function InboxProjectsHeader({ count, names, onClear }: { count: string; names: 
   )
 }
 
+/** The chats among `rows` that are filed in this agent's copy of a project. */
+const filedIn = (copy: RowProject, rows: readonly SessionInfo[], projects: ReadonlyMap<string, RowProject>) =>
+  rows.filter(row => {
+    const found = projects.get(sessionRowKey(row))
+
+    return found !== undefined && rowProjectKey(found) === rowProjectKey(copy)
+  })
+
 interface InboxScopeHeaderProps {
   agents: ReturnType<typeof useAgentSidebar>['agents']
   /** The scope's chats on screen. */
   loaded: readonly SessionInfo[]
   onClear: () => void
-  /** The one project shown, when it is one: it names itself and carries its actions. */
-  only: RowProject | null
+  /** The one project shown, when it is one, as each agent that has it lists it: it names itself and carries
+   *  its actions, which act for every one of those agents. */
+  only: readonly RowProject[] | null
   onlySettled: boolean
+  /** The project each chat on screen is filed in. */
+  projects: ReadonlyMap<string, RowProject>
   /** The scope's settled chats on the shelf: all a settled project has to count. */
   settledCount: number
   shown: NonNullable<ReturnType<typeof useShownProjects>>
@@ -137,37 +143,50 @@ interface InboxScopeHeaderProps {
 
 /** Says which projects the list is narrowed to. */
 export function InboxScopeHeader(props: InboxScopeHeaderProps) {
-  const { agents, loaded, onClear, only, onlySettled, shown } = props
+  const { agents, loaded, onClear, only, onlySettled, projects, shown } = props
+  const { t } = useI18n()
   const settleCopy = usePortalSettleCopy()
+  const settlingOwners = useStore($settlingOwners)
   const listed = loaded.filter(row => !row.provisional).length || (onlySettled ? props.settledCount : 0)
   const count = `${shown.total ? Math.max(shown.total, listed) : listed}`
 
   if (!only) {
-    return <InboxProjectsHeader count={count} names={shown.items.map(item => item.project.name)} onClear={onClear} />
+    return (
+      <InboxProjectsHeader count={count} names={shown.projects.map(([copy]) => copy.project.name)} onClear={onClear} />
+    )
   }
+
+  // A gateway older than settling can settle neither the project nor its chats.
+  const canSettle = only.every(({ owner }) =>
+    settlesFor(settlingOwners, { connection_id: owner.connectionId ?? undefined, profile: owner.profile })
+  )
+
+  // Settled, the project has nothing left in the list: go back to all chats, as it would by itself.
+  const settle = async () =>
+    (await settleProject(
+      only.map(copy => ({ ...copy, loaded: filedIn(copy, loaded, projects) })),
+      settleCopy,
+      error => notifyError(error, t.errors.genericFailure)
+    )) && onClear()
 
   // The shelf may not have read every chat of the batch, so the backend names them.
   const reopen = async () => {
     const everySettled = await listEverySettledSession()
     const theirs = resolveRowProjects(everySettled, agents.agents, agents.owner)
+    const batch = only.flatMap(copy =>
+      chatsSettledWithProject({ ...copy, sessions: filedIn(copy, everySettled, theirs) })
+    )
 
-    const sessions = everySettled.filter(row => {
-      const found = theirs.get(sessionRowKey(row))
-
-      return found && rowProjectKey(found) === rowProjectKey(only)
-    })
-
-    await reopenProject(only.owner, only.project, chatsSettledWithProject({ ...only, sessions }), settleCopy)
+    await reopenProject(only, batch, settleCopy)
   }
 
   return (
     <InboxProjectHeader
       count={count}
-      loaded={loaded}
       onClear={onClear}
       onReopen={onlySettled ? reopen : undefined}
-      owner={only.owner}
-      project={only.project}
+      onSettle={onlySettled || !canSettle ? undefined : settle}
+      project={only[0].project}
     />
   )
 }

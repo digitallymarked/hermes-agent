@@ -6,14 +6,14 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
-import { $inboxProjects, $inboxSettledProjects, $inboxSidebar } from '@/store/chat-inbox'
-import { $portalAgentProjects, portalProjectCacheKey } from '@/store/portal-projects'
+import { $inboxProjects, $inboxSettledProjects, $inboxSidebar, type InboxProject } from '@/store/chat-inbox'
+import { $portalAgentProjects } from '@/store/portal-projects'
 
 import { usePortalSettleCopy } from '../portal/portal-settle-copy'
 import { useSimplifiedAgents } from '../use-simplified-agents'
 
 import { useInboxCopy } from './inbox-copy'
-import { projectChoices } from './project-choices'
+import { listedProjectKey, projectChoices, projectCopies } from './project-choices'
 
 const NO_ROWS: never[] = []
 
@@ -33,7 +33,9 @@ export function InboxProjectFilter() {
     return null
   }
 
-  const picked = new Set(shown.map(({ owner, projectId }) => portalProjectCacheKey(owner, projectId)))
+  // By the project each pick stands for, so a shared one is picked whichever agent's copy was.
+  const keyOf = (pick: InboxProject) => projectCopies(all, pick).map(listedProjectKey).at(0)
+  const picked = new Set(shown.flatMap(pick => keyOf(pick) ?? []))
 
   return (
     <>
@@ -56,9 +58,7 @@ export function InboxProjectFilter() {
               onSelect={event => {
                 event.preventDefault()
                 $inboxProjects.set(
-                  picked.has(choice.key)
-                    ? shown.filter(({ owner, projectId }) => portalProjectCacheKey(owner, projectId) !== choice.key)
-                    : [...shown, choice.target]
+                  picked.has(choice.key) ? shown.filter(pick => keyOf(pick) !== choice.key) : [...shown, choice.target]
                 )
               }}
             >
