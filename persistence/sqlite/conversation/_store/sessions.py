@@ -20,7 +20,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _settled_clause, _source_match_clause, launch_stub_filter_sql,
+    _placeholders as _session_ids_placeholders, _CHAIN_MAX_SQL, _settled_clause, _source_match_clause, launch_stub_filter_sql,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -1386,25 +1386,7 @@ def list_sessions_rich(
         query = f"""
                 WITH RECURSIVE chain(root_id, cur_id) AS (
                     SELECT s.id, s.id FROM sessions s {seed_where}
-                    UNION ALL
-                    SELECT c.root_id, child.id
-                    FROM chain c
-                    JOIN sessions parent ON parent.id = c.cur_id
-                    JOIN sessions child ON child.parent_session_id = c.cur_id
-                    WHERE parent.end_reason = 'compression'
-                      AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
-                      AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
-                      AND NOT ({_RESET_CHILD_SQL.format(a='child')})
-                      AND COALESCE(child.source, '') != 'tool'
-                      {_SUBAGENT_CHILD_CLAUSE}
-                ),
-                chain_max AS (
-                    SELECT
-                        root_id,
-                        MAX({_sql_session_last_active_by_id("cur_id")}) AS effective_last_active
-                    FROM chain
-                    GROUP BY root_id
-                ),
+                    UNION ALL{_CHAIN_MAX_SQL},
                 page AS (
                     SELECT s.id AS page_id,
                         {effective_last_active} AS effective_last_active
@@ -1620,7 +1602,7 @@ def session_count(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, include_archived: bool = False, archived_only: bool = False,
     exclude_children: bool = False, exclude_sources: list[str] | None = None, include_subagents: bool = False,
-    local_created_sources: Sequence[str] | None = None, include_hidden: bool = True,
+    local_created_sources: Sequence[str] | None = None, include_hidden: bool = True, settled: str = "include",
 ) -> int:
     """Count sessions with list_sessions_rich's filters so a paired "load more" total matches."""
     where_clauses, params = _session_filter_where(
@@ -1632,7 +1614,18 @@ def session_count(
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments
         exclude_superseded_segments(holder, where_clauses, params)
-    row = holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)
+    if settled == "include":
+        row = holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)
+        return int(row[0]) if row is not None else 0
+    # The listing's settled rule. Only a marked row is asked for its activity, and of those only one with a
+    # continuation seeds the chain walk, so the count stays close to the plain one.
+    marked = ["s.settled_at IS NOT NULL", "s.pinned = 0"]
+    seeds = _where_sql([*where_clauses, *marked, "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
+    last_active = f"COALESCE(cm.effective_last_active, {_sql_session_last_active('s')}, {_sql_in_window('s.started_at')})"
+    counted = _where_sql([*where_clauses, _settled_clause(settled, last_active)])
+    row = holder._read_one(
+        f"WITH RECURSIVE chain(root_id, cur_id) AS (SELECT s.id, s.id FROM sessions s {seeds} UNION ALL{_CHAIN_MAX_SQL}"
+        f" SELECT COUNT(*) FROM sessions s LEFT JOIN chain_max cm ON cm.root_id = s.id {counted}", params + params)
     return int(row[0]) if row is not None else 0
 
 

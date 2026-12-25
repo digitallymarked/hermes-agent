@@ -17,8 +17,11 @@ from persistence import SessionId
 from persistence.authority import runtime as rt
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind, SessionOrder, SessionQuery
-from persistence.housekeeping.maintenance import AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SINCE_KEY
+from persistence.housekeeping.maintenance import (
+    AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX, AUTO_SETTLE_SINCE_KEY, PruneCriteria,
+)
 from terminal_backends.process_registry import process_registry
+from tests.contracts._scopes import MEDIA_ROOT
 from tests.contracts.workers import _support as workers
 from tests.waiting import wait_until
 
@@ -27,11 +30,18 @@ DAY = 86400.0
 ON = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC).timestamp()
 
 
-def _chat(store, sid: str, at: float, source: str = "desktop", **fields) -> SessionId:
-    """A chat whose last activity is the message stamped ``at``."""
+def _see(store, sid: str, at: float) -> None:
+    """What the store's owner records when a client showed the chat to its user at ``at``."""
+    store.state_meta.set(AUTO_SETTLE_SEEN_PREFIX + sid, str(at))
+
+
+def _chat(store, sid: str, at: float, source: str = "desktop", *, seen: bool = True, **fields) -> SessionId:
+    """A chat whose last activity is the message stamped ``at``; ``seen``: its user was at it in the app a second later."""
     session_id = SessionId(sid)
     store.sessions.create(NewSession(session_id=session_id, source=source, **fields))
     store.messages.append(session_id, NewMessage(role="user", content=f"hello {sid}", timestamp=at))
+    if seen:
+        _see(store, sid, at + 1)
     return session_id
 
 
@@ -147,7 +157,7 @@ def test_never_settles_pinned_unread_archived_hidden_cron_delegated_or_draft_cha
 
     assert _sweep(on, 7, later) == 1
     assert _stamps(on, "plain", "pinned", "unread", "archived", "hidden", "cron", "subagent", "draft") == {
-        "plain": later, "pinned": None, "unread": None, "archived": None, "hidden": None, "cron": None, "subagent": None, "draft": None}
+        "plain": ON + 8 * DAY, "pinned": None, "unread": None, "archived": None, "hidden": None, "cron": None, "subagent": None, "draft": None}
 
 
 def test_never_settles_a_chat_with_queued_or_running_work(backend, scope_a, on, later):
@@ -160,7 +170,7 @@ def test_never_settles_a_chat_with_queued_or_running_work(backend, scope_a, on, 
     # CONTRACT: the same chat qualifies once its turn has ended.
     on.admissions.settle(epoch=epoch, admission_id=running.admission_id, generation=claimed.generation, outcome="completed")
     assert _sweep(on, 7, later) == 1
-    assert _stamps(on, "queued", "running") == {"queued": None, "running": later}
+    assert _stamps(on, "queued", "running") == {"queued": None, "running": ON + 8 * DAY}
 
 
 def test_never_settles_a_chat_whose_turn_holds_a_lease(on, later):
@@ -200,34 +210,50 @@ def test_never_settles_a_chat_while_a_background_process_of_it_runs(on, later, t
         done.touch()
     # CONTRACT: the same chat qualifies once the process has ended.
     wait_until(lambda: _sweep(on, 7, later) == 1, what="the chat to settle once its process ended")
-    assert _stamps(on, "root", "chat") == {"root": later, "chat": later}
+    assert _stamps(on, "root", "chat") == {"root": ON + 8 * DAY, "chat": ON + 8 * DAY}
 
 
-def test_never_settles_a_chat_whose_last_turn_failed_until_it_is_read(backend, scope_a, on, later):
-    epoch = _epoch(backend, scope_a)
-    failed = _turn(on, epoch, _chat(on, "failed", ON + DAY))
-    claimed = on.admissions.claim(epoch=epoch, session_id=SessionId("failed"))
-    on.admissions.settle(epoch=epoch, admission_id=failed.admission_id, generation=claimed.generation, outcome="failed")
+def test_never_settles_a_chat_nobody_is_known_to_have_read(on, later):
+    # Read state the store never tracked says nothing: the app keeps its own, and other surfaces keep none.
+    _chat(on, "unwatched", ON + DAY, seen=False)
+    answered = _chat(on, "answered-since", ON + DAY)
+    on.messages.append(answered, NewMessage(role="assistant", content="done", timestamp=ON + 2 * DAY))
 
-    # CONTRACT: nothing says anyone saw the failure.
+    # CONTRACT: unknown is not read. Neither the chat that finished with nobody at it, nor the one whose last answer came after anyone looked, is settled.
     assert _sweep(on, 7, later) == 0
-    on.sessions.set_read(SessionId("failed"), True)
+    # CONTRACT: each qualifies once its user was at it when, or after, its last answer landed.
+    _see(on, "unwatched", ON + 5 * DAY)
+    _see(on, "answered-since", ON + 2 * DAY)
+    assert _sweep(on, 7, later) == 2
+
+
+def test_a_chat_marked_read_is_known_to_be_read(on, later):
+    on.sessions.set_read(_chat(on, "read", ON + DAY, seen=False), True)
+
     assert _sweep(on, 7, later) == 1
 
 
-def test_a_failure_before_a_compression_still_waits_to_be_read(backend, scope_a, on, later):
-    epoch = _epoch(backend, scope_a)
+def test_seeing_an_earlier_segment_does_not_cover_an_answer_after_the_compression(on, later):
     root = _chat(on, "root", ON + DAY)
-    failed = _turn(on, epoch, root)
-    claimed = on.admissions.claim(epoch=epoch, session_id=root)
-    on.admissions.settle(epoch=epoch, admission_id=failed.admission_id, generation=claimed.generation, outcome="failed")
     on.sessions.end(root, END_REASON_COMPRESSION)
-    _chat(on, "tip", ON + DAY, parent_session_id=root)
+    _chat(on, "tip", ON + 2 * DAY, parent_session_id=root, seen=False)
 
-    # CONTRACT: the chat's last turn is its lineage's, whichever segment ran it.
+    # CONTRACT: the chat's last answer is its lineage's, whichever segment holds it.
     assert _sweep(on, 7, later) == 0
-    on.sessions.set_read(SessionId("tip"), True)
+    _see(on, "tip", ON + 2 * DAY)
     assert _sweep(on, 7, later) == 1
+
+
+def test_a_sweep_under_a_fast_clock_dates_the_settle_by_when_the_chat_came_due(on):
+    sid = _chat(on, "chat", ON + DAY)
+
+    # The sweep's clock runs a month ahead.
+    assert _sweep(on, 7, ON + 40 * DAY) == 1
+    # CONTRACT: the mark is the moment the period ran out, never the sweep's own clock.
+    assert _stamps(on, "chat") == {"chat": ON + 8 * DAY}
+    # CONTRACT: a message sent once the clock is right again is newer than the mark, so the chat is active again.
+    on.messages.append(sid, NewMessage(role="user", content="one more thing", timestamp=ON + 10 * DAY))
+    assert _active(on) == {"chat"}
 
 
 def test_never_settles_a_chat_whose_delegated_work_is_recent_or_running(backend, scope_a, on, later):
@@ -254,7 +280,7 @@ def test_settles_the_whole_compression_lineage_by_its_newest_activity(on, later)
 
     # CONTRACT: the continuation's activity qualifies the chat, and both segments carry the stamp.
     assert _sweep(on, 7, later) == 1
-    assert _stamps(on, "root", "tip") == {"root": later, "tip": later}
+    assert _stamps(on, "root", "tip") == {"root": ON + 8 * DAY, "tip": ON + 8 * DAY}
     # CONTRACT: a pin on any segment keeps the whole chat.
     assert _stamps(on, "kept-root", "kept-tip") == {"kept-root": None, "kept-tip": None}
 
@@ -271,8 +297,25 @@ def test_a_chat_reopened_by_hand_waits_for_new_activity(backend, scope_a):
     assert _active(store) == {"chat"}
     # CONTRACT: activity after the reopen starts the period anew.
     store.messages.append(sid, NewMessage(role="user", content="one more thing", timestamp=today + 31 * DAY))
+    _see(store, "chat", today + 31 * DAY + 1)
     assert _sweep(store, 7, today + 35 * DAY) == 0
     assert _sweep(store, 7, today + 39 * DAY) == 1
+
+
+def test_a_chat_reopened_through_a_segment_made_after_the_settle_waits_for_new_activity(backend, scope_a):
+    store, epoch, today = backend.open(scope_a), _epoch(backend, scope_a), time.time()
+    assert _sweep(store, 7, today - 60 * DAY) == 0
+    root = _chat(store, "root", today - 50 * DAY)
+    assert _sweep(store, 7, today - 40 * DAY) == 1
+    # A compression after the settle: the new segment carries nothing newer and no mark of its own.
+    store.sessions.end(root, END_REASON_COMPRESSION)
+    _chat(store, "tip", today - 50 * DAY, parent_session_id=root)
+    assert not _active(store)
+
+    assert _edit(store, epoch, "tip", settled=False)["settled"] is False
+    # CONTRACT: reopened by hand through its newest segment, the chat stays until it has activity after the reopen.
+    assert _sweep(backend.open(scope_a), 7, today + 30 * DAY) == 0
+    assert _active(store)
 
 
 def test_a_reopen_while_the_sweep_is_off_is_not_recorded(backend, scope_a):
@@ -282,6 +325,29 @@ def test_a_reopen_while_the_sweep_is_off_is_not_recorded(backend, scope_a):
     _edit(store, epoch, "chat", settled=False)
 
     assert store.state_meta.list_prefix(AUTO_SETTLE_REOPENED_PREFIX) == ()
+
+
+@pytest.mark.parametrize("removal", ["delete", "prune"])
+def test_removing_a_chat_drops_what_the_sweep_kept_about_it(backend, scope_a, removal):
+    store, epoch = backend.open(scope_a), _epoch(backend, scope_a)
+    assert _sweep(store, 7, ON) == 0
+    for sid in ("gone", "kept"):
+        _chat(store, sid, ON + DAY)
+        # Settled and reopened by hand while the sweep is on: the reopen is on record.
+        _edit(store, epoch, sid, settled=True)
+        _edit(store, epoch, sid, settled=False)
+
+    if removal == "delete":
+        assert store.sessions.delete(SessionId("gone"), media_root=MEDIA_ROOT) == ("gone",)
+    else:
+        # A prune takes ended chats only, so the open one is left.
+        store.sessions.end(SessionId("gone"), "done")
+        pruned = store.maintenance.prune_sessions(criteria=PruneCriteria(last_active_before=ON + 2 * DAY), media_root=MEDIA_ROOT)
+        assert pruned.count == 1
+
+    # CONTRACT: neither record outlives its chat; another chat's stay.
+    for prefix in (AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX):
+        assert [entry.key for entry in store.state_meta.list_prefix(prefix)] == [prefix + "kept"]
 
 
 @pytest.mark.parametrize("change", ["message", "pin", "archive", "turn", "unread"])

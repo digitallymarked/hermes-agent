@@ -76,7 +76,10 @@ it; detaching from a session drops only that session's report. Input
 the owner sees after a report counts again. A report names sessions by id only; on a socket that
 serves several agents it counts for the one agent whose session of that id the connection is
 attached to, and for none while it is attached to same-id sessions in more than one. Notification plugins read it to
-stay quiet while the user is at a computer. Like the name, it is attribution only and grants
+stay quiet while the user is at a computer. While a profile's idle settle is on
+(`sessions.auto_settle_days`), the owner also takes a report that names one session, from a user at
+the device, as evidence that the session's last answer was seen, and keeps that one fact in the store
+(`gateway/session_seen.py`). Like the name, it is attribution only and grants
 nothing.
 
 Each turn a connection submits is stamped with its label (`surface_v1.client` on the admission,

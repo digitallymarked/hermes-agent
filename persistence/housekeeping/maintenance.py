@@ -19,6 +19,7 @@ __all__ = [
     "AUTO_PRUNE_STALE_OPEN_SOURCES",
     "AUTO_SETTLE_CONFIG_KEY",
     "AUTO_SETTLE_REOPENED_PREFIX",
+    "AUTO_SETTLE_SEEN_PREFIX",
     "AUTO_SETTLE_SINCE_KEY",
     "GHOST_SESSION_MIN_AGE",
     "GHOST_SESSION_SOURCE",
@@ -88,6 +89,11 @@ AUTO_SETTLE_CONFIG_KEY = "auto_settle.config"
 #: ``state_meta`` key prefix (then a session id) of when a settled chat was reopened by hand while the sweep was on.
 AUTO_SETTLE_REOPENED_PREFIX = "auto_settle.reopened."
 
+#: ``state_meta`` key prefix (then a session id) of when a client last showed the chat to its user, kept by the store's
+#: owner while the sweep is on. The unread flag's ``last_read_at`` is not stamped for it: a read chat would turn unread
+#: with its next answer, for every client.
+AUTO_SETTLE_SEEN_PREFIX = "auto_settle.seen."
+
 #: Keyword names the prune filters accept.
 PRUNE_FILTER_NAMES = frozenset({
     "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
@@ -121,9 +127,9 @@ SESSION_CHANGE_JOURNAL = "sessions_change_journal"
 SESSION_CHANGE_JOURNAL_ROWS = 4096
 
 #: The projection fields that place a session in the session tree; with whether it has messages, they make up a
-#: fingerprint's ``placement``.
+#: fingerprint's ``placement``. ``settled_at``: a tree read that leaves settled chats out lists and counts it or not.
 SESSION_PLACEMENT_FIELDS = frozenset({
-    "archived", "cwd", "git_branch", "git_repo_root", "hidden", "parent_session_id", "project_id", "source",
+    "archived", "cwd", "git_branch", "git_repo_root", "hidden", "parent_session_id", "project_id", "settled_at", "source",
 })
 
 
@@ -456,9 +462,9 @@ class SessionMaintenance(Protocol):
         """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. True when the lineage exists."""
         ...
 
-    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float,
+    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, period: float,
                             busy: frozenset[str] = frozenset()) -> bool:
-        """The idle sweep's settle of one match: stamp ``settled_at`` across the session's compression lineage, in the write that checks the chat still qualifies, so a change made since the sweep selected it wins. It qualifies while its newest lineage activity is after ``active_after`` and after its last reopen by hand (the ``AUTO_SETTLE_REOPENED_PREFIX`` keys, dropped here) and not after ``idle_before``; no segment is pinned, archived or hidden; it is not unread, nor never tracked as read with a last turn that failed; it is not settled already; and neither the chat nor a subagent it delegated to has a queued, running or unknown admission, a live worker, a live turn lease or compression lock, its id among ``busy`` (work the caller knows of that the store does not record), or (the subagents) activity after ``idle_before``. False without a write otherwise."""
+        """The idle sweep's settle of one match: stamp ``settled_at`` across the session's compression lineage, in the write that checks the chat still qualifies, so a change made since the sweep selected it wins. The stamp is the chat's newest lineage activity plus ``period`` seconds, the moment it came due: never the caller's clock, which may run ahead of the messages still to come. It qualifies while that activity is after ``active_after`` and after its last reopen by hand (the ``AUTO_SETTLE_REOPENED_PREFIX`` keys, dropped here) and not after ``idle_before``; no segment is pinned, archived or hidden; it is known to have been read since: its ``last_read_at`` is not older than that activity, or it was never tracked as read and a sighting (the ``AUTO_SETTLE_SEEN_PREFIX`` keys, dropped here) is not; it is not settled already; and neither the chat nor a subagent it delegated to has a queued, running or unknown admission, a live worker, a live turn lease or compression lock, its id among ``busy`` (work the caller knows of that the store does not record), or (the subagents) activity after ``idle_before``. False without a write otherwise."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:

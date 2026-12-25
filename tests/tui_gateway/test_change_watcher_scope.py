@@ -260,6 +260,24 @@ def test_real_schema_external_write_attributes_row_and_ignores_heartbeats(multi_
     assert delta["tree_changed"] is False
 
 
+def test_settling_and_reopening_a_chat_mark_tree_changed(multi_profile_watcher):
+    """A settled chat leaves the project reads that leave settled chats out, and comes back on a reopen: the
+    counts another window holds are stale either way."""
+    homes, events = multi_profile_watcher
+    db_path = homes["default"] / "state.db"
+    with open_persistence(profile_scope(home=homes["default"]), eager=True):
+        _exec_sql(db_path, "INSERT INTO sessions (id, source, started_at, message_count, title) "
+                           "VALUES ('chat', 'desktop', 100.0, 2, 'Chat')", bump=0)
+    server._broadcast_watched_changes(now=0.0)
+
+    for step, settled_at in enumerate((200.0, None), start=1):
+        _exec_sql(db_path, "UPDATE sessions SET settled_at = ? WHERE id = 'chat'", (settled_at,), bump=step)
+        server._broadcast_watched_changes(now=step * 10.0)
+        delta = _events_of(events, "sessions.changed")[-1]["changes"][0]
+        assert (delta["seq"], delta["session_ids"], delta["full_refresh"]) == (step, ["chat"], False)
+        assert delta["tree_changed"] is True
+
+
 def test_bulk_change_and_unreadable_store_fall_back_to_full_refresh(multi_profile_watcher):
     homes, events = multi_profile_watcher
     db = homes["default"] / "state.db"

@@ -189,18 +189,14 @@ def _require_removals(paths: list[list[str]]):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _forget_auto_settle_start(existing: dict, merged: dict) -> None:
-    """A save that turns the idle settle off clears its recorded start at once, in the scoped profile's store. The
-    store's owner would clear it too, but only at its next look: turned on again before that, it would settle older chats."""
-    from session_retention import auto_settle_days, run_auto_settle
-    if not auto_settle_days(existing.get("sessions")) or auto_settle_days(merged.get("sessions")):
-        return
-    from persistence_assembly import open_persistence, profile_scope
-    try:
-        with open_persistence(profile_scope()) as store:
-            run_auto_settle(store, 0)
-    except Exception as exc:  # health: allow BLE001 -- the config is saved; the next sweep clears the start instead
-        _log.warning("Could not clear the idle settle's start: %s", exc)
+def _note_auto_settle_switched_off(existing: dict, merged: dict) -> None:
+    """A save that turns the scoped profile's idle settle off tells this process's own look at the switch, which
+    would otherwise see it only if it is still off a tick later: turned on again before that, the sweep would keep
+    its old start and settle older chats. The store is not opened here: it may be a gateway's to write."""
+    from hermes_constants import get_hermes_home
+    from session_retention import auto_settle_days, forget_auto_settle_switch
+    if auto_settle_days(existing) and not auto_settle_days(merged):
+        forget_auto_settle_switch(get_hermes_home())
 
 
 @router.put("/api/config")
@@ -238,7 +234,7 @@ async def update_config(
                     save_config(
                         merged, preserve_keys={("display", "language")} if preserve_language else None
                     )
-            _forget_auto_settle_start(existing, merged)
+            _note_auto_settle_switched_off(existing, merged)
         # REST saves bypass the config.set RPC (which re-emits itself), so
         # refresh live sessions' cached approval/YOLO indicators after a mode
         # change. Own-profile saves only: a profile-scoped save targets a

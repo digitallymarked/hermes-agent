@@ -644,21 +644,18 @@ def get_profiles_sessions(
                 home, source=filters["source"], sources=filters["sources"],
                 exclude_sources=filters["exclude_sources"])
             scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
-            # The plain count cannot see lineage activity, so a settled view counts the rows it read.
-            read_whole = row_filter.active or settled != "include"
             rows = _session_rows(
-                store, limit=None if read_whole else per_profile, offset=0, settled=settled,
+                store, limit=None if row_filter.active else per_profile, offset=0, settled=settled,
                 order_by_last_active=order == "recent",
                 # Same SQL-level blob skip as /api/sessions.
                 compact_rows=not full, include_pinned=True, **scoped)
-            if read_whole:
+            if row_filter.active:
                 pinned = _PinnedReach(store, row_filter.owner) if row_filter.exclude_pinned else None
-                if row_filter.active:
-                    rows = [row for row in rows if row_filter.matches(row, pinned)]
+                rows = [row for row in rows if row_filter.matches(row, pinned)]
                 totals[name] = len(rows)
                 merged.extend(_tag_rows(rows, name, now))
                 return
-            totals[name] = _session_count(store, **scoped)
+            totals[name] = _session_count(store, settled=settled, **scoped)
             merged.extend(_tag_rows(rows, name, now))
         _read_profile_db(name, home, errors, _read)
 

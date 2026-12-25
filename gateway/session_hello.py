@@ -91,10 +91,12 @@ async def capabilities(connection, ref, params):
 async def activity(connection, ref, params):
     """Apply ``client.activity`` directly on the authority connection via ``session_presence.report``."""
     from gateway.session_presence import report
+    from gateway.session_seen import seen_in_report
     _require_interactive(connection, "client.activity")
     _check_known_keys("client.activity", params)
     if problem := report(connection.transport, params):
         raise _ClientWireRefusal(4001, problem)
+    await seen_in_report(connection, params)
     return {}
 
 

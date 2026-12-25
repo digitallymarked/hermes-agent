@@ -71,5 +71,57 @@ def test_the_settled_page_is_ordered_by_when_each_chat_was_settled(client):
 
 
 def test_an_unknown_settled_filter_is_refused(client):
-    for route in ("/api/profiles/sessions", "/api/profiles/sessions/sidebar"):
-        assert client.get(route, params={"settled": "maybe"}).status_code == 422
+    for route in ("/api/profiles/sessions", "/api/profiles/sessions/sidebar", "/api/sessions"):
+        assert client.get(route, params={"settled": "maybe", "order": "recent"}).status_code == 422
+
+
+def _add_chat(sid):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, sid, "desktop")
+        seed_messages(store, sid, {"role": "user", "content": f"hello {sid}"})
+
+
+@pytest.mark.parametrize("route", ["/api/profiles/sessions", "/api/sessions"])
+def test_one_profile_s_list_and_the_list_of_all_profiles_filter_settled_chats_alike(client, route):
+    """A remote or separately served profile is read through ``/api/sessions``: the same views, order and totals."""
+    _add_chat("also-open")
+    _settle(client, "open", True)
+    _settle(client, "done", True)
+
+    def page(**params):
+        return client.get(route, params={"order": "recent", **params}).json()
+
+    # CONTRACT: the settled view is ordered by when each chat was settled, newest first, and counts all of it.
+    shelf = [page(settled="only", limit=1, offset=offset) for offset in (0, 1)]
+    assert [row["id"] for part in shelf for row in part["sessions"]] == ["done", "open"]
+    assert [part["total"] for part in shelf] == [2, 2]
+    # CONTRACT: the active view leaves them out of the rows and of the total; no filter lists everything.
+    assert (_ids(page(settled="exclude")), page(settled="exclude")["total"]) == ({"also-open"}, 1)
+    assert (_ids(page()), page()["total"]) == ({"also-open", "done", "open"}, 3)
+    # CONTRACT: settled is decided by activity, so it needs the order that reads it.
+    assert client.get(route, params={"settled": "only", "order": "created"}).status_code == 400
+
+
+def test_a_page_that_leaves_settled_chats_out_reads_one_page_of_each_profile(client, monkeypatch):
+    """The stock sidebar asks for this view on every refresh: the store is asked for the page and for a count,
+    never for every chat a profile has."""
+    from hermes_cli.web_routers import profiles as profiles_routes
+
+    for sid in ("also-open", "third-open"):
+        _add_chat(sid)
+    _settle(client, "done", True)
+    asked = []
+    read = profiles_routes._session_rows
+
+    def reading(store, *, limit, **query):
+        asked.append(limit)
+        return read(store, limit=limit, **query)
+
+    monkeypatch.setattr(profiles_routes, "_session_rows", reading)
+
+    page = client.get("/api/profiles/sessions", params={"settled": "exclude", "limit": 2}).json()
+
+    assert (len(page["sessions"]), page["total"], asked) == (2, 3, [2])

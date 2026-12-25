@@ -141,15 +141,13 @@ def test_multiplexed_idle_settle_tick_sweeps_each_served_profile_by_its_own_peri
     import session_retention
     from agent.secret_scope import set_multiplex_active
     from persistence.housekeeping.maintenance import AUTO_SETTLE_SINCE_KEY
-    from tests.fixtures.storage_seed import seed_messages
 
     a, b = two_homes
     for home, days in ((a, 0), (b, 7)):
         (home / "config.yaml").write_text(f"model:\n  provider: nous\nsessions:\n  auto_settle_days: {days}\n", encoding="utf-8")
         with open_persistence(profile_scope(home=home)) as store:
             session_retention.run_auto_settle(store, 7, now=time.time() - 60 * 86400)
-            seed_session(store, "chat", "desktop")
-            seed_messages(store, "chat", {"role": "user", "content": "hello", "timestamp": time.time() - 30 * 86400})
+            _seed_idle_chat(store)
 
     set_multiplex_active(True)
     try:
@@ -174,18 +172,28 @@ def _save_settle_period(home: Path, days: int) -> None:
     os.utime(path, ns=(saved_at, saved_at))
 
 
+def _seed_idle_chat(store) -> None:
+    """One chat last active a month ago, with its user at it in the app then."""
+    import time
+
+    from persistence.housekeeping.maintenance import AUTO_SETTLE_SEEN_PREFIX
+    from tests.fixtures.storage_seed import seed_messages
+
+    seed_session(store, "chat", "desktop")
+    seed_messages(store, "chat", {"role": "user", "content": "hello", "timestamp": time.time() - 30 * 86400})
+    store.state_meta.set(AUTO_SETTLE_SEEN_PREFIX + "chat", str(time.time() - 30 * 86400 + 60))
+
+
 def _week_old_sweep_with_an_idle_chat(home: Path) -> None:
     """``home`` settles after a week, switched on two months ago; its one chat went idle a month ago."""
     import time
 
     import session_retention
-    from tests.fixtures.storage_seed import seed_messages
 
     _save_settle_period(home, 7)
     with open_persistence(profile_scope(home=home)) as store:
         session_retention.run_auto_settle(store, 7, now=time.time() - 60 * 86400)
-        seed_session(store, "chat", "desktop")
-        seed_messages(store, "chat", {"role": "user", "content": "hello", "timestamp": time.time() - 30 * 86400})
+        _seed_idle_chat(store)
 
 
 def _hour_of_housekeeping(saves: dict) -> None:
@@ -230,6 +238,24 @@ def test_idle_settle_period_changed_by_hand_between_two_hourly_sweeps_keeps_its_
     _hour_of_housekeeping({10: lambda: _save_settle_period(b, 3)})
 
     assert _chat_settled_and_sweep_on(b) == (True, True)
+
+
+def test_idle_settle_does_nothing_while_the_config_cannot_be_read(two_homes):
+    """A config.yaml broken by an edit is served as the settings from before the edit, which say on. That is not
+    the switch as it stands: neither the look on every tick nor the hourly sweep settles the chat or moves the start."""
+    from persistence.housekeeping.maintenance import AUTO_SETTLE_SINCE_KEY
+
+    def start(home):
+        with open_persistence(profile_scope(home=home)) as store:
+            return store.state_meta.get(AUTO_SETTLE_SINCE_KEY)
+
+    _a, b = two_homes
+    _week_old_sweep_with_an_idle_chat(b)
+    recorded = start(b)
+
+    _hour_of_housekeeping({10: lambda: (b / "config.yaml").write_text("sessions: [\n", encoding="utf-8")})
+
+    assert (_chat_settled_and_sweep_on(b)[0], start(b)) == (False, recorded)
 
 
 @pytest.mark.parametrize("rewritten, settled", [(True, False), (False, True)])

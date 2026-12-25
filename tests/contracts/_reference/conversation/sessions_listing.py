@@ -332,7 +332,7 @@ class SessionListingMixin:
         stamps = [stamp for sid in self._chain_members(table, row["session_id"]) if (stamp := self._last_active(scope, table[sid])) is not None]
         return max(stamps, default=None)
 
-    def _settled_matches(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: SessionQuery) -> bool:
+    def _settled_matches(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: Any) -> bool:
         if query.settled == "include":
             return True
         last_active = self._effective_last_active(scope, table, row) or row["started_at"]
@@ -445,6 +445,7 @@ class SessionListingMixin:
             row for sid, row in table.items()
             if sid not in superseded and (hidden_ok or not row["hidden"])
             and self._matches_filters(scope, table, row, query, query.exclude_children)
+            and self._settled_matches(scope, table, row, query)
         ]
 
     def count_sessions(self, query: SessionCountQuery = SessionCountQuery()) -> int:

@@ -188,7 +188,9 @@ def _set_settled(holder, conn, session_id, settled):
     from ..conversation._store.local import owned_lineage_ids
     from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
     if not settled:
-        was_settled = conn.execute('SELECT 1 FROM sessions WHERE id=? AND settled_at IS NOT NULL', (session_id,)).fetchone()
+        # Any segment's mark: one a compression made after the settle carries none of its own.
+        was_settled = conn.execute(_LINEAGE_CTE_SQL + 'SELECT 1 FROM sessions WHERE settled_at IS NOT NULL'
+                                   ' AND id IN (SELECT id FROM lineage) LIMIT 1', (session_id, session_id)).fetchone()
         reopened = _set_lineage_column_in_transaction(holder, conn, 'settled_at', session_id, None)
         sweep_on = conn.execute("SELECT 1 FROM state_meta WHERE key=? AND value<>''", (AUTO_SETTLE_SINCE_KEY,)).fetchone()
         if was_settled and sweep_on:

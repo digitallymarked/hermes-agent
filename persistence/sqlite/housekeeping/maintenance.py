@@ -25,7 +25,7 @@ from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
-    AUTO_SETTLE_REOPENED_PREFIX, SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
+    AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX, SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
     STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
     session_fingerprints,
@@ -61,17 +61,17 @@ _SQL_IN_CHUNK = 900
 _IN_IDS_SQL = "IN (SELECT value FROM json_each(?))"
 
 
-def _awaits_reader(conn, chat, last_active, last_read) -> bool:
-    """Unread, or never tracked as read while its last turn (one that ran: only a claim stamps ``transcript_mark``) failed."""
-    if last_read is not None:
-        return last_active > last_read
-    last_turn = conn.execute(
-        f"SELECT outcome FROM session_admissions WHERE target_session_id {_IN_IDS_SQL} AND status='terminal'"
-        " AND transcript_mark IS NOT NULL ORDER BY seq DESC LIMIT 1", (json.dumps(chat),)).fetchone()
-    return last_turn is not None and last_turn[0] == "failed"
+#: The ``state_meta`` keys one prefix (bound first) keeps for a JSON list of session ids (bound second).
+_MARK_KEYS_SQL = "SELECT ? || value FROM json_each(?)"
 
 
-def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_before, settled_at, busy) -> bool:
+def _newest_mark(conn, prefix, ids) -> Optional[float]:
+    """The latest of the times ``state_meta`` keeps under *prefix* for *ids*; None when it keeps none."""
+    return conn.execute(f"SELECT MAX(CAST(value AS REAL)) FROM state_meta WHERE key IN ({_MARK_KEYS_SQL})",
+                        (prefix, json.dumps(ids))).fetchone()[0]
+
+
+def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_before, period, busy) -> bool:
     """``auto_settle_lineage`` on the caller's write transaction: every check reads what the write would change."""
     lineage = [row[0] for row in conn.execute(_LINEAGE_CTE_SQL + "SELECT id FROM lineage", (session_id, session_id))]
     ids = json.dumps(lineage)
@@ -83,13 +83,13 @@ def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_bef
         return False
     if last_settled is not None and last_active <= last_settled:
         return False
-    reopened_keys = "SELECT ? || value FROM json_each(?)"
-    reopened = conn.execute(f"SELECT MAX(CAST(value AS REAL)) FROM state_meta WHERE key IN ({reopened_keys})",
-                            (AUTO_SETTLE_REOPENED_PREFIX, ids)).fetchone()[0]
+    reopened = _newest_mark(conn, AUTO_SETTLE_REOPENED_PREFIX, lineage)
     if reopened is not None and last_active <= reopened:
         return False
     owned = list(dict.fromkeys([*lineage, *owned_lineage_ids(conn, session_id)]))
-    if _awaits_reader(conn, owned, last_active, last_read):
+    # Read has to be known: the unread flag's own watermark, and a sighting only for a chat that flag never tracked.
+    read = last_read if last_read is not None else _newest_mark(conn, AUTO_SETTLE_SEEN_PREFIX, owned)
+    if read is None or last_active > read:
         return False
     delegated = _collect_delegate_child_ids(conn, lineage)
     if conn.execute(f"SELECT 1 FROM sessions s WHERE s.id {_IN_IDS_SQL} AND {_LAST_ACTIVE_SQL} > ? LIMIT 1",
@@ -103,8 +103,9 @@ def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_bef
         " AND status IN ('registered','running','unknown') LIMIT 1", (json.dumps(chat),) * 2).fetchone()
     if working or busy.intersection(chat) or _guarded_ids(holder, conn, chat):
         return False
-    conn.execute(f"DELETE FROM state_meta WHERE key IN ({reopened_keys})", (AUTO_SETTLE_REOPENED_PREFIX, ids))
-    return bool(_set_lineage_column_in_transaction(holder, conn, "settled_at", session_id, settled_at))
+    for prefix, kept_for in ((AUTO_SETTLE_REOPENED_PREFIX, lineage), (AUTO_SETTLE_SEEN_PREFIX, owned)):
+        conn.execute(f"DELETE FROM state_meta WHERE key IN ({_MARK_KEYS_SQL})", (prefix, json.dumps(kept_for)))
+    return bool(_set_lineage_column_in_transaction(holder, conn, "settled_at", session_id, last_active + period))
 
 
 # Sessions deleted per write transaction during bulk prunes: keeps each writer-mutex hold brief
@@ -731,12 +732,12 @@ class SQLiteSessionMaintenance(SessionPortability):
                     extra_set_sql=", auto_archived = CASE WHEN archived = 0 THEN 1 ELSE auto_archived END")
             ))
 
-    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, settled_at: float,
+    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, period: float,
                             busy: frozenset[str] = frozenset()) -> bool:
         with translated():
             holder = self._store.holder()
             return holder._execute_write(lambda conn: _auto_settle_in_transaction(
-                holder, conn, str(session_id), active_after, idle_before, settled_at, busy))
+                holder, conn, str(session_id), active_after, idle_before, period, busy))
 
     # ── backend heartbeats ────────────────────────────────────────────────
 

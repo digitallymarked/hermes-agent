@@ -55,7 +55,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: 'Undo',
     autoSettleTitle: 'Settle inactive chats',
     autoSettleDesc:
-      'Moves chats with no activity for this long to Settled. Only activity after you turn this on counts. Pinned, unread and running chats stay.',
+      'Moves chats with no activity for this long to Settled. Only activity after you turn this on counts. Pinned and running chats stay, and so does any chat whose last reply you have not seen in the app.',
     autoSettlePeriod: 'Settle after',
     autoSettleFailed: 'Could not update automatic settling'
   },
@@ -81,7 +81,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: 'Rückgängig',
     autoSettleTitle: 'Inaktive Chats abschließen',
     autoSettleDesc:
-      'Verschiebt Chats ohne Aktivität in diesem Zeitraum nach „Abgeschlossen“. Es zählt nur Aktivität nach dem Einschalten. Angeheftete, ungelesene und laufende Chats bleiben.',
+      'Verschiebt Chats ohne Aktivität in diesem Zeitraum nach „Abgeschlossen“. Es zählt nur Aktivität nach dem Einschalten. Angeheftete und laufende Chats bleiben, ebenso Chats, deren letzte Antwort du in der App noch nicht gesehen hast.',
     autoSettlePeriod: 'Abschließen nach',
     autoSettleFailed: 'Automatisches Abschließen konnte nicht aktualisiert werden'
   },
@@ -106,7 +106,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: 'Annuler',
     autoSettleTitle: 'Classer les chats inactifs',
     autoSettleDesc:
-      'Déplace vers « Classés » les chats restés sans activité pendant cette durée. Seule l’activité postérieure à l’activation compte. Les chats épinglés, non lus ou en cours restent.',
+      'Déplace vers « Classés » les chats restés sans activité pendant cette durée. Seule l’activité postérieure à l’activation compte. Les chats épinglés ou en cours restent, tout comme ceux dont vous n’avez pas vu la dernière réponse dans l’application.',
     autoSettlePeriod: 'Classer après',
     autoSettleFailed: 'Impossible de mettre à jour le classement automatique'
   },
@@ -132,7 +132,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: 'Deshacer',
     autoSettleTitle: 'Dar por terminados los chats inactivos',
     autoSettleDesc:
-      'Mueve a «Terminados» los chats sin actividad durante este tiempo. Solo cuenta la actividad posterior a activarlo. Los chats fijados, sin leer o en curso se quedan.',
+      'Mueve a «Terminados» los chats sin actividad durante este tiempo. Solo cuenta la actividad posterior a activarlo. Los chats fijados o en curso se quedan, igual que aquellos cuya última respuesta no has visto en la aplicación.',
     autoSettlePeriod: 'Dar por terminado tras',
     autoSettleFailed: 'No se pudo actualizar la finalización automática'
   },
@@ -158,7 +158,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: '元に戻す',
     autoSettleTitle: '操作のないチャットを完了にする',
     autoSettleDesc:
-      'この期間に操作のなかったチャットを「完了済み」に移します。オンにした後の操作だけを数えます。ピン留め、未読、実行中のチャットは残ります。',
+      'この期間に操作のなかったチャットを「完了済み」に移します。オンにした後の操作だけを数えます。ピン留めや実行中のチャット、最後の返信をアプリでまだ見ていないチャットは残ります。',
     autoSettlePeriod: '完了にするまでの期間',
     autoSettleFailed: '自動完了の設定を更新できませんでした'
   },
@@ -184,7 +184,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: '撤销',
     autoSettleTitle: '自动完结闲置对话',
     autoSettleDesc:
-      '将这段时间内没有活动的对话移入“已完结”。只计算开启之后的活动。已置顶、未读和运行中的对话保持不变。',
+      '将这段时间内没有活动的对话移入“已完结”。只计算开启之后的活动。已置顶和运行中的对话保持不变，最后一条回复尚未在应用中查看的对话也是如此。',
     autoSettlePeriod: '完结前的闲置时间',
     autoSettleFailed: '无法更新自动完结设置'
   },
@@ -210,7 +210,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: '復原',
     autoSettleTitle: '自動完結閒置對話',
     autoSettleDesc:
-      '將這段時間內沒有活動的對話移入「已完結」。只計算開啟之後的活動。已釘選、未讀和執行中的對話保持不變。',
+      '將這段時間內沒有活動的對話移入「已完結」。只計算開啟之後的活動。已釘選和執行中的對話保持不變，最後一則回覆尚未在應用程式中檢視的對話也是如此。',
     autoSettlePeriod: '完結前的閒置時間',
     autoSettleFailed: '無法更新自動完結設定'
   },
@@ -236,7 +236,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: 'Отменить',
     autoSettleTitle: 'Завершать неактивные чаты',
     autoSettleDesc:
-      'Переносит чаты без активности за этот срок в «Завершённые». Учитывается только активность после включения. Закреплённые, непрочитанные и выполняющиеся чаты остаются.',
+      'Переносит чаты без активности за этот срок в «Завершённые». Учитывается только активность после включения. Закреплённые и выполняющиеся чаты остаются, как и чаты, последний ответ в которых вы ещё не видели в приложении.',
     autoSettlePeriod: 'Завершать через',
     autoSettleFailed: 'Не удалось обновить автозавершение'
   },
@@ -262,7 +262,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     undo: 'تراجع',
     autoSettleTitle: 'إنهاء المحادثات غير النشطة',
     autoSettleDesc:
-      'ينقل المحادثات التي لم تشهد نشاطًا خلال هذه المدة إلى «المنتهية». لا يُحتسب إلا النشاط بعد التفعيل. تبقى المحادثات المثبّتة وغير المقروءة والجارية.',
+      'ينقل المحادثات التي لم تشهد نشاطًا خلال هذه المدة إلى «المنتهية». لا يُحتسب إلا النشاط بعد التفعيل. تبقى المحادثات المثبّتة والجارية، وكذلك أي محادثة لم ترَ ردّها الأخير في التطبيق.',
     autoSettlePeriod: 'الإنهاء بعد',
     autoSettleFailed: 'تعذّر تحديث الإنهاء التلقائي'
   }

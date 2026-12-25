@@ -83,7 +83,9 @@ def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[s
                 _require_settleable(repo, session_id)
             stamp = {"settled_at": time.time(), "pinned": False} if value else {"settled_at": None}
             meta = state_meta_table(store, store.scope)
-            reopened = not value and store.sessions.get(SessionId(session_id)).settled_at is not None and meta.get(AUTO_SETTLE_SINCE_KEY)
+            table = repo._tables()["sessions"]
+            was_settled = any(table[sid]["settled_at"] is not None for sid in store.sessions._lineage_ids(table, session_id))
+            reopened = not value and was_settled and meta.get(AUTO_SETTLE_SINCE_KEY)
             written = store.sessions._set_lineage_flag(store.scope, SessionId(session_id), stamp)
             affected.update(written)
             if reopened:

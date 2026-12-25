@@ -200,6 +200,7 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
     The caller publishes idle ``session.info`` on the loop afterwards (bot receipt wakeups are tasks).
     """
     from gateway.session_results import finish_result, prepare_result
+    from gateway.session_seen import seen_at_turn_end
     # Compaction, redaction and outcome flags are CPU-only; a retried write reuses them.
     prepared = settlement.get('prepared') or prepare_result(row, response, outcome, captured)
     settlement['prepared'] = prepared
@@ -219,6 +220,7 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
                 live.shown.pop(member, None)  # the committed rows answer readers from here on
             if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
                 _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
+        seen_at_turn_end(authority, ref.session_id)  # after the lock: it may write
     finally:
         with live.event_stream.lock:
             for member in (admission_id, *row.get('batch_ids', ())):

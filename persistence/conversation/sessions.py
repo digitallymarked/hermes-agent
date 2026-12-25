@@ -563,6 +563,8 @@ class SessionCountQuery:
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
     include_hidden: bool = True
+    #: ``SessionQuery.settled``'s rule: with the listing's other filters, the number of rows that view lists.
+    settled: SettledFilter = "include"
 
 
 @dataclass(frozen=True, slots=True)

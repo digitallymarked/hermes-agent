@@ -2218,7 +2218,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Idle days before auto-archive hides a session (only when auto_archive is true).
         "auto_archive_days": 3,
         # Settle (set aside, never hide or delete) chats idle this many days, counting only activity after it was set.
-        "auto_settle_days": 0,  # 0 = never. Pinned, unread and busy chats are exempt.
+        "auto_settle_days": 0,  # 0 = never. Exempt: pinned and busy chats, and any whose last reply nobody saw in an app.
         # List delegate_task subagent runs in session lists (desktop sidebar, dashboard, session.list),
         # nested under their parent. Off by default: they are machinery, not conversations.
         "show_subagents": False,

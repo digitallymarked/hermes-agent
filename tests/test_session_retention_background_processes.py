@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from hermes_constants import get_hermes_home
+from persistence.housekeeping.maintenance import AUTO_SETTLE_SEEN_PREFIX
 from persistence_assembly import open_persistence, profile_scope
 from session_retention import run_auto_settle
 from terminal_backends.process_registry import ProcessRegistry
@@ -33,11 +34,13 @@ DAY = 86400.0
 
 @pytest.fixture
 def store():
-    """The profile's store: its sweep was switched on two months ago, and its one chat went idle a month ago."""
+    """The profile's store: its sweep was switched on two months ago, and its one chat went idle a month ago, with
+    its user at it in the app."""
     with open_persistence(profile_scope()) as store:
         run_auto_settle(store, 7, now=time.time() - 60 * DAY)
         seed_session(store, "chat", "desktop")
         seed_messages(store, "chat", {"role": "user", "content": "hello", "timestamp": time.time() - 30 * DAY})
+        store.state_meta.set(AUTO_SETTLE_SEEN_PREFIX + "chat", str(time.time() - 30 * DAY + 60))
         yield store
 
 

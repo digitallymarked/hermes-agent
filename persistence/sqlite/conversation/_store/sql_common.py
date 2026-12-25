@@ -230,8 +230,33 @@ def _sql_session_last_active_by_id(session_id_expr: str) -> str:
         f"(SELECT started_at FROM sessions _act_s WHERE _act_s.id = {session_id_expr})")
 
 
+#: What follows ``WITH RECURSIVE chain(root_id, cur_id) AS (<seed rows> UNION ALL``: the walk over each seeded row's
+#: forward compression chain, and ``chain_max(root_id, effective_last_active)``, that chain's newest activity. One
+#: text for the listing and its count, so the two cannot come to disagree on what a chat's last activity is.
+_CHAIN_MAX_SQL = f"""
+                    SELECT c.root_id, child.id
+                    FROM chain c
+                    JOIN sessions parent ON parent.id = c.cur_id
+                    JOIN sessions child ON child.parent_session_id = c.cur_id
+                    WHERE parent.end_reason = 'compression'
+                      AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
+                      AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
+                      AND NOT ({_RESET_CHILD_SQL.format(a='child')})
+                      AND COALESCE(child.source, '') != 'tool'
+                      {_SUBAGENT_CHILD_CLAUSE}
+                ),
+                chain_max AS (
+                    SELECT
+                        root_id,
+                        MAX({_sql_session_last_active_by_id("cur_id")}) AS effective_last_active
+                    FROM chain
+                    GROUP BY root_id
+                )"""
+
+
 def _settled_clause(settled: str, last_active_sql: str) -> str:
-    """The listing predicate of ``SessionQuery.settled`` ("" for ``include``)."""
+    """The listing predicate of ``SessionQuery.settled`` ("" for ``include``). SQLite stops at the first false
+    term, so only a row carrying a mark pays for *last_active_sql*."""
     if settled == "include":
         return ""
     is_settled = f"(s.settled_at IS NOT NULL AND s.pinned = 0 AND {last_active_sql} <= s.settled_at)"

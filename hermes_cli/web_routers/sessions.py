@@ -38,7 +38,7 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
+from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, SettledFilter
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
@@ -362,18 +362,22 @@ def get_sessions(
     limit: int = Query(20, ge=0, le=100), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "created", source: str | None = None, sources: str | None = None,
     exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
-    profile: Optional[str] = None):
+    profile: Optional[str] = None, settled: SettledFilter = "include"):
     """List sessions.
 
     ``order=recent`` sorts by latest activity across the compression chain, so
     a long-running chat stays on page one after it auto-compresses onto a fresh
     id.  Rows omit ``system_prompt`` / ``model_config`` unless ``full=1``.
+    ``settled`` is ``/api/profiles/sessions``'s filter, for the one profile: the
+    same rows, order and total.
     """
     if archived not in ("exclude", "only", "include"):
         raise HTTPException(
             status_code=400, detail="archived must be one of: exclude, only, include")
     if order not in ("created", "recent"):
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
+    if settled != "include" and order != "recent":
+        raise HTTPException(status_code=400, detail="settled needs order=recent")
     profile_name = _cron_profile_home(profile)[0] if profile else None
     try:
         store = _open_session_db_for_profile(profile, read_only=True)
@@ -402,8 +406,9 @@ def get_sessions(
                 # _strip_session_list_rows below).
                 compact_rows=not full,
                 include_pinned=True,
+                settled=settled,
                 **scope)
-            total = _session_count(store, **scope)
+            total = _session_count(store, settled=settled, **scope)
             now = time.time()
             row_profile = profile_name or _cron_default_profile()
             for s in sessions:

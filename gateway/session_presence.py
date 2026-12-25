@@ -33,7 +33,8 @@ it never counts for another profile's same-id session attached later.
 
 A record is read only while its connection is attached to that session (``viewers``), so a detached
 or closed client is never a viewer. Nothing is persisted: a restarted owner knows nobody. No
-permission, prompt or toolset reads any of it.
+permission, prompt or toolset reads any of it. The idle settle keeps its own record of a chat having
+been seen, taken from these reports while that sweep is on (``session_seen``).
 """
 from __future__ import annotations
 
@@ -230,6 +231,11 @@ class ClientPresence:
             report = self._records.get((_REPORTED, session_id)) if reported else None
             return _read_pair(seen, report, now)
 
+    def shows_only(self, session_id) -> bool:
+        """Whether the last report names *session_id* and no other session: the one chat its window shows."""
+        with self._lock:
+            return [key[1] for key in self._records if key[0] is _REPORTED] == [session_id]
+
     def read_client(self, now):
         """``(idle_seconds, basis, can_alert)`` for this connection as a whole, or None when nothing
         was seen: the newer of its connection-level owner-seen input and its last connection-level
@@ -350,6 +356,15 @@ def _attached_elsewhere(authority, transport, session_id):
     from gateway.session_authorities import all_authorities
     return any(_attached(other, transport, session_id)
                for other in all_authorities(getattr(authority, 'runner', None)) if other is not authority)
+
+
+def attached_authority(authority, transport, session_id):
+    """The one authority of this process on which *transport* is attached to *session_id*, as a report naming the
+    id counts for it: None when it is attached to that id in no profile, or in more than one."""
+    from gateway.session_authorities import all_authorities
+    candidates = all_authorities(getattr(authority, 'runner', None)) or (authority,)
+    owners = [candidate for candidate in candidates if _attached(candidate, transport, session_id)]
+    return owners[0] if len(owners) == 1 else None
 
 
 def detached(authority, transport, session_id):

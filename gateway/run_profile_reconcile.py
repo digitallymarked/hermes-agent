@@ -763,14 +763,14 @@ def idle_settle_switch_look() -> None:
     from hermes_constants import get_hermes_home
     from session_retention import auto_settle_days, auto_settle_due, run_auto_settle
     try:
-        sessions = load_config_readonly().get("sessions")
-        if not auto_settle_due(get_hermes_home(), sessions, between_sweeps=True):
+        config = load_config_readonly()
+        if not auto_settle_due(get_hermes_home(), config, between_sweeps=True):
             return
     except ConfigBackendUnavailable:  # a SystemExit, which would end the housekeeping loop: look again next tick
         return
     from persistence_assembly import open_persistence, profile_scope
     with open_persistence(profile_scope()) as store:
-        run_auto_settle(store, auto_settle_days(sessions), watched=True)
+        run_auto_settle(store, auto_settle_days(config))
 
 
 def _for_each_served_profile(runner, body) -> None:
