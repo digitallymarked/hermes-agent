@@ -28,9 +28,9 @@ import { $gateway, gatewayRouteState } from './gateway'
 import { $primaryGatewayRoute } from './gateway-primary-route'
 import { gatewayState } from './gateway-registry-state'
 import { isPrimaryRider } from './gateway-shared-route'
-import type { PresenceChannel, PresenceChannelSessions, PresenceView } from './presence'
+import type { PresenceChannel, PresenceChannelSessions, PresenceReading, PresenceView } from './presence'
 import { $activeSessionId, $selectedStoredSessionId } from './session'
-import { TILE_PANE_PREFIX } from './session-focus'
+import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
 import { isSessionOwnerRoute, type SessionOwnerScope, sessionRpcNeedsProfileRoute } from './session-request-router'
 import { $sessionStates, $sessionTiles, knownOwnerForSession } from './session-states'
 
@@ -225,12 +225,28 @@ function groupVisibleSessions(
   return entries
 }
 
+/** The chat being read, by the Inbox's own rule (`inbox-outcomes.ts`): the one with the focus, in a window
+ *  that has it. One riding the shared primary socket is attached there too, so it can be named on it. */
+function chatBeingRead(
+  visible: readonly BoundSession[],
+  primary: PresenceChannel | null,
+  focused: boolean
+): PresenceReading | undefined {
+  const storedId = focused ? $focusedStoredSessionId.get() : null
+  const chat = visible.find(session => session.storedId === storedId)
+  const owner = chat && channelForBoundSession(chat.storedId, chat.runtimeId)
+  const channel = owner === undefined ? primary : owner
+
+  return chat && channel ? { channel, sessionId: chat.runtimeId } : undefined
+}
+
 export function presenceView(
   focused = typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus()
 ): PresenceView {
   const bound = boundRuntimeInView()
   const primary = primaryPresenceChannel()
   const visible = visibleBoundSessions(bound)
+  const reading = chatBeingRead(visible, primary, focused)
 
   if (visible.length === 0) {
     if (!bound) {
@@ -263,12 +279,12 @@ export function presenceView(
     const channel = channelForBoundSession(bound.storedId, bound.runtimeId)
 
     return channel === undefined
-      ? { channel: primary, kind: 'unroutable', sessionId: bound.runtimeId }
-      : { channel, kind: 'session', sessionId: bound.runtimeId }
+      ? { channel: primary, kind: 'unroutable', reading, sessionId: bound.runtimeId }
+      : { channel, kind: 'session', reading, sessionId: bound.runtimeId }
   }
 
   const trackedSessionIds = bound ? [bound.runtimeId] : []
   const entries = groupVisibleSessions(visible, primary, trackedSessionIds)
 
-  return { channel: primary, entries, kind: 'sessions', trackedSessionIds }
+  return { channel: primary, entries, kind: 'sessions', reading, trackedSessionIds }
 }

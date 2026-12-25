@@ -10,7 +10,7 @@ import os
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
 from persistence.core.admin import AdminUnsupported, StoreAdmin
@@ -18,7 +18,8 @@ from persistence.core.artifacts import SessionArtifacts
 from persistence.core.identity import SessionId
 from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES, SessionOrder, SessionQuery, SessionWindow
 from persistence.housekeeping.maintenance import (
-    AUTO_PRUNE_STALE_OPEN_SOURCES, AUTO_SETTLE_CONFIG_KEY, AUTO_SETTLE_SINCE_KEY, PruneCriteria,
+    AUTO_PRUNE_STALE_OPEN_SOURCES, AUTO_SETTLE_CONFIG_KEY, AUTO_SETTLE_FAILED_PREFIX, AUTO_SETTLE_SEEN_PREFIX,
+    AUTO_SETTLE_SINCE_KEY, PruneCriteria,
 )
 
 # caplog tests pin the "hermes_state" logger name.
@@ -247,6 +248,23 @@ def forget_auto_settle_switch(store_home) -> None:
     longer vouches for the start: the owner's next look clears it, or starts afresh if the sweep is on again by
     then. Nothing is opened or written here: the store may be another process's to write."""
     _auto_settle_seen.pop(os.path.realpath(store_home), None)
+
+
+def note_chat_seen(store, session_id: SessionId, *, still_seen: Callable[[], bool] = lambda: True) -> None:
+    """A client shows its user the chat whose newest segment is *session_id*: keep, for the idle settle, the newest activity they can have seen in it (``AUTO_SETTLE_SEEN_PREFIX``), and that its failed turns so far were seen (``AUTO_SETTLE_FAILED_PREFIX``). ``still_seen`` is asked between the reads and the writes: a user who has left by then may have left before the newest of it came. Blocking; writes only what is new."""
+    chat = store.lineage.lineage(session_id) or (session_id,)
+    shown = max((at for at in map(store.sessions.last_active, chat) if at is not None), default=None)
+    key = AUTO_SETTLE_SEEN_PREFIX + session_id
+    known = store.state_meta.get(key)
+    new = shown is not None and (known is None or float(known) < shown)
+    marks = [AUTO_SETTLE_FAILED_PREFIX + sid for sid in dict.fromkeys([*chat, *store.bindings.conversation_ids(session_id)])]
+    failures = [(mark, at) for mark in marks if (at := store.state_meta.get(mark))]
+    if not (new or failures) or not still_seen():
+        return
+    if new:
+        store.state_meta.set(key, str(shown))
+    for mark, at in failures:
+        store.state_meta.replace(mark, at, "")  # a turn that failed since this was read keeps its mark
 
 
 def run_auto_settle(store, idle_days: Optional[float], *, now: Optional[float] = None) -> dict[str, Any]:

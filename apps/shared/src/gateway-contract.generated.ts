@@ -2274,6 +2274,7 @@ export interface ClientActivityParams {
   basis: 'system' | 'page'
   can_alert?: boolean | null
   away?: boolean
+  reading?: string | null
 }
 export type EmptyResult = Record<string, never>
 /** Client→server method params / server→client request params. Unknown keys are rejected. */

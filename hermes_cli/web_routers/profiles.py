@@ -737,7 +737,7 @@ def _sidebar_sessions_payload(
         # real size. Counted here, inside the per-store cache, so it costs one COUNT per change
         # of the store and nothing per refresh.
         include_subagents, exclude = recents_subagents
-        sessions = _session_count(store, exclude_sources=exclude, min_message_count=1, include_subagents=include_subagents)
+        sessions = _session_count(store, exclude_sources=exclude, min_message_count=1, include_subagents=include_subagents, settled=settled)
         slices = {"recents": recents,
                   "usage": {"tokens": usage.tokens, "cost_usd": usage.cost_usd, "sessions": sessions},
                   "cron": _slice(store, "cron"), "messaging": _slice(store, "messaging")}

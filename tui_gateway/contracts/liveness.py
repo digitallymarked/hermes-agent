@@ -148,7 +148,8 @@ class ClientCapabilitiesResult(Result):
     #: ``pinned_ids``) and ``projects.project_sessions`` (``limit``, ``cursor``, ``pinned_ids``).
     #: Older backends refuse unknown param keys with ``4000``, so clients opt in only when true.
     project_sessions_paging: bool = False
-    #: Chats can be settled here: the paged project reads accept ``settled``, and ``PATCH /api/sessions/{id}`` takes it.
+    #: Chats can be settled here: the paged project reads accept ``settled``, ``PATCH /api/sessions/{id}`` takes it, and
+    #: ``client.activity`` accepts ``reading``.
     session_settling: bool = False
     #: This backend accepts ``device`` (the user's computer) and sends the ``device.*`` requests.
     device_bridge: bool = False
@@ -184,6 +185,11 @@ class ClientActivityParams(Params):
     #: The user is gone now (screen locked, machine suspending): clears this connection's records
     #: up to this report's receipt time.
     away: bool = False
+    #: The one session the user is reading: its chat has the focus in a focused, visible window of this
+    #: client. Named apart from ``sessions``, which says whom a notification may reach. Null, and a client
+    #: that leaves it out, say nothing about what was read. An older backend refuses the key, so a client
+    #: sends it only where ``session_settling`` is true.
+    reading: Annotated[str, Field(min_length=1, max_length=256)] | None = None
 
 
 method("client.activity", params=ClientActivityParams, result=EmptyResult,

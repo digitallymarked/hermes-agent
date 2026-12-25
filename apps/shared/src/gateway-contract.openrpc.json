@@ -14059,6 +14059,20 @@
             "default": false,
             "title": "Away",
             "type": "boolean"
+          },
+          "reading": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reading"
           }
         },
         "required": [

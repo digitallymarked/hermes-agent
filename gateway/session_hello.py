@@ -96,7 +96,7 @@ async def activity(connection, ref, params):
     _check_known_keys("client.activity", params)
     if problem := report(connection.transport, params):
         raise _ClientWireRefusal(4001, problem)
-    await seen_in_report(connection, params)
+    seen_in_report(connection, params)
     return {}
 
 

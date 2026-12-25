@@ -25,8 +25,8 @@ from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
-    AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX, SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
-    STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
+    AUTO_SETTLE_CHAT_PREFIXES, AUTO_SETTLE_FAILED_PREFIX, AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX,
+    SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS, STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
     session_fingerprints,
 )
@@ -66,9 +66,10 @@ _MARK_KEYS_SQL = "SELECT ? || value FROM json_each(?)"
 
 
 def _newest_mark(conn, prefix, ids) -> Optional[float]:
-    """The latest of the times ``state_meta`` keeps under *prefix* for *ids*; None when it keeps none."""
-    return conn.execute(f"SELECT MAX(CAST(value AS REAL)) FROM state_meta WHERE key IN ({_MARK_KEYS_SQL})",
-                        (prefix, json.dumps(ids))).fetchone()[0]
+    """The latest of the times ``state_meta`` keeps under *prefix* for *ids*; None when it keeps none. Read as Python
+    wrote them: a sighting is compared with the very activity it names, and a cast in SQL may miss the last digit."""
+    kept = conn.execute(f"SELECT value FROM state_meta WHERE key IN ({_MARK_KEYS_SQL}) AND value<>''", (prefix, json.dumps(ids)))
+    return max((float(row[0]) for row in kept), default=None)
 
 
 def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_before, period, busy) -> bool:
@@ -89,7 +90,8 @@ def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_bef
     owned = list(dict.fromkeys([*lineage, *owned_lineage_ids(conn, session_id)]))
     # Read has to be known: the unread flag's own watermark, and a sighting only for a chat that flag never tracked.
     read = last_read if last_read is not None else _newest_mark(conn, AUTO_SETTLE_SEEN_PREFIX, owned)
-    if read is None or last_active > read:
+    failed = _newest_mark(conn, AUTO_SETTLE_FAILED_PREFIX, owned)
+    if read is None or max(last_active, failed or last_active) > read:
         return False
     delegated = _collect_delegate_child_ids(conn, lineage)
     if conn.execute(f"SELECT 1 FROM sessions s WHERE s.id {_IN_IDS_SQL} AND {_LAST_ACTIVE_SQL} > ? LIMIT 1",
@@ -103,8 +105,8 @@ def _auto_settle_in_transaction(holder, conn, session_id, active_after, idle_bef
         " AND status IN ('registered','running','unknown') LIMIT 1", (json.dumps(chat),) * 2).fetchone()
     if working or busy.intersection(chat) or _guarded_ids(holder, conn, chat):
         return False
-    for prefix, kept_for in ((AUTO_SETTLE_REOPENED_PREFIX, lineage), (AUTO_SETTLE_SEEN_PREFIX, owned)):
-        conn.execute(f"DELETE FROM state_meta WHERE key IN ({_MARK_KEYS_SQL})", (prefix, json.dumps(kept_for)))
+    for prefix in AUTO_SETTLE_CHAT_PREFIXES:
+        conn.execute(f"DELETE FROM state_meta WHERE key IN ({_MARK_KEYS_SQL})", (prefix, json.dumps(owned)))
     return bool(_set_lineage_column_in_transaction(holder, conn, "settled_at", session_id, last_active + period))
 
 

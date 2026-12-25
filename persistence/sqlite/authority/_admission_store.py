@@ -11,6 +11,7 @@ from __future__ import annotations
 import heapq
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from typing import Any, Literal
@@ -20,6 +21,7 @@ from persistence.authority.vocabulary import (
 from persistence.authority.admissions import (
     SteerEvidence, SteerTransfers, check_batch, check_return_batch, merged_wait, raise_gate, wait_values, wait_view)
 from persistence.core.errors import AuthorityRefusal
+from persistence.housekeeping.maintenance import AUTO_SETTLE_FAILED_PREFIX, AUTO_SETTLE_SINCE_KEY
 
 from .._schema import _delete_meta, _meta_row
 from ._admission_owner import authorize_admission, close_discarded_turn
@@ -344,6 +346,7 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
             conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
+        _note_if_failed(conn, row, outcome)
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
@@ -356,6 +359,14 @@ def _store_result(conn, row, result) -> None:
     encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                  (RESULT_PREFIX + row['admission_id'], _sqlite_text(encoded)))
+
+
+def _note_if_failed(conn, row, outcome: str) -> None:
+    """A failed turn may leave no row in the chat: while the idle settle sweep is on, it learns of one from this note."""
+    since = _meta_row(conn, AUTO_SETTLE_SINCE_KEY)
+    if outcome == 'failed' and since is not None and since[0]:
+        conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                     (AUTO_SETTLE_FAILED_PREFIX + row['target_session_id'], str(time.time())))
 
 
 def _current_claim(conn, epoch: int, admission_id: str, generation: int):
@@ -612,6 +623,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
             conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
+        _note_if_failed(conn, row, outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

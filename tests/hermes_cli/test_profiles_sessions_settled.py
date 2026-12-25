@@ -43,6 +43,18 @@ def test_a_settled_chat_leaves_the_sidebar_page_and_is_listed_as_settled(client)
     assert shelf["sessions"][0]["settled_at"] > 0
 
 
+@pytest.mark.parametrize("settled", ["include", "exclude", "only"])
+def test_the_sidebar_s_count_of_a_profile_s_chats_is_the_list_s_own(client, settled):
+    """An agent's card shows this count above its list, so the two have to leave out the same chats."""
+    _add_chat("also-open")
+    _settle(client, "done", True)
+
+    recents = client.get("/api/profiles/sessions/sidebar", params={"settled": settled}).json()["recents"]
+
+    [usage] = recents["profiles_usage"].values()
+    assert usage["sessions"] == len(recents["sessions"]) == {"include": 3, "exclude": 2, "only": 1}[settled]
+
+
 def test_clients_that_do_not_ask_keep_seeing_settled_chats(client):
     _settle(client, "done", True)
 

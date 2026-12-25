@@ -126,7 +126,16 @@ export interface PresenceChannel {
   readonly socketIdentity?: object | null
   /** Optional hook firing when `clientActivity` or `clientActivityConnection` flips to `true`. */
   onCapabilitiesChange?: (handler: () => void) => () => void
+  /** The backend settles chats that were read, so it takes the one being read (`reading`); an older one
+   *  refuses the key. */
+  readonly sessionSettling?: boolean
   request<T>(method: string, params: Record<string, unknown>): Promise<T>
+}
+
+/** The chat the user is reading, and the connection it is reported on. */
+export interface PresenceReading {
+  channel: PresenceChannel
+  sessionId: string
 }
 
 export interface PresenceChannelSessions {
@@ -141,14 +150,21 @@ export type PresenceView =
   /** Nothing in view; `channel` is the window's primary connection. */
   | { kind: 'none'; channel: PresenceChannel | null }
   /** In view, but the backend could not tell it from another session on the same socket; `channel` is the shared primary socket when known, and `sessionId` is preserved only for local interactive chat tracking. */
-  | { kind: 'unroutable'; channel?: PresenceChannel | null; sessionId?: string }
+  | { kind: 'unroutable'; channel?: PresenceChannel | null; reading?: PresenceReading; sessionId?: string }
   /** `channel` is null while the owning connection is not open. */
-  | { kind: 'session'; channel: PresenceChannel | null; sessionId: string; covered?: boolean }
+  | {
+      kind: 'session'
+      channel: PresenceChannel | null
+      reading?: PresenceReading
+      sessionId: string
+      covered?: boolean
+    }
   /** Zero or more visible chat sessions grouped per owning channel. */
   | {
       kind: 'sessions'
       entries: PresenceChannelSessions[]
       channel?: PresenceChannel | null
+      reading?: PresenceReading
       trackedSessionIds?: string[]
     }
 
@@ -205,12 +221,14 @@ interface Statement {
   at: number
   canAlert: boolean
   idleSeconds: number
+  reading?: string
   reportedInputAt: number
   sessions: string[]
 }
 
 interface TargetClaim {
   covered: boolean
+  reading?: string
   sessions: string[]
 }
 
@@ -274,6 +292,13 @@ function collectTargets(view: PresenceView): Map<PresenceChannel, TargetClaim> {
   }
 
   return targets
+}
+
+/** The chat being read, when it goes on this connection and its backend takes it. */
+function readingOn(channel: PresenceChannel, view: PresenceView): string | undefined {
+  const reading = view.kind === 'none' ? undefined : view.reading
+
+  return channel.sessionSettling && reading?.channel === channel ? reading.sessionId : undefined
 }
 
 function collectAwayTargets(
@@ -539,13 +564,17 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     if (current.active && current.idleSeconds !== null) {
       const at = now()
 
-      if (isClaimDue(last, target.sessions, canAlert, current.idleSeconds, at, wasActive, force)) {
+      if (
+        last?.reading !== target.reading ||
+        isClaimDue(last, target.sessions, canAlert, current.idleSeconds, at, wasActive, force)
+      ) {
         send(
           channel,
           {
             basis: current.basis,
             can_alert: canAlert,
             idle_seconds: current.idleSeconds,
+            ...(target.reading && { reading: target.reading }),
             sessions: [...target.sessions]
           },
           {
@@ -553,6 +582,7 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
             at,
             canAlert,
             idleSeconds: current.idleSeconds,
+            reading: target.reading,
             reportedInputAt: at - current.idleSeconds * 1000,
             sessions: [...target.sessions]
           }
@@ -565,6 +595,19 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     // Stale evidence: nothing new to claim, but a claim that stopped being true is withdrawn.
     if (last?.active && (!sameSessions(last.sessions, target.sessions) || (last.canAlert && !canAlert))) {
       withdraw(channel, current)
+    } else if (last?.reading && last.reading !== target.reading) {
+      // The chat is not being read any more, which leaves the rest of the claim as true as it was: a hidden
+      // page counts as stale where there is no system clock, and can still alert its user.
+      send(
+        channel,
+        {
+          basis: current.basis,
+          can_alert: last.canAlert,
+          idle_seconds: (now() - last.reportedInputAt) / 1000,
+          sessions: [...last.sessions]
+        },
+        { ...last, reading: undefined }
+      )
     }
   }
 
@@ -601,7 +644,7 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
 
     for (const [channel, target] of targets) {
-      claim(channel, target, current, wasActive, force)
+      claim(channel, { ...target, reading: readingOn(channel, view) }, current, wasActive, force)
     }
   }
 

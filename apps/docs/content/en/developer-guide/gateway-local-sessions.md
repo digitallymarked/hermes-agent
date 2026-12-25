@@ -59,11 +59,13 @@ unknown key in it `4000`, like any unknown param). The Desktop app sends `hermes
 An owner listing `client-activity-v1` answers `client.capabilities` with `client_activity: true`
 on a connection that keeps presence (a WebSocket; stdio answers `false`), and only then does a
 client send `client.activity {sessions, idle_seconds, basis, can_alert?,
-away?}`: the sessions it has in view (at most 16 ids, each at most 256 characters), how long
+away?, reading?}`: the sessions it has in view (at most 16 ids, each at most 256 characters), how long
 ago the user's last input was,
 whether that comes from the OS idle clock (`basis: "system"`) or from input inside the Hermes
 window (`"page"`), whether it can get the user's attention for those sessions itself, and
-`away: true` when the screen locks. The owner keeps, per connection and session, the newest of
+`away: true` when the screen locks. `reading` names the one session whose chat has the focus in a
+focused, visible window; a client sends it only where that answer also has `session_settling: true`,
+as an older owner refuses the key. The owner keeps, per connection and session, the newest of
 that report and the input it sees itself (prompts, answers to its requests, interrupts, steers), in
 memory only, and counts a connection only while it is attached to the session. Each report is the
 connection's whole statement: the owner drops that connection's records of every session the report
@@ -77,9 +79,12 @@ the owner sees after a report counts again. A report names sessions by id only; 
 serves several agents it counts for the one agent whose session of that id the connection is
 attached to, and for none while it is attached to same-id sessions in more than one. Notification plugins read it to
 stay quiet while the user is at a computer. While a profile's idle settle is on
-(`sessions.auto_settle_days`), the owner also takes a report that names one session, from a user at
-the device, as evidence that the session's last answer was seen, and keeps that one fact in the store
-(`gateway/session_seen.py`). Like the name, it is attribution only and grants
+(`sessions.auto_settle_days`), the owner keeps one fact from the reports in the store: the newest
+activity of the session a user at the device is `reading`, noted when the report comes and when a turn
+of that session ends under it (`gateway/session_seen.py`). The sweep needs that, or a chat marked as
+read, to settle anything: a report without `reading` is no evidence, so a chat read only elsewhere
+stays, and `serve` under `dashboard.sessions: legacy` accepts the field and notes nothing. Like the
+name, a report is attribution only and grants
 nothing.
 
 Each turn a connection submits is stamped with its label (`surface_v1.client` on the admission,

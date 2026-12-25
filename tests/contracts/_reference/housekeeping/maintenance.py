@@ -22,6 +22,8 @@ from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, S
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
 from persistence.housekeeping.maintenance import (
+    AUTO_SETTLE_CHAT_PREFIXES,
+    AUTO_SETTLE_FAILED_PREFIX,
     AUTO_SETTLE_REOPENED_PREFIX,
     AUTO_SETTLE_SEEN_PREFIX,
     GHOST_SESSION_MIN_AGE,
@@ -504,16 +506,18 @@ class InMemoryMaintenance:
         authority = authority_state(self._backend, self._scope).snapshot
         owner = local_lineage_owner(authority, self._backend.scope_store(self._scope), session_id)
         owned = [*ids, owner, *(local_receipt(authority, owner) or {}).get("lineage", ())]
-        seen = [AUTO_SETTLE_SEEN_PREFIX + sid for sid in owned]
+        def newest(prefix: str) -> Optional[float]:
+            return max((float(meta[prefix + sid]) for sid in owned if meta.get(prefix + sid)), default=None)
+
         # Read has to be known: the unread flag's own watermark, and a sighting only for a chat that flag never tracked.
         reads = [row["last_read_at"] for row in lineage if row.get("last_read_at") is not None]
-        read = min(reads) if reads else max((float(meta[key]) for key in seen if key in meta), default=None)
-        if read is None or last_active > read:
+        read = min(reads) if reads else newest(AUTO_SETTLE_SEEN_PREFIX)
+        if read is None or max(last_active, newest(AUTO_SETTLE_FAILED_PREFIX) or last_active) > read:
             return False
         chat = list(dict.fromkeys([*owned, *delegated]))
         if busy.intersection(chat) or any(_states(authority, sid, ("queued", "started", "unknown")) or self._guarded(sid) for sid in chat):
             return False
-        for key in (*reopened, *seen):
+        for key in (prefix + sid for prefix in AUTO_SETTLE_CHAT_PREFIXES for sid in owned):
             meta.pop(key, None)
         sessions._set_lineage_flag(self._scope, session_id, {"settled_at": last_active + period})
         return True

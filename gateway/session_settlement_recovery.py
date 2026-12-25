@@ -200,7 +200,6 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
     The caller publishes idle ``session.info`` on the loop afterwards (bot receipt wakeups are tasks).
     """
     from gateway.session_results import finish_result, prepare_result
-    from gateway.session_seen import seen_at_turn_end
     # Compaction, redaction and outcome flags are CPU-only; a retried write reuses them.
     prepared = settlement.get('prepared') or prepare_result(row, response, outcome, captured)
     settlement['prepared'] = prepared
@@ -220,7 +219,6 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
                 live.shown.pop(member, None)  # the committed rows answer readers from here on
             if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
                 _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
-        seen_at_turn_end(authority, ref.session_id)  # after the lock: it may write
     finally:
         with live.event_stream.lock:
             for member in (admission_id, *row.get('batch_ids', ())):
@@ -442,6 +440,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             waiter_replies(authority).pop(admission_id, None)
             # Taken on every exit, so a turn that never settled leaves no reset for a later one.
             reset = authority.deferred_resets.pop(live.route, None)
+        from gateway.session_seen import note_if_seen
+        note_if_seen(authority, ref.session_id)  # its end, an answer or a failure, came to whoever is reading it
         await authority._run_deferred_reset(live.route, reset)
         from gateway.session_ingress import deliver_settled, fire_post_delivery
         await deliver_settled(authority, admission_id)

@@ -15,10 +15,11 @@ import pytest
 import session_retention
 from persistence import SessionId
 from persistence.authority import runtime as rt
+from persistence.authority.admissions import CapturedResult
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind, SessionOrder, SessionQuery
 from persistence.housekeeping.maintenance import (
-    AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX, AUTO_SETTLE_SINCE_KEY, PruneCriteria,
+    AUTO_SETTLE_CHAT_PREFIXES, AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SINCE_KEY, PruneCriteria,
 )
 from terminal_backends.process_registry import process_registry
 from tests.contracts._scopes import MEDIA_ROOT
@@ -30,18 +31,18 @@ DAY = 86400.0
 ON = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC).timestamp()
 
 
-def _see(store, sid: str, at: float) -> None:
-    """What the store's owner records when a client showed the chat to its user at ``at``."""
-    store.state_meta.set(AUTO_SETTLE_SEEN_PREFIX + sid, str(at))
+def _see(store, sid: str) -> None:
+    """The app shows the chat to its user, as the store's owner records it."""
+    session_retention.note_chat_seen(store, SessionId(sid))
 
 
 def _chat(store, sid: str, at: float, source: str = "desktop", *, seen: bool = True, **fields) -> SessionId:
-    """A chat whose last activity is the message stamped ``at``; ``seen``: its user was at it in the app a second later."""
+    """A chat whose last activity is the message stamped ``at``; ``seen``: its user has read it in the app."""
     session_id = SessionId(sid)
     store.sessions.create(NewSession(session_id=session_id, source=source, **fields))
     store.messages.append(session_id, NewMessage(role="user", content=f"hello {sid}", timestamp=at))
     if seen:
-        _see(store, sid, at + 1)
+        _see(store, sid)
     return session_id
 
 
@@ -78,7 +79,7 @@ def _edit(store, epoch, sid, **flags):
 
 def _turn(store, epoch, sid):
     """A queued prompt on ``sid``."""
-    return store.admissions.admit(epoch=epoch, principal_id="p", session_id=sid, request_id=f"turn-{sid}", payload={"text": "go"})[0]
+    return store.admissions.admit(epoch=epoch, principal_id="p", session_id=sid, request_id=f"turn-{time.monotonic_ns()}", payload={"text": "go"})[0]
 
 
 @pytest.fixture
@@ -213,6 +214,78 @@ def test_never_settles_a_chat_while_a_background_process_of_it_runs(on, later, t
     assert _stamps(on, "root", "chat") == {"root": ON + 8 * DAY, "chat": ON + 8 * DAY}
 
 
+def _fail_a_turn(store, epoch, sid) -> None:
+    """A turn that ends in a failure and writes no row, as one over the model's context limit does."""
+    prompt = _turn(store, epoch, sid)
+    claimed = store.admissions.claim(epoch=epoch, session_id=sid)
+    store.admissions.settle(epoch=epoch, admission_id=prompt.admission_id, generation=claimed.generation, outcome="failed")
+
+
+_READINGS = {"in the app": _see, "by the unread flag": lambda store, sid: store.sessions.set_read(SessionId(sid), True)}
+
+
+@pytest.mark.parametrize("before", _READINGS)
+@pytest.mark.parametrize("after", _READINGS)
+def test_never_settles_a_chat_whose_last_turn_failed_until_it_is_read_again(backend, scope_a, on, later, before, after):
+    epoch = _epoch(backend, scope_a)
+    sid = _chat(on, "failed", ON + DAY, seen=False)
+    _READINGS[before](on, sid)
+    _fail_a_turn(on, epoch, sid)
+
+    # CONTRACT: the failure is newer than the reading, though no row says so: nothing tells that anyone saw it.
+    assert _sweep(on, 7, later) == 0
+    _READINGS[after](on, sid)
+    assert _sweep(on, 7, later) == 1
+    # CONTRACT: a chat the sweep settled leaves none of its records behind.
+    assert [on.state_meta.list_prefix(prefix) for prefix in AUTO_SETTLE_CHAT_PREFIXES] == [(), (), ()]
+
+
+@pytest.mark.parametrize("read", _READINGS)
+def test_a_failure_before_a_compression_still_waits_to_be_read(backend, scope_a, on, later, read):
+    epoch = _epoch(backend, scope_a)
+    root = _chat(on, "root", ON + DAY)
+    _fail_a_turn(on, epoch, root)
+    on.sessions.end(root, END_REASON_COMPRESSION)
+    _chat(on, "tip", ON + DAY, parent_session_id=root, seen=False)
+
+    # CONTRACT: the chat's last turn is its lineage's, whichever segment ran it.
+    assert _sweep(on, 7, later) == 0
+    _READINGS[read](on, "tip")
+    assert _sweep(on, 7, later) == 1
+
+
+def test_never_settles_a_chat_whose_lost_turn_turned_out_to_have_failed(backend, scope_a, on, later):
+    epoch = _epoch(backend, scope_a)
+    sid = _chat(on, "lost", ON + DAY, seen=False)
+    on.messages.append(sid, NewMessage(role="assistant", content="done", timestamp=ON + DAY))
+    _see(on, sid)
+    lost = {"epoch": epoch, "admission_id": _turn(on, epoch, sid).admission_id,
+            "generation": on.admissions.claim(epoch=epoch, session_id=sid).generation}
+    on.admissions.mark_unknown(**lost)
+    on.admissions.resolve_unknown(**lost, captured=CapturedResult("failed", {"result": {"failed": True}}))
+
+    # CONTRACT: its answered chat had nothing to close, so this failure left no row either.
+    assert _sweep(on, 7, later) == 0
+    _see(on, sid)
+    assert _sweep(on, 7, later) == 1
+
+
+def test_a_failure_while_a_reading_is_recorded_is_not_covered_by_it(backend, scope_a, on, later):
+    epoch = _epoch(backend, scope_a)
+    sid = _chat(on, "chat", ON + DAY, seen=False)
+    _fail_a_turn(on, epoch, sid)
+
+    def fails_again() -> bool:
+        _fail_a_turn(on, epoch, sid)
+        return True
+
+    # CONTRACT: a reading covers what there was to see when it was looked up, and nothing that came while it was written.
+    session_retention.note_chat_seen(on, sid, still_seen=fails_again)
+    assert _sweep(on, 7, later) == 0
+    _see(on, sid)
+    assert _sweep(on, 7, later) == 1
+
+
 def test_never_settles_a_chat_nobody_is_known_to_have_read(on, later):
     # Read state the store never tracked says nothing: the app keeps its own, and other surfaces keep none.
     _chat(on, "unwatched", ON + DAY, seen=False)
@@ -221,9 +294,9 @@ def test_never_settles_a_chat_nobody_is_known_to_have_read(on, later):
 
     # CONTRACT: unknown is not read. Neither the chat that finished with nobody at it, nor the one whose last answer came after anyone looked, is settled.
     assert _sweep(on, 7, later) == 0
-    # CONTRACT: each qualifies once its user was at it when, or after, its last answer landed.
-    _see(on, "unwatched", ON + 5 * DAY)
-    _see(on, "answered-since", ON + 2 * DAY)
+    # CONTRACT: each qualifies once its user was at it with its last answer there.
+    _see(on, "unwatched")
+    _see(on, "answered-since")
     assert _sweep(on, 7, later) == 2
 
 
@@ -240,7 +313,7 @@ def test_seeing_an_earlier_segment_does_not_cover_an_answer_after_the_compressio
 
     # CONTRACT: the chat's last answer is its lineage's, whichever segment holds it.
     assert _sweep(on, 7, later) == 0
-    _see(on, "tip", ON + 2 * DAY)
+    _see(on, "tip")
     assert _sweep(on, 7, later) == 1
 
 
@@ -297,7 +370,7 @@ def test_a_chat_reopened_by_hand_waits_for_new_activity(backend, scope_a):
     assert _active(store) == {"chat"}
     # CONTRACT: activity after the reopen starts the period anew.
     store.messages.append(sid, NewMessage(role="user", content="one more thing", timestamp=today + 31 * DAY))
-    _see(store, "chat", today + 31 * DAY + 1)
+    _see(store, "chat")
     assert _sweep(store, 7, today + 35 * DAY) == 0
     assert _sweep(store, 7, today + 39 * DAY) == 1
 
@@ -336,6 +409,7 @@ def test_removing_a_chat_drops_what_the_sweep_kept_about_it(backend, scope_a, re
         # Settled and reopened by hand while the sweep is on: the reopen is on record.
         _edit(store, epoch, sid, settled=True)
         _edit(store, epoch, sid, settled=False)
+        _fail_a_turn(store, epoch, sid)
 
     if removal == "delete":
         assert store.sessions.delete(SessionId("gone"), media_root=MEDIA_ROOT) == ("gone",)
@@ -345,8 +419,8 @@ def test_removing_a_chat_drops_what_the_sweep_kept_about_it(backend, scope_a, re
         pruned = store.maintenance.prune_sessions(criteria=PruneCriteria(last_active_before=ON + 2 * DAY), media_root=MEDIA_ROOT)
         assert pruned.count == 1
 
-    # CONTRACT: neither record outlives its chat; another chat's stay.
-    for prefix in (AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX):
+    # CONTRACT: no record outlives its chat; another chat's stay.
+    for prefix in AUTO_SETTLE_CHAT_PREFIXES:
         assert [entry.key for entry in store.state_meta.list_prefix(prefix)] == [prefix + "kept"]
 
 

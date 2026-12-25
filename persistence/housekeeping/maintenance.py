@@ -17,7 +17,9 @@ from ..core.identity import JsonValue, SessionId
 
 __all__ = [
     "AUTO_PRUNE_STALE_OPEN_SOURCES",
+    "AUTO_SETTLE_CHAT_PREFIXES",
     "AUTO_SETTLE_CONFIG_KEY",
+    "AUTO_SETTLE_FAILED_PREFIX",
     "AUTO_SETTLE_REOPENED_PREFIX",
     "AUTO_SETTLE_SEEN_PREFIX",
     "AUTO_SETTLE_SINCE_KEY",
@@ -89,10 +91,18 @@ AUTO_SETTLE_CONFIG_KEY = "auto_settle.config"
 #: ``state_meta`` key prefix (then a session id) of when a settled chat was reopened by hand while the sweep was on.
 AUTO_SETTLE_REOPENED_PREFIX = "auto_settle.reopened."
 
-#: ``state_meta`` key prefix (then a session id) of when a client last showed the chat to its user, kept by the store's
-#: owner while the sweep is on. The unread flag's ``last_read_at`` is not stamped for it: a read chat would turn unread
-#: with its next answer, for every client.
+#: ``state_meta`` key prefix (then a session id) of the newest activity a client showed the chat's user, kept by the store's
+#: owner while the sweep is on. The activity and not the hour of the reading, which a clock running ahead would put past
+#: answers still to come. The unread flag's ``last_read_at`` is not stamped for it: a read chat would turn unread with its
+#: next answer, for every client.
 AUTO_SETTLE_SEEN_PREFIX = "auto_settle.seen."
+
+#: ``state_meta`` key prefix (then the id a turn was queued under) of when a turn of the chat failed while the sweep was on;
+#: empty once a client showed the chat to its user since. A failed turn may write no row, so no activity tells of it.
+AUTO_SETTLE_FAILED_PREFIX = "auto_settle.failed."
+
+#: What the sweep keeps about one chat, which goes once the chat is settled by it or gone.
+AUTO_SETTLE_CHAT_PREFIXES = (AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX, AUTO_SETTLE_FAILED_PREFIX)
 
 #: Keyword names the prune filters accept.
 PRUNE_FILTER_NAMES = frozenset({
@@ -464,7 +474,7 @@ class SessionMaintenance(Protocol):
 
     def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, period: float,
                             busy: frozenset[str] = frozenset()) -> bool:
-        """The idle sweep's settle of one match: stamp ``settled_at`` across the session's compression lineage, in the write that checks the chat still qualifies, so a change made since the sweep selected it wins. The stamp is the chat's newest lineage activity plus ``period`` seconds, the moment it came due: never the caller's clock, which may run ahead of the messages still to come. It qualifies while that activity is after ``active_after`` and after its last reopen by hand (the ``AUTO_SETTLE_REOPENED_PREFIX`` keys, dropped here) and not after ``idle_before``; no segment is pinned, archived or hidden; it is known to have been read since: its ``last_read_at`` is not older than that activity, or it was never tracked as read and a sighting (the ``AUTO_SETTLE_SEEN_PREFIX`` keys, dropped here) is not; it is not settled already; and neither the chat nor a subagent it delegated to has a queued, running or unknown admission, a live worker, a live turn lease or compression lock, its id among ``busy`` (work the caller knows of that the store does not record), or (the subagents) activity after ``idle_before``. False without a write otherwise."""
+        """The idle sweep's settle of one match: stamp ``settled_at`` across the session's compression lineage, in the write that checks the chat still qualifies, so a change made since the sweep selected it wins. The stamp is the chat's newest lineage activity plus ``period`` seconds, the moment it came due: never the caller's clock, which may run ahead of the messages still to come. It qualifies while that activity is after ``active_after`` and after its last reopen by hand (the ``AUTO_SETTLE_REOPENED_PREFIX`` keys, dropped here) and not after ``idle_before``; no segment is pinned, archived or hidden; it is known to have been read since: its ``last_read_at`` is not older than that activity, nor than its last failed turn (the ``AUTO_SETTLE_FAILED_PREFIX`` keys, dropped here), or it was never tracked as read and a sighting (the ``AUTO_SETTLE_SEEN_PREFIX`` keys, dropped here) is not; it is not settled already; and neither the chat nor a subagent it delegated to has a queued, running or unknown admission, a live worker, a live turn lease or compression lock, its id among ``busy`` (work the caller knows of that the store does not record), or (the subagents) activity after ``idle_before``. False without a write otherwise."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:

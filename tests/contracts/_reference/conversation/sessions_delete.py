@@ -24,7 +24,7 @@ from persistence.conversation.sessions import (
     RETAG_SOURCE_TO,
     DeleteManyOutcome,
 )
-from persistence.housekeeping.maintenance import AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX
+from persistence.housekeeping.maintenance import AUTO_SETTLE_CHAT_PREFIXES
 
 from session_rules.media import admission_media_references, hosted_document_references, retirement_candidates_in_text
 
@@ -151,7 +151,7 @@ class SessionDeleteMixin:
             for key in [k for k in state_meta if k.startswith(prefix) and ":" not in k[len(prefix):]]:
                 del state_meta[key]
             # What the idle settle sweep kept about the chat leaves with it too.
-            for prefix in (AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX):
+            for prefix in AUTO_SETTLE_CHAT_PREFIXES:
                 state_meta.pop(prefix + sid, None)
         # Routes whose entry points at a doomed id vanish with the row, in the same transition.
         for entries in staged_scope.get("routing", {}).values():
