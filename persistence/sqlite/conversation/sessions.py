@@ -226,6 +226,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
         settled_at=row.get("settled_at"),
+        settled_with=row.get("settled_with"),
         fork_after_row_id=(
             fid
             if isinstance(
@@ -1131,12 +1132,17 @@ class SQLiteSessionRepository:
                 "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
                 "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
                 "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
-            # Only a claim stamps ``transcript_mark``, so steers and cancelled prompts are skipped; the
-            # inner read walks the pending index backwards and stops at the first claimed row.
+            # Only a claim stamps ``transcript_mark``, so steers and cancelled prompts are skipped. Prompts run in the
+            # order they were sent, save a redirect, which goes first: nothing sent before the newest turn that was no
+            # redirect ran after it. The walk back over the pending index ends there; of what is left the highest
+            # generation ran last.
+            turn = ("FROM session_admissions t WHERE t.target_session_id = ids.value AND t.status = 'terminal' "
+                    "AND t.transcript_mark IS NOT NULL")
             ended = {row['target_session_id']: row for row in conn.execute(
                 "SELECT a.target_session_id, a.generation, a.outcome FROM json_each(?) ids JOIN session_admissions a "
-                "ON a.seq = (SELECT t.seq FROM session_admissions t WHERE t.target_session_id = ids.value "
-                "AND t.status = 'terminal' AND t.transcript_mark IS NOT NULL ORDER BY t.seq DESC LIMIT 1)", (ids,))}
+                f"ON a.seq = (SELECT t.seq {turn} AND t.seq >= COALESCE("
+                f"(SELECT t.seq {turn} AND t.intent != 'redirect' ORDER BY t.seq DESC LIMIT 1), 0) "
+                "ORDER BY t.generation DESC, t.seq DESC LIMIT 1)", (ids,))}
         by_session: dict[SessionId, list[PendingAdmissionRef]] = {}
         for row in pending:
             by_session.setdefault(SessionId(row['target_session_id']), []).append(

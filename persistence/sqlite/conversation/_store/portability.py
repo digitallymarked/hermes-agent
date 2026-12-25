@@ -1,7 +1,7 @@
 """Rich session rows, cron runs, skill-scaffolded sessions and working directories."""
 
 
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 from persistence.sqlite._state.keys import (
     CRON_PRINCIPAL_ID, CRON_REQUEST_PREFIX, cron_request_range, cron_run_from_request, legacy_cron_run_job,
     prefix_range,
@@ -77,6 +77,22 @@ def _compact_session_cols(home) -> str:
             f"s.{name}" for name in declared if name not in _SESSION_COMPACT_EXCLUDED
         )
     return _session_compact_cols_sql
+
+
+def missing_session_columns(holder: StoreHolder, columns: Iterable[str]) -> frozenset[str]:
+    """Which of *columns* the store's ``sessions`` lacks. Only a reader meets one: it adds no column, so a store that no
+    writer has opened since the update that declared it is read as it is, the column as NULL, its value once added."""
+    if not holder.read_only:
+        return frozenset()
+    return frozenset(columns) - {row[1] for row in _read_rows(holder, "PRAGMA table_info(sessions)")}
+
+
+def _compact_select(holder: StoreHolder) -> str:
+    """The compact_rows projection, as far as *holder*'s store has the columns."""
+    projection = _compact_session_cols(holder.db_path.parent)
+    names = [col.removeprefix("s.") for col in projection.split(", ")]
+    missing = missing_session_columns(holder, names)
+    return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}" for name in names) if missing else projection
 
 
 def _rich_row(row) -> dict[str, Any]:
@@ -211,7 +227,7 @@ def _get_session_rich_rows_batch(
     # Same read-your-writes guarantee as list_sessions_rich.
     holder.flush_token_counts()
     query = _rich_select(
-        _compact_session_cols(holder.db_path.parent) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
+        _compact_select(holder) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
         prompt_select=None if compact_rows else f", {_PROMPT_RESOLVED_SQL}",
         include_preview=include_preview,
     )

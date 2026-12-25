@@ -812,6 +812,8 @@ it('gives a turn that is parked again its whole patience, however long ago an ea
   expect(inWorking()).toBe(true)
 })
 
+const homelabChat = makeSessionInfo({ connection_id: 'homelab', id, profile: 'default' })
+
 it('lets go of a running turn whose gateway stops answering for it, and takes it back once it answers', async () => {
   fakeTimers()
   const { cache, check, start } = setup()
@@ -835,7 +837,7 @@ it('lets go of a running turn whose gateway stops answering for it, and takes it
   check('let go', 'idle')
   expect(inWorking()).toBe(false)
   // Settle no longer refuses the chat as still running.
-  expect(isLiveChat(id)).toBe(false)
+  expect(isLiveChat(homelabChat)).toBe(false)
   expect(labelled()).toEqual([])
 
   homelab.away = false
@@ -963,7 +965,7 @@ describe.each(kindsOfWork)('a chat whose turn is over with %s left running', wor
     // The gateway did say how the turn itself ended, and the row says no more than that.
     expect(mark()).toBe('unread')
     expect(labelled().map(outcome => outcome.kind)).toEqual(['finished'])
-    expect(isLiveChat(id)).toBe(false)
+    expect(isLiveChat(homelabChat)).toBe(false)
 
     reach.away = false
     await wait(5 * 60_000)
@@ -1060,7 +1062,7 @@ describe.each([
     reach.away = true
     await wait(5 * 60_000)
     expect(mark()).toBe(outsideWork[work].mark)
-    expect(isLiveChat(id)).toBe(true)
+    expect(isLiveChat(homelabChat)).toBe(true)
   })
 
   it('a second gateway’s own reconnect lights the dot of the turn it retires', () => {

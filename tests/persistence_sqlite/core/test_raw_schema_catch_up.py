@@ -3,10 +3,13 @@
 import sqlite3
 from contextlib import closing
 
+import pytest
+
 from persistence import SessionId
 from persistence.authority import runtime as rt
+from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
 from persistence.sqlite._schema import reconcile_state_schema
-from persistence_assembly import open_persistence, profile_scope
+from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.fixtures.storage_holder import omit_session_list_revision
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -62,3 +65,31 @@ def test_a_store_from_before_settling_opens_with_its_history_and_settles_a_chat(
         assert store.sessions.get(SessionId("kept")).settled_at is not None
         assert store.maintenance.session_change_window(max_rows=10, max_outside=10).revision > before
     assert "settled_at" in _session_columns(path)
+
+
+@pytest.mark.parametrize("column", ["settled_at", "settled_with"])
+def test_a_reader_lists_and_exports_a_store_no_writer_has_caught_up_yet(tmp_path, column):
+    """A backup or a listing may be the first to meet a store after an update. A reader adds no column, so one the
+    store lacks reads as unset, and the store stays as it is until its owner opens it."""
+    home = tmp_path / "profiles" / "scribe"
+    path = _lagging_store_with_history(home, column=column)
+    before = path.read_bytes()
+
+    with open_persistence_reader(home) as store:
+        [listed] = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=10), compact_rows=True)
+        assert (listed.session.session_id, listed.session.settled_at) == ("kept", None)
+        assert store.sessions.summary(SessionId("kept"), compact_rows=True).session.message_count == 5
+
+        single = store.maintenance.export_session(SessionId("kept"))
+        whole = store.maintenance.export_session_lineage(SessionId("kept"))
+        for exported in (single, *store.maintenance.export_all(), *whole.segments):
+            assert (exported.session.id, exported.session.settled_at, len(exported.messages)) == ("kept", None, 5)
+
+        # Nothing in it is settled, so each settled view says so.
+        for settled, count in (("include", 1), ("exclude", 1), ("only", 0)):
+            query = SessionQuery(order=SessionOrder.LAST_ACTIVE, settled=settled)
+            assert len(store.sessions.list_sessions(query, compact_rows=True)) == count
+            assert store.sessions.count_sessions(SessionCountQuery(settled=settled)) == count
+
+    assert path.read_bytes() == before
+    assert column not in _session_columns(path)

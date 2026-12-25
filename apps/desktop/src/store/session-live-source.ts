@@ -1,7 +1,10 @@
 import { backendScopePrefix, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 
+import { ambientOwnerConnectionId } from '@/api/client'
+import type { SessionInfo } from '@/types/hermes'
+
 import { $inboxShowing } from './chat-inbox'
-import { $sessions, lineageAliases } from './session'
+import { $sessions, lineageAliases, ownerLookupSessionRows, sessionMatchesStoredId } from './session'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-router'
 import { liveSnapshotScope } from './session-runtime-owners'
 import {
@@ -46,6 +49,30 @@ export function matchesParkedReconnect(
   owns: (parked: ParkedReconnect) => boolean
 ): boolean {
   return [...parkedReconnects].every(([id, entry]) => (id !== storedId && entry.runtimeId !== runtimeId) || owns(entry))
+}
+
+/** A chat's live state is kept under its bare id, which a chat of another agent can share (an imported one). False
+ *  where such a listed chat is the one whose agent ran it. Short of that it is this row's: what nothing has
+ *  attributed to a backend can be anyone's, and a backend can go by another name than the row's agent does. */
+export function liveStateIsOf(row: SessionInfo): boolean {
+  const runtimes = Object.entries($sessionStates.get()).filter(([runtimeId, state]) =>
+    sessionMatchesStoredId(row, state.storedSessionId ?? runtimeId)
+  )
+
+  const live = runtimes.filter(([, state]) => state.busy || state.needsInput)
+
+  const sources = [
+    ...(live.length > 0 ? live : runtimes).map(([id, state]) => liveSource(id) ?? liveSnapshotScope(state)),
+    ...[...parkedReconnects].flatMap(([id, turn]) => (sessionMatchesStoredId(row, id) ? [parkedSource(turn)] : []))
+  ]
+
+  const ran = (chat: SessionInfo) => {
+    const scope = registryBackendScopeKey(chat.connection_id || ambientOwnerConnectionId(), chat.profile)
+
+    return sources.some(source => ranOn(source, scope))
+  }
+
+  return ran(row) || !ownerLookupSessionRows().some(other => sessionMatchesStoredId(other, row.id) && ran(other))
 }
 
 export function coldLiveSnapshot(runtimeId: string) {

@@ -766,6 +766,8 @@ export interface SessionInfo {
   unread?: boolean
   /** When the user settled the chat (epoch seconds); null when not. Later activity or a pin makes it active again. */
   settled_at?: null | number
+  /** The project whose settling put the chat away, which is what its Reopen brings back. */
+  settled_with?: null | string
   preview: null | string
   source: null | string
   started_at: number
@@ -1543,6 +1545,7 @@ export interface SessionSearchResult {
   pinned?: boolean
   project_id?: null | string
   settled_at?: null | number
+  settled_with?: null | string
 }
 
 export interface SessionSearchResponse {

@@ -139,7 +139,11 @@ def _(rid, params, pdb, conn) -> dict:
 @_projects_method("projects.settle")
 def _(rid, params, pdb, conn) -> dict:
     proj = _require_project(pdb, conn, params)
-    (pdb.reopen_project if params.get("reopen") else pdb.settle_project)(conn, proj.id)
+    mark = params.get("settled_at")
+    if mark is not None and not params.get("reopen"):
+        raise ValueError("settled_at goes with reopen")
+    if not (pdb.reopen_project(conn, proj.id, settled_at=mark) if params.get("reopen") else pdb.settle_project(conn, proj.id)):
+        raise _NoProject  # the agent left the project since it was looked up
     return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
 
 

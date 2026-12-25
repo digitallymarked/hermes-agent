@@ -14,7 +14,7 @@ from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tui_gateway import server
-from tui_gateway.project_tree_paging import encode_cursor
+from tui_gateway.project_tree_paging import clear_snapshots, encode_cursor
 
 
 def _rpc(method: str, params: dict | None = None) -> dict:
@@ -780,6 +780,35 @@ def test_paged_project_reads_leave_out_settled_chats_only_when_asked(monkeypatch
             "project_id": pid, "limit": 25, "settled": "exclude", "cursor": page1["nextCursor"]})["project"]
         ids = [s["id"] for page in (page1, page2) for r in page["repos"] for g in r["groups"] for s in g["sessions"]]
         assert ids == active
+
+
+@pytest.mark.parametrize(("first", "then", "older"), [
+    ("include", "exclude", ["c-001"]), ("exclude", "include", ["c-001", "c-000"]), (None, "exclude", ["c-001"])])
+def test_a_cursor_answers_for_the_settled_filter_it_is_sent_with(monkeypatch, tmp_path, first, then, older):
+    """The pages kept from the read that gave the cursor are that filter's own: with another one the next page is
+    what it would be with nothing kept."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "repo"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Settle", "folders": [str(repo_dir)]})["project"]["id"]
+        chats = _seed_chats(home, 27, cwd=str(repo_dir), prefix="c", project_id=pid, git_repo_root=str(repo_dir))
+        with open_persistence(profile_scope(home=home)) as db:
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET settled_at=? WHERE id=?", (1_800_000_000.0, chats[-1])))
+
+        def _page(**params):
+            node = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, **params})["project"]
+            return node, [s["id"] for r in node["repos"] for g in r["groups"] for s in g["sessions"]]
+
+        cursor = _page(**({"settled": first} if first else {}))[0]["nextCursor"]
+        for _kept in (True, False):
+            node, ids = _page(settled=then, cursor=cursor)
+            assert (ids, node["sessionCount"]) == (older, 25 + len(older))
+            clear_snapshots()
 
 
 def test_a_project_whose_chats_are_all_settled_stays_listed(monkeypatch, tmp_path):

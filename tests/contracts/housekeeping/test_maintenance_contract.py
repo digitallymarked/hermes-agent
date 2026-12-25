@@ -118,9 +118,11 @@ def test_import_keeps_flags_and_restores_archived_messages(backend, scope_a):
 
 def test_import_keeps_a_settled_chat_settled(backend, scope_a):
     store_a = backend.open(scope_a)
-    store_a.maintenance.import_sessions([_payload("s-port-settled", settled_at=_BASE + _HOUR), _payload("s-port-open")])
+    store_a.maintenance.import_sessions([_payload("s-port-settled", settled_at=_BASE + _HOUR, settled_with="p_theirs"), _payload("s-port-open")])
     # CONTRACT: when a chat was settled survives import and export, so a restored chat is still set aside; a chat that never was stays unsettled.
+    # The project it was settled with does not: that id is one of the store it comes from, and here it could name another project or none.
     assert store_a.sessions.get(SessionId("s-port-settled")).settled_at == _BASE + _HOUR
+    assert store_a.sessions.get(SessionId("s-port-settled")).settled_with is None
     assert store_a.maintenance.export_session(SessionId("s-port-settled")).session.as_dict()["settled_at"] == _BASE + _HOUR
     assert store_a.sessions.get(SessionId("s-port-open")).settled_at is None
 

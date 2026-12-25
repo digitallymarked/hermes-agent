@@ -85,7 +85,7 @@ describe('a Webapp Settled shelf read', () => {
   }
 
   /** Each gateway answers with its own settled chats, newest settle first, a page at a time. */
-  function stubShelves(shelves: Record<string, { id: string; last_active: number; settled_at: number }[]>) {
+  function stubShelves(shelves: Record<string, { id: string; last_active: number; settled_at?: number }[]>) {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: URL) => {
@@ -99,7 +99,7 @@ describe('a Webapp Settled shelf read', () => {
   }
 
   const read = (saved: string[], offset: number) =>
-    fetchMergedBrowserSessions<{ sessions: { id: string }[] }>(
+    fetchMergedBrowserSessions<{ sessions: { id: string }[]; total: number }>(
       { path: `/api/profiles/sessions?limit=1&offset=${offset}&order=recent&profile=all&settled=only` },
       relays(...saved),
       bootstrapFor
@@ -115,6 +115,20 @@ describe('a Webapp Settled shelf read', () => {
     // The first page keeps a page of each gateway; a later one is a window of the merged order.
     expect((await read(['studio'], 0)).sessions.map(row => row.id)).toEqual(['months-old', 'busy'])
     expect((await read(['studio'], 1)).sessions.map(row => row.id)).toEqual(['busy'])
+  })
+
+  it('neither lists nor counts the open chats of a gateway older than settling, which ignores what is asked', async () => {
+    stubShelves({
+      '': [
+        { id: 'second', last_active: 10, settled_at: 2_000 },
+        { id: 'first', last_active: 10, settled_at: 1_000 }
+      ],
+      '/api/relay/attic': [1, 2, 3].map(n => ({ id: `open-${n}`, last_active: 9_000 }))
+    })
+    const pages = [await read(['attic'], 0), await read(['attic'], 1)]
+
+    expect(pages.map(page => page.sessions.map(row => row.id))).toEqual([['second'], ['first']])
+    expect(pages.map(page => page.total)).toEqual([2, 2])
   })
 
   it('pages one gateway by settle time too', async () => {

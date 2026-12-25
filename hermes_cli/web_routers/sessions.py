@@ -37,6 +37,7 @@ from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, corrupt_store_status, log as _log, destructive_profile, http_failure,
     is_transient_store_error,
 )
+from persistence.authority.runtime import SETTLE_FIELDS
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, SettledFilter
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
@@ -476,7 +477,7 @@ def _is_compression_edge(child, parent) -> bool:
 def _search_listing_fields(entry) -> dict:
     """What the desktop files a listed row by: its project, its branch parent, and whether it is settled."""
     listed = entry.as_list_row()
-    keys = ("cwd", "git_repo_root", "project_id", "settled_at", "_branched_from", "_reset_from")
+    keys = ("cwd", "git_repo_root", "project_id", "settled_at", "settled_with", "_branched_from", "_reset_from")
     return {**{key: listed[key] for key in keys if key in listed}, "pinned": entry.session.pinned}
 
 
@@ -497,11 +498,14 @@ def _entry_hit(entry, fallback: str) -> tuple[str, dict]:
 
 
 def _fill_from_lane(read_lane: Callable, fetch: int, *, add: Callable, short: Callable[[], bool], grow: bool) -> None:
-    """Add a search lane's first ``fetch`` hits. To ``grow`` is to read the lane again from the top with a larger
-    limit while the answer is short: hits collapse into conversations, so an offset into them would mean nothing."""
+    """Add a search lane's first ``fetch`` hits, as far as the answer is ``short``: each costs reads of its own. To
+    ``grow`` is to read the lane again from the top with a larger limit while it still is: hits collapse into
+    conversations, so an offset into them would mean nothing."""
     while short():
         hits = read_lane(fetch)
         for sid, payload in hits:
+            if not short():
+                return
             add(sid, payload)
         if not grow or len(hits) < fetch:
             return
@@ -1377,7 +1381,7 @@ async def backfill_session_owner_profiles(body: SessionOwnerBackfill, request: R
 async def rename_session_endpoint(session_id: str, body: SessionRename, request: Request):
     """Title and sidebar flags share one authoritative revision and receipt."""
     from hermes_cli.web_server_sessions import _mutate_session_request
-    payload = {key: getattr(body, key) for key in ('title', 'archived', 'hidden', 'pinned', 'unread', 'settled')
+    payload = {key: getattr(body, key) for key in ('title', 'archived', 'hidden', 'pinned', 'unread', *SETTLE_FIELDS)
                if getattr(body, key) is not None}
     if 'project_membership' in body.model_fields_set:
         if body.project_membership is None:

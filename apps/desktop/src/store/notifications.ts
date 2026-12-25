@@ -607,6 +607,11 @@ export function notifyError(
   )
 }
 
+/** Take a notice's action away and leave what it says. */
+export function retireNotificationAction(id: string) {
+  $notifications.set($notifications.get().map(item => (item.id === id ? { ...item, action: undefined } : item)))
+}
+
 export function dismissNotification(id: string) {
   globalThis.clearTimeout(timers.get(id))
   timers.delete(id)

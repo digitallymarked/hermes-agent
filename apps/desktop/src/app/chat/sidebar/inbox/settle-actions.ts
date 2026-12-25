@@ -1,20 +1,21 @@
+import { getSession } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import { sessionTitle } from '@/lib/chat-runtime'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $inboxShowing } from '@/store/chat-inbox'
 import { $pinnedSessionIds } from '@/store/layout'
-import { dismissNotification, type NotificationInput, notify } from '@/store/notifications'
 import {
-  $portalAgentProjects,
+  dismissNotification,
+  type NotificationInput,
+  notify,
+  notifyError,
+  retireNotificationAction
+} from '@/store/notifications'
+import {
   $portalLocalProjectSessions,
-  $portalOptimisticSessionProject,
   $portalProjectSessions,
-  agentPortalProjectsFor,
-  ownerSupportsProjectMembership,
-  portalOptimisticKey,
   type PortalProject,
-  portalProjectCacheKey,
-  resolvePortalProjectForSession
+  portalProjectCacheKey
 } from '@/store/portal-projects'
 import { fetchLocalPortalProjectSessions, portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { setPortalProjectSettledSynced } from '@/store/portal-projects-settle'
@@ -25,41 +26,92 @@ import {
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
 import { $messagingSessions, $sessions, sessionPinId } from '@/store/session'
+import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import {
   $lastSettleUndo,
-  $settledSessionKeys,
+  type HeldOwners,
   holdOwners,
   isSettledRow,
   listOpenMessagingChats,
-  settledKey,
+  listSettledChats,
+  type SettleMove,
   type SettleOutcome,
   settleSessions,
+  undoMoves,
   unsettleSessions
 } from '@/store/session-settled'
 
 import type { SettleCopy } from './settle-copy'
+import { agentChatProjects } from './use-inbox-projects'
 
 const UNDO_MS = 8_000
 
-/** The notices that offer to take a settle or a reopen back. */
-const offers = new Set<string>()
+interface Offer {
+  label: string
+  run: () => unknown
+  /** For the settle shortcut's undo to take as well: that one is for settles alone. */
+  shortcut?: boolean
+  /** Not an Undo: it has no eight seconds. */
+  untimed?: boolean
+}
 
-/** Say what came of it. The way to take it back is on offer in the Inbox alone, and goes when that does: no other
- *  sidebar settles anything. */
-function tell({ action, ...notice }: NotificationInput): void {
-  if (action && $inboxShowing.get()) {
-    offers.add(notify({ ...notice, action }))
-  } else {
-    notify(notice)
+/** Ends each offer there is. */
+const offers = new Set<() => void>()
+
+/** Say what came of an action, with what can be done about it: once, whether by the notice's button or by the
+ *  shortcut, and for eight seconds where that is an Undo. What could not be done stays said after that. The offer
+ *  is the Inbox's alone, and goes when that does: no other sidebar settles anything. */
+function tell(notice: NotificationInput, offer?: Offer): void {
+  const lasting = notice.kind === 'error' || notice.kind === 'warning'
+
+  if (!offer || !$inboxShowing.get()) {
+    notify({ ...notice, durationMs: lasting ? 0 : UNDO_MS })
+
+    return
+  }
+
+  const take = () => {
+    if (offers.has(end)) {
+      end()
+      void offer.run()
+    }
+  }
+
+  const id = notify({ ...notice, action: { label: offer.label, onClick: take }, durationMs: 0 })
+
+  const end = () => {
+    clearTimeout(timer)
+    offers.delete(end)
+
+    if ($lastSettleUndo.get() === take) {
+      $lastSettleUndo.set(null)
+    }
+
+    ;(lasting ? retireNotificationAction : dismissNotification)(id)
+  }
+
+  const timer = offer.untimed ? undefined : setTimeout(end, UNDO_MS)
+  offers.add(end)
+
+  if (offer.shortcut) {
+    $lastSettleUndo.set(take)
   }
 }
 
 $inboxShowing.listen(showing => {
   if (!showing) {
-    offers.forEach(id => dismissNotification(id))
-    offers.clear()
+    offers.forEach(end => end())
   }
 })
+
+/** Take back the last settle this window made; false when there is none left to take back. */
+export function undoLastSettle(): boolean {
+  const undo = $lastSettleUndo.get()
+
+  undo?.()
+
+  return undo !== null
+}
 
 /** Project counts and pages are read per agent; bring the ones a settle or reopen moved up to date. */
 function refreshProjects(owner: AgentSidebarOwner, projectIds: Iterable<string>): void {
@@ -73,130 +125,102 @@ function refreshProjects(owner: AgentSidebarOwner, projectIds: Iterable<string>)
   }
 }
 
-const projectIdsOf = (rows: readonly SessionInfo[]) => new Set(rows.flatMap(row => row.project_id || []))
-
 const ownerOf = (row: SessionInfo): AgentSidebarOwner => ({
   connectionId: row.connection_id || null,
   profile: row.profile || 'default'
 })
 
 /** A selection can span agents: each one's projects are read on their own. */
-function refreshProjectsOf(rows: readonly SessionInfo[]): void {
+function refreshProjectsOf({ moved }: SettleOutcome, held: HeldOwners): void {
   const byOwner = new Map<string, SessionInfo[]>()
 
-  for (const row of rows) {
+  for (const row of held.named(moved.map(move => move.row))) {
     const key = JSON.stringify(ownerOf(row))
     byOwner.set(key, [...(byOwner.get(key) ?? []), row])
   }
 
   for (const theirs of byOwner.values()) {
-    refreshProjects(ownerOf(theirs[0]), projectIdsOf(theirs))
+    refreshProjects(ownerOf(theirs[0]), new Set(theirs.flatMap(row => row.project_id || [])))
   }
 }
 
-function undoAction(copy: SettleCopy, undo: () => unknown) {
-  const once = () => {
-    if ($lastSettleUndo.get() === once) {
-      $lastSettleUndo.set(null)
-    }
+const sentence = (parts: readonly (false | string)[]) => parts.filter(Boolean).join(' ')
 
-    void undo()
+/** The chats an action left as they are, and why. */
+const leftAlone = ({ changed, live, pinned }: SettleOutcome, copy: SettleCopy) => [
+  live.length > 0 && copy.leftLive(live.length),
+  pinned.length > 0 && copy.leftPinned(pinned.length),
+  changed.length > 0 && copy.leftChanged(changed.length)
+]
+
+/** Undo a settle or a reopen. It says only what it had to leave as it is. */
+async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: SettleCopy): Promise<SettleOutcome> {
+  const outcome = await undoMoves(moves, held)
+  const { failed } = outcome
+  const unsaved = moves.some(move => move.settledAt === null) ? copy.leftFailed : copy.reopenFailed
+  const message = sentence([...leftAlone(outcome, copy), failed.length > 0 && unsaved(failed.length)])
+
+  refreshProjectsOf(outcome, held)
+
+  if (message) {
+    notify({ kind: failed.length > 0 ? 'error' : 'info', message })
   }
 
-  $lastSettleUndo.set(once)
-
-  return { label: copy.undo, onClick: once }
+  return outcome
 }
 
-/** Take back the last settle this window made; false when there is none left to take back. */
-export function undoLastSettle(): boolean {
-  const undo = $lastSettleUndo.get()
-
-  undo?.()
-
-  return undo !== null
-}
-
-/** Reopen chats; returns the ones that stayed settled. `silent` leaves saying so to the caller. */
-async function reopenChats(
-  rows: readonly SessionInfo[],
-  copy: SettleCopy,
-  { silent = false }: { silent?: boolean } = {}
-): Promise<SessionInfo[]> {
-  const failed = await unsettleSessions(rows)
-
-  if (failed.length > 0 && !silent) {
-    notify({ kind: 'error', message: copy.reopenFailed(failed.length) })
-  }
-
-  refreshProjectsOf(rows)
-
-  return failed
-}
-
-/** Settle again what a reopen brought back. It says only what it had to leave open. */
-async function undoReopen(rows: readonly SessionInfo[], copy: SettleCopy): Promise<void> {
-  const { failed, live } = await settleSessions(rows)
-  const left = [
-    live.length > 0 && copy.leftLive(live.length),
-    failed.length > 0 && copy.leftFailed(failed.length)
-  ].filter(Boolean)
-
-  refreshProjectsOf(rows)
-
-  if (left.length > 0) {
-    notify({ kind: failed.length > 0 ? 'warning' : 'info', message: left.join(' ') })
-  }
-}
-
-/** Reopen the chats the user picked together, or one from its own row; returns the ones that stayed settled.
- *  One message says how many came back and how many did not, and its Undo settles the ones this reopened and
- *  no other. It is not for `undoLastSettle`: that takes back a settle. */
-export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SessionInfo[]> {
+/** Reopen the chats the user picked together, or one from its own row. One message says how many came back and how
+ *  many did not, and its Undo settles the ones this reopened and no other. */
+export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SettleOutcome> {
   const held = holdOwners()
-  const failed = await reopenChats(rows, copy, { silent: true })
-  const reopened = rows.filter(row => !failed.includes(row))
-  const parts = [
-    reopened.length > 0 && copy.reopenedChats(reopened.length),
+  const outcome = await unsettleSessions(rows, held)
+  const { failed, moved } = outcome
+  const message = sentence([
+    moved.length > 0 && copy.reopenedChats(moved.length),
     failed.length > 0 && copy.reopenFailed(failed.length)
-  ].filter(Boolean)
+  ])
 
-  tell({
-    ...(reopened.length > 0
-      ? { action: { label: copy.undo, onClick: () => void undoReopen(held(reopened), copy) } }
-      : {}),
-    ...(failed.length > 0 ? {} : { durationMs: UNDO_MS }),
-    kind: failed.length > 0 ? 'warning' : 'success',
-    message: parts.join(' ')
-  })
+  refreshProjectsOf(outcome, held)
 
-  return failed
+  if (message) {
+    tell(
+      { kind: failed.length > 0 ? 'warning' : 'success', message },
+      moved.length > 0 ? { label: copy.undo, run: () => takeBack(moved, held, copy) } : undefined
+    )
+  }
+
+  return outcome
 }
 
-/** Settle one chat the user picked. `undo` also restores what settling dropped, such as its pin. */
+/** Settle one chat the user picked. `restore`: puts back what settling took off it, such as its pin, once an Undo
+ *  has reopened it. False where the chat is not settled now. */
 export async function settleChat(
   row: SessionInfo,
   copy: SettleCopy,
-  undo: (chat: SessionInfo) => Promise<unknown> = chat => reopenChats([chat], copy)
+  restore?: (chat: SessionInfo) => unknown
 ): Promise<boolean> {
   const held = holdOwners()
-  const outcome = await settleSessions([row])
+  const outcome = await settleSessions([row], { held })
+  const { failed, live, moved } = outcome
   const title = sessionTitle(row)
+  const left = live.length > 0 ? copy.refusedOne(title) : sentence(leftAlone(outcome, copy))
 
-  if (outcome.settled.length === 0) {
-    const live = outcome.live.length > 0
-    notify({ kind: live ? 'info' : 'error', message: live ? copy.refusedOne(title) : copy.leftFailed(1) })
+  if (left || failed.length > 0) {
+    notify({ kind: left ? 'info' : 'error', message: left || copy.leftFailed(1) })
 
     return false
   }
 
-  refreshProjects(ownerOf(row), projectIdsOf([row]))
-  tell({
-    action: undoAction(copy, () => undo(held([row])[0])),
-    durationMs: UNDO_MS,
-    kind: 'success',
-    message: copy.settledOne(title)
-  })
+  refreshProjectsOf(outcome, held)
+
+  if (moved.length > 0) {
+    const undo = async () => {
+      const { moved: reopened } = await takeBack(moved, held, copy)
+      held.named(reopened.map(move => move.row)).forEach(chat => restore?.(chat))
+    }
+
+    tell({ kind: 'success', message: copy.settledOne(title) }, { label: copy.undo, run: undo, shortcut: true })
+  }
 
   return true
 }
@@ -206,24 +230,21 @@ export async function settleChat(
  *  were not, and its Undo reopens the ones this settled and no other. */
 export async function settleChats(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SettleOutcome> {
   const held = holdOwners()
-  const outcome = await settleSessions(rows, { keepPinned: true })
-  const { failed, live, pinned, settled } = outcome
-  const parts = [
-    settled.length > 0 && copy.settledChats(settled.length),
-    live.length > 0 && copy.leftLive(live.length),
-    pinned.length > 0 && copy.leftPinned(pinned.length),
+  const outcome = await settleSessions(rows, { held })
+  const { failed, moved } = outcome
+  const message = sentence([
+    moved.length > 0 && copy.settledChats(moved.length),
+    ...leftAlone(outcome, copy),
     failed.length > 0 && copy.leftFailed(failed.length)
-  ].filter(Boolean)
+  ])
 
-  refreshProjectsOf(settled)
+  refreshProjectsOf(outcome, held)
 
-  if (parts.length > 0) {
-    tell({
-      ...(settled.length > 0 ? { action: undoAction(copy, () => reopenChats(held(settled), copy)) } : {}),
-      ...(failed.length > 0 ? {} : { durationMs: UNDO_MS }),
-      kind: failed.length > 0 ? 'warning' : settled.length > 0 ? 'success' : 'info',
-      message: parts.join(' ')
-    })
+  if (message) {
+    tell(
+      { kind: failed.length > 0 ? 'warning' : moved.length > 0 ? 'success' : 'info', message },
+      moved.length > 0 ? { label: copy.undo, run: () => takeBack(moved, held, copy), shortcut: true } : undefined
+    )
   }
 
   return outcome
@@ -236,67 +257,192 @@ export interface ProjectCopy {
   project: PortalProject
 }
 
-/** The chats among `rows` filed in this agent's copy of the project, by the sidebar's rules. */
-function filedIn({ owner, project }: ProjectCopy, rows: readonly SessionInfo[]): SessionInfo[] {
-  const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
-  const theirs = rows.filter(row => sessionRowMatchesPortalOwner(row, owner))
-  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, theirs)
-  const moving = $portalOptimisticSessionProject.get()
-
-  return theirs.filter(row => {
-    const optimistic = moving[portalOptimisticKey(owner, row.id)]
-
-    return (
-      resolvePortalProjectForSession(entry, row, undefined, { backendSupportsProjectId, optimistic }) === project.id
-    )
-  })
+/** A copy with its chats, and when it was settled where only that settle is to be taken back. */
+interface GatheredCopy extends ProjectCopy {
+  chats: readonly SessionInfo[]
+  settledAt?: number
 }
 
-/** The project's open chats: the ones its own read lists, past the page the sidebar has loaded, and the ones
- *  the sidebar files under it, on screen (`loaded`) or hidden by a search or a filter. The backend's read leaves
- *  messaging chats out, so those come from `known`: settled without them, the project would take them out of
- *  sight still open. */
-async function openProjectChats(copy: ProjectCopy, loaded: readonly SessionInfo[], known: readonly SessionInfo[]) {
+/** The chats among `rows` that are this agent's copy of the project's. `listed`: the ones its gateway puts there. */
+function chatsOf({ owner, project }: ProjectCopy, rows: readonly SessionInfo[], listed: readonly SessionInfo[]) {
+  const projects = agentChatProjects(owner, rows, new Map(listed.map(row => [row.id, project.id])))
+
+  return rows.filter(row => projects.get(row.id)?.id === project.id)
+}
+
+/** What the sidebar shows or would show in the project: the rows on screen (`loaded`), the ones a search or a filter
+ *  hides, and for a project that only this window has, the ones it filed there. */
+async function knownProjectChats(copy: ProjectCopy, loaded: readonly SessionInfo[]): Promise<SessionInfo[]> {
   const { owner, project } = copy
-  let listed: readonly SessionInfo[]
+  const listed = [...$messagingSessions.get(), ...$sessions.get()].filter(row =>
+    sessionRowMatchesPortalOwner(row, owner)
+  )
+  const known = [...loaded, ...chatsOf(copy, listed, [])]
 
   if (project.backend) {
-    listed = await listPortalProjectChats(owner, project.id)
-  } else {
-    await fetchLocalPortalProjectSessions(owner, project.id)
-    listed = portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get())?.sessions ?? []
+    return known
   }
 
-  return [...new Map([...listed, ...filedIn(copy, known), ...loaded].map(row => [row.id, row])).values()]
+  await fetchLocalPortalProjectSessions(owner, project.id)
+
+  return [
+    ...known,
+    ...(portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get())?.sessions ?? [])
+  ]
 }
 
-/** Mark each copy settled or open. One that cannot be marked settled leaves none of them marked. */
-async function markProject(copies: readonly ProjectCopy[], settled: boolean): Promise<void> {
-  const marked: ProjectCopy[] = []
+/** The project's open chats as their gateway has them now: the ones its read of the project lists, the messaging ones
+ *  that read leaves out, and what else the sidebar files there. A row the sidebar holds can be old, and its chat
+ *  since moved, settled or pinned, so each of those is read again. Rejects where a chat may be missing; `messaging`
+ *  is false where only the messaging ones may. */
+async function openProjectChats(copy: ProjectCopy, loaded: readonly SessionInfo[], held: HeldOwners) {
+  const { owner, project } = copy
+  const [known, listed, messaging] = await Promise.all([
+    knownProjectChats(copy, loaded),
+    project.backend ? listPortalProjectChats(owner, project.id) : [],
+    listOpenMessagingChats(owner, held).catch(() => null)
+  ])
+  const pins = new Set($pinnedSessionIds.get())
+  const read = new Map([...(messaging ?? []), ...listed].map(row => [row.id, row]))
+  const others = new Map(known.flatMap(row => (row.provisional || read.has(row.id) ? [] : [[row.id, row]])))
+  const again = await Promise.all(
+    [...others.values()].map(row =>
+      getSession(row.id, held.route(row)).then(
+        now => [{ ...now, connection_id: row.connection_id, profile: row.profile }],
+        (error: unknown) => {
+          if (isSessionNotFoundError(error)) {
+            return []
+          }
+
+          throw error
+        }
+      )
+    )
+  )
+  const chats = chatsOf(copy, [...read.values(), ...again.flat()], listed)
+    .filter(row => !row.archived && !row.hidden && !isSettledRow(row))
+    .map(row => (pins.has(sessionPinId(row)) ? { ...row, pinned: true } : row))
+
+  return { ...copy, chats, messaging: messaging !== null }
+}
+
+/** Mark each copy settled. One that cannot be marked leaves none of them marked. */
+async function markSettled(copies: readonly GatheredCopy[], held: HeldOwners): Promise<GatheredCopy[]> {
+  const marked: GatheredCopy[] = []
 
   try {
-    for (const { owner, project } of copies) {
-      await setPortalProjectSettledSynced(owner, project, settled)
-      marked.push({ owner, project })
+    for (const copy of copies) {
+      if (held.current()) {
+        marked.push({ ...copy, settledAt: await setPortalProjectSettledSynced(copy.owner, copy.project, true) })
+      }
     }
   } catch (error) {
-    if (settled) {
-      await Promise.allSettled(marked.map(({ owner, project }) => setPortalProjectSettledSynced(owner, project, false)))
-    }
+    await Promise.allSettled(marked.map(unmark))
 
     throw error
   }
+
+  return marked
 }
 
-/** Bring a settled project back with the chats that were settled along with it. */
+const unmark = ({ owner, project, settledAt }: GatheredCopy) =>
+  setPortalProjectSettledSynced(owner, project, false, settledAt)
+
+/** Bring the project itself back for each agent whose chats all came back. For the others it stays settled, so that
+ *  its Reopen still knows the rest, and the notice that says so offers just that. */
+async function finishReopen(
+  copies: readonly GatheredCopy[],
+  outcome: SettleOutcome,
+  copy: SettleCopy,
+  onError: (error: unknown) => void
+): Promise<void> {
+  const { failed } = outcome
+  const left = sentence(leftAlone(outcome, copy))
+  const stuck = copies.filter(item => item.chats.some(chat => failed.includes(chat)))
+
+  if (left) {
+    notify({ kind: 'info', message: left })
+  }
+
+  if (stuck.length > 0) {
+    tell(
+      { kind: 'error', message: copy.reopenFailed(failed.length) },
+      { label: copy.reopen, run: () => reopenProject(stuck, copy, onError).catch(onError), untimed: true }
+    )
+  }
+
+  await Promise.all(copies.filter(item => !stuck.includes(item)).map(unmark)).catch(onError)
+  copies.forEach(({ owner, project }) => refreshProjects(owner, [project.id]))
+}
+
+/** Whether settling the project is what put this chat away. A gateway from before that was kept lists no
+ *  `settled_with` at all, and there the chats settled since the project was are the best there is. */
+const wentWith = (project: PortalProject, row: SessionInfo) =>
+  row.settled_with === undefined ? Number(row.settled_at) >= (project.settledAt ?? 0) : row.settled_with === project.id
+
+/** Bring a settled project back with the chats that settling it put away, for each agent it is given for. Every one of
+ *  them is known before any is touched: where a gateway cannot name them all, nothing is changed. */
 export async function reopenProject(
   copies: readonly ProjectCopy[],
-  chats: readonly SessionInfo[],
-  copy: SettleCopy
+  copy: SettleCopy,
+  onError: (error: unknown) => void
 ): Promise<void> {
-  await markProject(copies, false)
-  await reopenChats(chats, copy)
-  copies.forEach(({ owner, project }) => refreshProjects(owner, [project.id]))
+  const held = holdOwners()
+  let gathered: GatheredCopy[]
+
+  try {
+    gathered = await Promise.all(
+      copies.map(async ({ owner, project }) => {
+        const theirs = (await listSettledChats(owner, held)).filter(row => wentWith(project, row))
+
+        return { chats: chatsOf({ owner, project }, theirs, theirs), owner, project }
+      })
+    )
+  } catch (error) {
+    notifyError(error, copy.chatsUnread(copies[0].project.name))
+
+    return
+  }
+
+  const outcome = await unsettleSessions(
+    gathered.flatMap(item => item.chats),
+    held
+  )
+
+  if (held.current()) {
+    await finishReopen(gathered, outcome, copy, onError)
+  }
+}
+
+const staysOpen = ({ changed, failed, live }: SettleOutcome) => changed.length + failed.length + live.length > 0
+
+/** What came of settling a project, in one message. `unchecked`: some of its messaging chats may be missing. */
+function projectNotice(
+  outcome: SettleOutcome,
+  { agents, name, unchecked }: { agents: number; name: string; unchecked: boolean },
+  copy: SettleCopy
+): NotificationInput {
+  const { changed, failed, live, moved, pinned } = outcome
+  const stays = staysOpen(outcome)
+  const headline = !stays
+    ? copy.settledProject(moved.length, name)
+    : moved.length > 0
+      ? copy.settledMany(moved.length, name)
+      : copy.nothingSettled(name)
+
+  return {
+    kind: failed.length > 0 ? 'warning' : !stays || moved.length > 0 ? 'success' : 'info',
+    message: sentence([
+      headline,
+      !stays && agents > 1 && copy.settledForAgents(agents),
+      live.length > 0 && copy.leftLive(live.length),
+      changed.length > 0 && copy.leftChanged(changed.length),
+      failed.length > 0 && copy.leftFailed(failed.length),
+      stays && copy.projectStays(name),
+      pinned.length > 0 && copy.leftPinned(pinned.length),
+      !stays && unchecked && copy.messagingUnchecked
+    ])
+  }
 }
 
 /** Settle a project: its idle, unpinned chats and then the project itself, for each agent it is given for
@@ -310,53 +456,52 @@ export async function settleProject(
   onError: (error: unknown) => void
 ): Promise<boolean> {
   const held = holdOwners()
-  const pins = new Set($pinnedSessionIds.get())
-  const { name } = shared[0].project
+  const { id, name } = shared[0].project
   const copies = shared.filter(item => !item.settled)
-  const messaging = await listOpenMessagingChats().catch(() => null)
-  const known = [...$messagingSessions.get(), ...$sessions.get(), ...(messaging?.rows ?? [])]
-  const open = await Promise.all(copies.map(item => openProjectChats(item, item.loaded, known)))
-  const before = $settledSessionKeys.get()
-  // A chat settled before keeps its own settle time, so it is not part of this batch or of its Undo.
-  const rows = open
-    .flat()
-    .filter(
-      row => !row.provisional && !row.archived && !row.hidden && !isSettledRow(row) && !before.has(settledKey(row))
+  let open: Awaited<ReturnType<typeof openProjectChats>>[]
+
+  try {
+    open = await Promise.all(
+      copies.map(({ loaded, owner, project }) => openProjectChats({ owner, project }, loaded, held))
     )
-    .map(row => (pins.has(sessionPinId(row)) ? { ...row, pinned: true } : row))
+  } catch (error) {
+    notifyError(error, copy.chatsUnread(name))
 
-  // Marked first: the chats that go with the project then carry a later settle time than it does, which
-  // tells them from ones settled before. An open chat keeps the project listed meanwhile.
-  await markProject(copies, true)
-  const { failed, live, pinned, settled } = await settleSessions(rows, { keepPinned: true })
-  const stays = live.length > 0 || failed.length > 0
-
-  if (stays) {
-    await markProject(copies, false)
+    return false
   }
 
-  const headline = !stays
-    ? copy.settledProject(settled.length, name)
-    : settled.length > 0
-      ? copy.settledMany(settled.length, name)
-      : copy.nothingSettled(name)
-  const left = [
-    !stays && shared.length > 1 && copy.settledForAgents(shared.length),
-    live.length > 0 && copy.leftLive(live.length),
-    failed.length > 0 && copy.leftFailed(failed.length),
-    stays && copy.projectStays(name),
-    pinned.length > 0 && copy.leftPinned(pinned.length),
-    !stays && !copies.every(({ owner }) => messaging?.covers(owner)) && copy.messagingUnchecked
-  ].filter(Boolean)
-  const undo = () => void reopenProject(copies, held(settled), copy).catch(onError)
+  // Marked first: a project that cannot be marked has settled no chat. An open chat keeps it listed meanwhile.
+  const marked = await markSettled(open, held)
+  const outcome = await settleSessions(
+    open.flatMap(item => item.chats),
+    { held, project: id }
+  )
+
+  if (!held.current()) {
+    return false
+  }
+
+  const stays = staysOpen(outcome)
+
+  if (stays) {
+    await Promise.all(marked.map(unmark)).catch(onError)
+  }
+
+  const undo = async () => {
+    const back = await undoMoves(outcome.moved, held)
+
+    if (held.current()) {
+      await finishReopen(marked, back, copy, onError)
+    }
+  }
 
   copies.forEach(({ owner, project }) => refreshProjects(owner, [project.id]))
-  tell({
-    ...(!stays || settled.length > 0 ? { action: undoAction(copy, undo) } : {}),
-    ...(failed.length > 0 ? {} : { durationMs: UNDO_MS }),
-    kind: failed.length > 0 ? 'warning' : !stays || settled.length > 0 ? 'success' : 'info',
-    message: [headline, ...left].join(' ')
-  })
+  tell(
+    projectNotice(outcome, { agents: shared.length, name, unchecked: !open.every(item => item.messaging) }, copy),
+    !stays || outcome.moved.length > 0
+      ? { label: copy.undo, run: () => undo().catch(onError), shortcut: true }
+      : undefined
+  )
 
   return !stays
 }

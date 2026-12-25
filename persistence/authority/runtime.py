@@ -68,6 +68,9 @@ __all__ = [
 #: The sidebar metadata fields and their exact value types.
 METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden": bool, "pinned": bool, "unread": bool, "settled": bool}
 
+#: ``settled`` and what may qualify it, as ``sidebar`` takes them. They are one edit.
+SETTLE_FIELDS = ("settled", "settled_with", "expected_settled_at")
+
 #: The rewind refusal's ``detail`` for a target compaction summarized; clients match the ``compacted:`` prefix.
 COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when the session was compressed"
 
@@ -326,7 +329,9 @@ def parse_project_membership(value: Any) -> ProjectMembership:
 
 @dataclass(frozen=True, slots=True)
 class Sidebar(_Command):
-    """``sidebar``: any of the :data:`METADATA_FIELDS` plus ``project_membership``; ``archived=True`` retires the canonical Bot Chat as ``SessionRepository.set_archived`` does."""
+    """``sidebar``: any of the :data:`METADATA_FIELDS` plus ``project_membership``; ``archived=True`` retires the canonical Bot Chat as ``SessionRepository.set_archived`` does.
+
+    A settle is checked in the write, so that it takes back nothing another client did since the caller looked. ``settled=True`` puts the chat away: ``session_pinned`` for a pinned one, unless the same command takes the pin off, ``session_archived`` for an archived one, the idle check's refusals over queued or running work; a chat that is settled already keeps its mark. ``settled_with`` is the project whose settling puts it away. ``settled=False`` brings it back; with ``expected_settled_at``, only while that is its mark. The receipt has ``settled`` and ``settled_at`` as they are after the command, and in ``settled_changed`` whether it was this command that moved the chat."""
 
     title: str | None = None
     archived: bool | None = None
@@ -334,9 +339,11 @@ class Sidebar(_Command):
     pinned: bool | None = None
     unread: bool | None = None
     settled: bool | None = None
+    settled_with: str | None = None
+    expected_settled_at: float | None = None
     project_membership: ProjectMembership | None = None
     operation: ClassVar[str] = "sidebar"
-    _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread", "settled")
+    _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread", *SETTLE_FIELDS)
 
     def payload(self) -> dict[str, Any]:
         # Named, not zero-argument super(): ``slots=True`` rebuilds the class, and that form then
@@ -411,11 +418,26 @@ def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationComman
     return None
 
 
+def _settle_options(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """What qualifies the payload's ``settled``; None when it contradicts itself: a chat put away and kept in view at once, or an option without the direction it is for."""
+    settled = payload.get("settled")
+    options = {key: payload[key] for key in SETTLE_FIELDS[1:] if key in payload}
+    project, mark = options.get("settled_with"), options.get("expected_settled_at")
+    if settled is True and (payload.get("pinned") is True or payload.get("archived") is True):
+        return None
+    if "settled_with" in options and not (settled is True and isinstance(project, str) and project.strip() and len(project) <= 256):
+        return None
+    if "expected_settled_at" in options and not (settled is False and type(mark) in (int, float)):
+        return None
+    return options
+
+
 def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     required = {"rename": {"title"}, "archive": {"archived"}}
-    allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership"}
+    allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership", *SETTLE_FIELDS}
+    settle = _settle_options(payload)
     if operation == "sidebar":
-        valid = bool(payload) and not set(payload) - allowed_sidebar
+        valid = bool(payload) and not set(payload) - allowed_sidebar and settle is not None
     elif operation == "rename" and "voice_chat" in payload:
         # A voice chat is listed with no messages, so it needs a name to be listed by.
         valid = (
@@ -429,14 +451,14 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     if not valid:
         raise AuthorityRefusal("invalid_params")
     membership = parse_project_membership(payload["project_membership"]) if "project_membership" in payload else None
-    scalars = {key: value for key, value in payload.items() if key not in {"project_membership", "voice_chat"}}
+    scalars = {key: value for key, value in payload.items() if key in METADATA_FIELDS}
     if any(type(value) is not METADATA_FIELDS[key] for key, value in scalars.items()):
         raise AuthorityRefusal("invalid_params")
     if operation == "rename":
         return Rename(scalars["title"], payload.get("voice_chat"))
     if operation == "archive":
         return Archive(scalars["archived"])
-    return Sidebar(**scalars, project_membership=membership)
+    return Sidebar(**scalars, **(settle or {}), project_membership=membership)
 
 
 # The operations with their own payload rule; every other one is a metadata edit (``rename``, ``archive``, ``sidebar``) or refused.

@@ -57,6 +57,7 @@ import {
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
+import { $settledWrites, freshAfterWrite } from '@/store/session-settled'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
 import {
@@ -107,6 +108,10 @@ const MESSAGING_EXCLUDED_SOURCES = ['cron', ...LOCAL_SESSION_SOURCE_IDS]
 
 // Only the Inbox has a shelf for settled chats, so only its lists leave them out.
 const listedSettled = () => ($inboxShowing.get() ? 'exclude' : undefined)
+
+/** Moves with everything that voids a page asked for before it: a gateway activation, which can put another source
+ *  in front, and a settle or reopen made here, which the page does not know of. */
+const listEpoch = () => `${gatewayActivationEpoch()}:${$settledWrites.get()}`
 
 /** Publish a messaging refresh page and report whether it hit the cap. A
  *  capped page keeps the rows "Load more" paged in past it (see
@@ -388,18 +393,19 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
         excludeSources: MESSAGING_EXCLUDED_SOURCES,
+        fresh: freshAfterWrite('messaging'),
         settled
       })
     }
 
     try {
-      let activationEpoch = gatewayActivationEpoch()
+      let epoch = listEpoch()
       let result = await fetchPage()
 
       // Same re-read as refreshSessions: a mid-request activation voids this
       // page, and nothing else asks again when the route atoms did not move.
-      while (owns() && gatewayActivationEpoch() !== activationEpoch) {
-        activationEpoch = gatewayActivationEpoch()
+      while (owns() && listEpoch() !== epoch) {
+        epoch = listEpoch()
         result = await fetchPage()
       }
 
@@ -501,6 +507,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
+          fresh: freshAfterWrite(platform),
           settled,
           source: platform
         })
@@ -509,11 +516,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       let result
 
       try {
-        let activationEpoch = gatewayActivationEpoch()
+        let epoch = listEpoch()
         result = await fetchPage()
 
-        while (owns() && gatewayActivationEpoch() !== activationEpoch) {
-          activationEpoch = gatewayActivationEpoch()
+        while (owns() && listEpoch() !== epoch) {
+          epoch = listEpoch()
           result = await fetchPage()
         }
       } catch {
@@ -672,11 +679,12 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingExclude: MESSAGING_EXCLUDED_SOURCES,
+            fresh: freshAfterWrite('sidebar'),
             settled
           })
         }
 
-        let activationEpoch = gatewayActivationEpoch()
+        let epoch = listEpoch()
         let result = await fetchPage()
 
         // A gateway activation that landed mid-request voids this page: it may
@@ -687,8 +695,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         // the page there left the sidebar on "No sessions" while the backend
         // held the rows (#67600). Still the newest refresh for this scope, so
         // re-read under the current epoch instead.
-        while (owns() && gatewayActivationEpoch() !== activationEpoch) {
-          activationEpoch = gatewayActivationEpoch()
+        while (owns() && listEpoch() !== epoch) {
+          epoch = listEpoch()
           result = await fetchPage()
         }
 

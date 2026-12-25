@@ -755,8 +755,8 @@ class SessionListingMixin:
         table = self._table(scope)
         snapshot = authority_state(self._backend, scope).snapshot
         rows: dict[SessionId, LiveListingRow] = {}
-        ended = {row["target_session_id"]: row for row in sorted(snapshot["admissions"].values(), key=lambda row: row["seq"])
-                 if row.get("status") == "terminal" and row.get("transcript_mark") is not None}
+        turns = [row for row in snapshot["admissions"].values() if row.get("status") == "terminal" and row.get("transcript_mark") is not None]
+        ended = {row["target_session_id"]: row for row in sorted(turns, key=lambda row: (row["generation"], row["seq"]))}
         for sid in dict.fromkeys(session_ids):
             if sid not in table:
                 continue

@@ -99,16 +99,99 @@ def test_new_activity_brings_a_settled_chat_back(store, edit):
     assert _listed(store, "only") == set()
 
 
-def test_settling_unpins_and_pinning_unsettles(store, edit):
-    _chat(store, "kept")
-    edit("kept", pinned=True)
-    edit("kept", settled=True)
+def test_a_settle_leaves_a_pinned_or_archived_chat_as_it_is_unless_it_takes_the_pin_off_itself(store, edit):
+    for sid, flags, reason in (("kept", {"pinned": True}, "session_pinned"), ("filed", {"archived": True}, "session_archived")):
+        _chat(store, sid)
+        edit(sid, **flags)
+        before = store.sessions.get(SessionId(sid))
+        # CONTRACT: another window's pin or archive can land after this one looked, so the write itself checks.
+        with pytest.raises(AuthorityRefusal, match=f"^{reason}$"):
+            edit(sid, settled=True)
+        assert store.sessions.get(SessionId(sid)) == before
+
+    edit("kept", settled=True, pinned=False)
     assert store.sessions.get(SessionId("kept")).pinned is False
     assert _listed(store, "exclude", include_pinned=True) == set()
 
     edit("kept", pinned=True)
     assert store.sessions.get(SessionId("kept")).settled_at is None
     assert _listed(store, "only") == set()
+
+
+@pytest.mark.parametrize("flags", [
+    {"settled": True, "pinned": True}, {"settled": True, "archived": True},
+    {"settled_with": "p_web"}, {"settled": False, "settled_with": "p_web"}, {"settled": True, "settled_with": " "},
+    {"expected_settled_at": 1.0}, {"settled": True, "expected_settled_at": 1.0}, {"settled": False, "expected_settled_at": "1"},
+])
+def test_an_edit_that_contradicts_itself_is_refused_whole(store, edit, flags):
+    _chat(store, "chat")
+    before = store.sessions.get(SessionId("chat"))
+
+    with pytest.raises(AuthorityRefusal, match="^invalid_params$"):
+        edit("chat", **flags)
+
+    assert store.sessions.get(SessionId("chat")) == before
+
+
+def test_the_receipt_says_whether_this_edit_moved_the_chat(store, edit):
+    _chat(store, "chat")
+    first = edit("chat", settled=True)
+    stamp = store.sessions.get(SessionId("chat")).settled_at
+    assert (first["settled"], first["settled_at"], first["settled_changed"]) == (True, stamp, True)
+
+    # CONTRACT: a chat somebody else has settled keeps that settle: its time, its project, and its revision.
+    again = edit("chat", settled=True, settled_with="p_web")
+    assert (again["settled"], again["settled_at"], again["settled_changed"]) == (True, stamp, False)
+    assert again["revision"] == first["revision"]
+    assert store.sessions.get(SessionId("chat")).settled_with is None
+
+    for moved in (True, False):  # the second time it is open already
+        back = edit("chat", settled=False)
+        assert (back["settled"], back["settled_at"], back["settled_changed"]) == (False, None, moved)
+
+
+def test_an_undo_takes_back_the_settle_it_was_given_and_no_later_one(store, edit):
+    _chat(store, "chat")
+    mine = edit("chat", settled=True)["settled_at"]
+    edit("chat", settled=False)
+    theirs = _settle_in_turn(store, edit, "chat")
+    assert theirs != mine
+
+    undone = edit("chat", settled=False, expected_settled_at=mine)
+    assert (undone["settled"], undone["settled_at"], undone["settled_changed"]) == (True, theirs, False)
+    assert _listed(store, "only") == {"chat"}
+
+    assert edit("chat", settled=False, expected_settled_at=theirs)["settled_changed"] is True
+    assert _listed(store, "exclude") == {"chat"}
+
+
+def test_a_chat_that_came_back_by_itself_has_nothing_to_undo_and_can_be_settled_again(store, edit):
+    _chat(store, "chat")
+    stamp = edit("chat", settled=True)["settled_at"]
+    _say(store, "chat", "one more thing", timestamp=time.time() + 1)
+
+    undone = edit("chat", settled=False, expected_settled_at=stamp)
+    assert (undone["settled"], undone["settled_changed"]) == (False, False)
+
+    # Its newest activity can be ahead of the store's clock: settled is settled all the same.
+    again = edit("chat", settled=True)
+    assert (again["settled"], again["settled_changed"]) == (True, True)
+    assert _listed(store, "only") == {"chat"}
+
+
+def test_a_chat_settled_with_a_project_says_which_until_it_is_back(store, edit):
+    for sid in ("with", "alone"):
+        _chat(store, sid)
+    edit("with", settled=True, settled_with="p_web")
+    edit("alone", settled=True)
+
+    query = SessionQuery(order=SessionOrder.LAST_ACTIVE, settled="only")
+    listed = {entry.session.session_id: entry.as_list_row() for entry in store.sessions.list_sessions(query, compact_rows=True)}
+    assert {sid: row["settled_with"] for sid, row in listed.items()} == {"with": "p_web", "alone": None}
+
+    edit("with", settled=False)
+    edit("with", settled=True)
+    assert store.sessions.get(SessionId("with")).settled_with is None
 
 
 def test_a_chat_with_waiting_work_refuses_to_settle(store, edit):

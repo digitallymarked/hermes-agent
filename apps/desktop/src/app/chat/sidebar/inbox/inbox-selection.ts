@@ -4,26 +4,31 @@
  */
 import { atom } from 'nanostores'
 
-import { hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
+import type { SessionInfo } from '@/types/hermes'
+
+/** Whether a chat can be settled or reopened at all, be it by its own row, by the shortcut or picked with others.
+ *  `ambiguous`: two owners list one under its id, so no action can name it. `settles`: its gateway can. */
+export const canSettle = (
+  row: Pick<SessionInfo, 'archived' | 'provisional'>,
+  { ambiguous, settles }: { ambiguous: boolean; settles: boolean }
+): boolean => settles && !ambiguous && !row.archived && !row.provisional
 
 /** What a chat is picked for: an open one to settle, a settled one to reopen. */
 export type PickKind = 'open' | 'settled'
 
 interface PickableChat {
-  /** Listed by two owners under one id, so no action can name it. */
-  ambiguous: boolean
-  dot: SessionDotState
+  /** `canSettle` */
+  able: boolean
+  /** It runs or waits on the user, or may. */
+  live: boolean
   pinned: boolean
-  provisional: boolean
   settled: boolean
-  /** Its gateway can settle it. */
-  settles: boolean
 }
 
 /** Null for a chat that the action would leave where it is, so that the count is always what it does. A pin
  *  means keep in view: only the chat's own row settles it. */
-export function pickKind({ ambiguous, dot, pinned, provisional, settled, settles }: PickableChat): null | PickKind {
-  if (provisional || ambiguous || !settles) {
+export function pickKind({ able, live, pinned, settled }: PickableChat): null | PickKind {
+  if (!able) {
     return null
   }
 
@@ -31,7 +36,7 @@ export function pickKind({ ambiguous, dot, pinned, provisional, settled, settles
     return 'settled'
   }
 
-  return pinned || hasLiveTurn(dot) ? null : 'open'
+  return pinned || live ? null : 'open'
 }
 
 /** A chat as the list shows it, by `sessionRowKey`. */
@@ -43,6 +48,8 @@ export interface ListedChat {
 export interface InboxSelection {
   /** The chat a Shift-click's range starts from: the last one picked or let go. */
   anchor: null | string
+  /** Another one each time picking starts over, for an action on one selection to leave the next alone. */
+  id: number
   /** By `sessionRowKey`. */
   keys: ReadonlySet<string>
   /** What the picked chats are, which decides the one action there is for them. Never both. */
@@ -51,9 +58,11 @@ export interface InboxSelection {
   picking: boolean
 }
 
-const NONE: InboxSelection = { anchor: null, keys: new Set(), kind: null, picking: false }
+const NONE: InboxSelection = { anchor: null, id: 0, keys: new Set(), kind: null, picking: false }
 
 export const $inboxSelection = atom<InboxSelection>(NONE)
+
+let starts = 0
 
 // The rows on screen in their order, which a range is taken from. The Inbox keeps it current.
 let listed: readonly ListedChat[] = []
@@ -88,7 +97,7 @@ export function setInboxSelectable(rows: readonly ListedChat[]): void {
 function picksOf(kind: PickKind): InboxSelection {
   const selection = $inboxSelection.get()
 
-  return selection.kind === kind ? selection : { ...NONE, kind, picking: selection.picking }
+  return selection.kind === kind ? selection : { ...NONE, id: ++starts, kind, picking: selection.picking }
 }
 
 function toggle({ key, kind }: ListedChat): void {
@@ -125,7 +134,9 @@ function extendTo({ key, kind }: ListedChat): void {
 
 /** The row menu's Select: pick this chat, and let plain clicks pick more. */
 export function startInboxPicking({ key, kind }: { key: string; kind: PickKind }): void {
-  $inboxSelection.set({ anchor: key, keys: new Set([...picksOf(kind).keys, key]), kind, picking: true })
+  const selection = picksOf(kind)
+
+  $inboxSelection.set({ ...selection, anchor: key, keys: new Set([...selection.keys, key]), picking: true })
 }
 
 /**

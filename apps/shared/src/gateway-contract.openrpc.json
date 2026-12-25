@@ -37729,6 +37729,18 @@
             "default": false,
             "title": "Reopen",
             "type": "boolean"
+          },
+          "settled_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Settled At"
           }
         },
         "required": [

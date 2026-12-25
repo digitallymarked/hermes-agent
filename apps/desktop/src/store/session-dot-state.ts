@@ -26,11 +26,13 @@
 import { computed } from 'nanostores'
 
 import { stableArray, stableRecord } from '@/lib/stable-array'
+import type { SessionInfo } from '@/types/hermes'
 
 import { $backgroundRunningSessionIds, $backgroundStatusBySession } from './composer-status'
 import { $pausedQueueSessionIds } from './owner-queue-reconcile'
 import { $cronSessions, $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
+import { liveStateIsOf } from './session-live-source'
 import { isSessionOwnerRoute } from './session-request-router'
 import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from './session-runtime-owners'
 import {
@@ -319,6 +321,17 @@ export const $sessionDotStateById = computed(
     return (dotStates = stableRecord(dotStates, next))
   }
 )
+
+/** A row's own state, for a list of several agents' chats: a live one that belongs to another agent's chat of the
+ *  same id is not this row's. */
+export function rowDotState(
+  row: SessionInfo,
+  states: Readonly<Record<string, SessionDotState>>
+): SessionDotState | undefined {
+  const state = states[row.id]
+
+  return state && hasLiveTurn(state) && !liveStateIsOf(row) ? undefined : state
+}
 
 /** Listed, non-archived rows whose resolved status is unread. Alias keys in
  *  `$sessionDotStateById` are ignored unless they are themselves a listed row. */

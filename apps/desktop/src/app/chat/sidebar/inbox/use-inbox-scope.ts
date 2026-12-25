@@ -4,6 +4,7 @@ import type { SessionInfo } from '@/hermes'
 import { settledKey } from '@/store/session-settled'
 
 import { sessionRowKey } from '../simplified-session-identity'
+import { ambiguousSessionIds } from '../simplified-session-model'
 
 import { rowProjectKey, useRowProjects, useSettledProjects, type useShownProjects } from './use-inbox-projects'
 import type { InboxSidebarLists } from './use-inbox-sidebar'
@@ -27,6 +28,11 @@ export function useInboxScope(sidebar: InboxSidebarLists, shown: ReturnType<type
 
   // A branch is filed with its parent, which a search may not have matched.
   const filed = useMemo(() => [...(searching ? all : []), ...pool, ...settled], [all, pool, searching, settled])
+  // The shelf and a project's own pages show chats the list does not have: one id for two is as ambiguous there.
+  const ambiguousIds = useMemo(
+    () => ambiguousSessionIds([...all, ...pool, ...settled], agents.owner ?? undefined),
+    [agents.owner, all, pool, settled]
+  )
   const projects = useRowProjects(filed, agents.agents, agents.owner)
   const settledProjects = useSettledProjects(sidebar, projects)
   // A settled project has no active chat: its settled ones are what there is to show.
@@ -44,5 +50,17 @@ export function useInboxScope(sidebar: InboxSidebarLists, shown: ReturnType<type
   // No chat of the project is here to show meanwhile. A settled one has its shelf.
   const waiting = opening && ![...pool, ...(allSettled ? settled : [])].some(inScope)
 
-  return { allSettled, inScope, keys, older, pool, projects, reading, searching, settledProjects, waiting }
+  return {
+    allSettled,
+    ambiguousIds,
+    inScope,
+    keys,
+    older,
+    pool,
+    projects,
+    reading,
+    searching,
+    settledProjects,
+    waiting
+  }
 }

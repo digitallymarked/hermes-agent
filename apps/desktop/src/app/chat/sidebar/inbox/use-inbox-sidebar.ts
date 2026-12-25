@@ -46,7 +46,7 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, searc
   const shownSettledKeys = useMemo(
     () =>
       searching
-        ? new Set([...settledKeys, ...rows.filter(row => isSettledRow(row) && !isLiveChat(row.id)).map(settledKey)])
+        ? new Set([...settledKeys, ...rows.filter(row => isSettledRow(row) && !isLiveChat(row)).map(settledKey)])
         : settledKeys,
     [rows, searching, settledKeys]
   )
@@ -71,25 +71,27 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, searc
   // is refused, or undone, puts it back where it was.
   async function settleRow(row: SessionInfo) {
     const order = $pinnedSessionIds.get()
+    // A pin just taken off stays on the row until the list is read again.
+    const chat = { ...row, pinned: false }
 
-    const repin = async (chat = row) => {
-      await writePin(chat, true)
+    const repin = async (unpinned = row) => {
+      await writePin(unpinned, true)
       setPinnedSessionOrder(order)
     }
 
     if (!shared.pinnedIds.has(sessionRowKey(row))) {
-      await settleChat(row, copy)
+      await settleChat(chat, copy)
 
       return
     }
 
-    if ((await writePin(row, false)) && !(await settleChat({ ...row, pinned: false }, copy, repin))) {
+    if ((await writePin(row, false)) && !(await settleChat(chat, copy, repin))) {
       await repin()
     }
   }
 
   async function reopenRow(row: SessionInfo) {
-    if ((await reopenPicked([row], copy)).length === 0) {
+    if ((await reopenPicked([row], copy)).failed.length === 0) {
       search.saveHit(row, { settled_at: null })
     }
   }

@@ -25,7 +25,11 @@ export interface SettleCopy {
   nothingSettled: (project: string) => string
   leftLive: (count: number) => string
   leftPinned: (count: number) => string
+  /** Used, archived or settled anew since the action that an Undo was to take back. */
+  leftChanged: (count: number) => string
   leftFailed: (count: number) => string
+  /** A project is settled or reopened with every chat it has, or not at all. */
+  chatsUnread: (project: string) => string
   /** Follows `settledProject` when the project's messaging chats could not be listed. */
   messagingUnchecked: string
   refusedOne: (title: string) => string
@@ -52,7 +56,9 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `Nothing settled in ${project}.`,
     leftLive: count => `${count} still running or waiting for you.`,
     leftPinned: count => `${count} pinned, left as is.`,
+    leftChanged: count => `${count} changed since, left as is.`,
     leftFailed: count => `${count} could not be settled. Try again.`,
+    chatsUnread: project => `Not every chat of ${project} could be read, so nothing was changed. Try again.`,
     messagingUnchecked: 'Its messaging chats could not be checked, so some may still be open.',
     refusedOne: title => `“${title}” is still running or waiting for you.`,
     reopenFailed: count => `${count} could not be reopened. Try again.`,
@@ -76,7 +82,10 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `In ${project} wurde nichts abgeschlossen.`,
     leftLive: count => `Laufen noch oder warten auf dich: ${count}.`,
     leftPinned: count => `Angeheftet, unverändert: ${count}.`,
+    leftChanged: count => `Inzwischen geändert, so belassen: ${count}.`,
     leftFailed: count => `Nicht abgeschlossen: ${count}. Versuche es erneut.`,
+    chatsUnread: project =>
+      `Nicht alle Chats von ${project} konnten gelesen werden, daher wurde nichts geändert. Versuche es erneut.`,
     messagingUnchecked:
       'Die zugehörigen Messaging-Chats konnten nicht geprüft werden, einige sind vielleicht noch offen.',
     refusedOne: title => `„${title}“ läuft noch oder wartet auf dich.`,
@@ -100,7 +109,9 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `Rien n’a été classé dans ${project}.`,
     leftLive: count => `Encore en cours ou en attente de votre réponse : ${count}.`,
     leftPinned: count => `Épinglés, laissés tels quels : ${count}.`,
+    leftChanged: count => `Modifiés entre-temps, laissés tels quels : ${count}.`,
     leftFailed: count => `Échecs du classement : ${count}. Réessayez.`,
+    chatsUnread: project => `Certains chats de ${project} n’ont pas pu être lus, rien n’a donc été modifié. Réessayez.`,
     messagingUnchecked:
       'Ses discussions de messagerie n’ont pas pu être vérifiées, certaines sont peut-être encore ouvertes.',
     refusedOne: title => `« ${title} » est encore en cours ou attend votre réponse.`,
@@ -125,7 +136,10 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `No se terminó nada en ${project}.`,
     leftLive: count => `Aún en curso o a la espera de tu respuesta: ${count}.`,
     leftPinned: count => `Fijados, sin cambios: ${count}.`,
+    leftChanged: count => `Modificados entretanto, se dejaron como están: ${count}.`,
     leftFailed: count => `No se pudieron terminar: ${count}. Inténtalo de nuevo.`,
+    chatsUnread: project =>
+      `No se pudieron leer todos los chats de ${project}, así que no se cambió nada. Inténtalo de nuevo.`,
     messagingUnchecked: 'No se pudieron comprobar sus chats de mensajería; puede que algunos sigan abiertos.',
     refusedOne: title => `«${title}» sigue en curso o espera tu respuesta.`,
     reopenFailed: count => `No se pudieron reabrir: ${count}. Inténtalo de nuevo.`,
@@ -149,7 +163,10 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `${project} で完了にしたチャットはありません。`,
     leftLive: count => `実行中または回答待ち: ${count} 件。`,
     leftPinned: count => `ピン留めのため変更なし: ${count} 件。`,
+    leftChanged: count => `その後に変更があったため、そのままにしました: ${count} 件。`,
     leftFailed: count => `完了にできませんでした: ${count} 件。もう一度お試しください。`,
+    chatsUnread: project =>
+      `${project} のチャットをすべて読み込めなかったため、何も変更していません。もう一度お試しください。`,
     messagingUnchecked: 'メッセージングチャットを確認できなかったため、未完了のものが残っている可能性があります。',
     refusedOne: title => `「${title}」は実行中か、回答を待っています。`,
     reopenFailed: count => `再開できませんでした: ${count} 件。もう一度お試しください。`,
@@ -173,7 +190,9 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `${project} 中没有对话被完结。`,
     leftLive: count => `${count} 个仍在运行或等待你的回答。`,
     leftPinned: count => `${count} 个已置顶，保持不变。`,
+    leftChanged: count => `${count} 个之后有变动，保持原样。`,
     leftFailed: count => `${count} 个未能完结，请重试。`,
+    chatsUnread: project => `无法读取 ${project} 的全部对话，因此未作任何更改。请重试。`,
     messagingUnchecked: '无法检查它的消息应用对话，其中可能仍有未完结的。',
     refusedOne: title => `“${title}”仍在运行或等待你的回答。`,
     reopenFailed: count => `${count} 个未能重新打开，请重试。`,
@@ -197,7 +216,9 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `${project} 中沒有對話被完結。`,
     leftLive: count => `${count} 個仍在執行或等待你的回答。`,
     leftPinned: count => `${count} 個已釘選，保持不變。`,
+    leftChanged: count => `${count} 個之後有變動，保持原樣。`,
     leftFailed: count => `${count} 個未能完結，請重試。`,
+    chatsUnread: project => `無法讀取 ${project} 的全部對話，因此未作任何變更。請重試。`,
     messagingUnchecked: '無法檢查它的訊息應用對話，其中可能仍有未完結的。',
     refusedOne: title => `「${title}」仍在執行或等待你的回答。`,
     reopenFailed: count => `${count} 個未能重新開啟，請重試。`,
@@ -221,7 +242,10 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `В ${project} ничего не завершено.`,
     leftLive: count => `Ещё выполняются или ждут ответа: ${count}.`,
     leftPinned: count => `Закреплены, без изменений: ${count}.`,
+    leftChanged: count => `Изменились с тех пор, оставлены как есть: ${count}.`,
     leftFailed: count => `Не удалось завершить: ${count}. Повторите попытку.`,
+    chatsUnread: project =>
+      `Не удалось прочитать все чаты в ${project}, поэтому ничего не изменено. Повторите попытку.`,
     messagingUnchecked: 'Не удалось проверить его чаты из мессенджеров: некоторые могли остаться открытыми.',
     refusedOne: title => `Чат «${title}» ещё выполняется или ждёт вашего ответа.`,
     reopenFailed: count => `Не удалось открыть снова: ${count}. Повторите попытку.`,
@@ -245,7 +269,9 @@ const COPY: Record<BundledLocale, SettleCopy> = {
     nothingSettled: project => `لم يتم إنهاء أي محادثة في ${project}.`,
     leftLive: count => `قيد التشغيل أو بانتظارك: ${count}.`,
     leftPinned: count => `مثبّتة وبقيت كما هي: ${count}.`,
+    leftChanged: count => `تغيّرت منذ ذلك الحين وبقيت كما هي: ${count}.`,
     leftFailed: count => `تعذّر إنهاء: ${count}. حاول مرة أخرى.`,
+    chatsUnread: project => `تعذّرت قراءة جميع محادثات ${project}، لذلك لم يتغيّر شيء. حاول مرة أخرى.`,
     messagingUnchecked: 'تعذّر التحقق من محادثات المراسلة الخاصة به، وقد يظل بعضها مفتوحًا.',
     refusedOne: title => `«${title}» لا تزال قيد التشغيل أو بانتظارك.`,
     reopenFailed: count => `تعذّرت إعادة فتح: ${count}. حاول مرة أخرى.`,

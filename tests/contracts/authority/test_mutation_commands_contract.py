@@ -27,6 +27,8 @@ VALID = [
     ("rename", {"title": "t"}, rt.Rename("t")),
     ("archive", {"archived": True}, rt.Archive(True)),
     ("sidebar", {"pinned": True, "unread": False}, rt.Sidebar(pinned=True, unread=False)),
+    ("sidebar", {"settled": True, "settled_with": "p_web"}, rt.Sidebar(settled=True, settled_with="p_web")),
+    ("sidebar", {"settled": False, "expected_settled_at": 1.5}, rt.Sidebar(settled=False, expected_settled_at=1.5)),
 ]
 
 INVALID = [

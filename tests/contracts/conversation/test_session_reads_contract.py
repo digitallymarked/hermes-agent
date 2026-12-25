@@ -380,6 +380,33 @@ def test_live_listing_facts_name_the_last_turn_and_how_it_ended(backend, scope_a
     assert again.generation > claimed.generation
 
 
+def test_live_listing_facts_name_the_turn_that_ran_last_not_the_one_sent_last(backend, scope_a):
+    store_a = backend.open(scope_a)
+    require_capability(backend, "durable_admissions")
+    sid = SessionId("lt-2")
+    store_a.sessions.create(_new("lt-2"))
+    epoch = backend.begin_epoch(scope_a, "instance-contract")
+
+    def admit(request_id, intent="queue"):
+        return store_a.admissions.admit(epoch=epoch, principal_id="p", session_id=sid, request_id=request_id, payload={"text": request_id}, intent=intent)[0]
+
+    def run(expected, outcome):
+        claimed = store_a.admissions.claim(epoch=epoch, session_id=sid)
+        assert claimed.admission_id == expected.admission_id
+        store_a.admissions.settle(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, outcome=outcome)
+        row = store_a.sessions.live_listing_facts([sid]).rows[sid]
+        # CONTRACT: whatever ended just now is the last turn, though a redirect runs before prompts sent earlier.
+        assert (row.last_turn, row.last_turn_outcome) == (claimed.generation, outcome)
+
+    waiting, later = admit("queued-1"), admit("queued-2")
+    redirect, second = admit("redirect-1", "redirect"), admit("redirect-2", "redirect")
+    run(redirect, "completed")
+    run(second, "completed")
+    run(waiting, "failed")
+    run(later, "completed")
+    run(admit("redirect-3", "redirect"), "failed")
+
+
 # ── store-wide firsts ─────────────────────────────────────────────────────────
 
 

@@ -117,7 +117,7 @@ def test_a_paged_row_says_which_project_it_is_in_and_whether_it_is_settled(homes
     [row] = _search("comet", offset=0)["results"]
 
     listed = store.sessions.summary("filed").as_list_row()
-    keys = ("cwd", "git_repo_root", "project_id", "settled_at")
+    keys = ("cwd", "git_repo_root", "project_id", "settled_at", "settled_with")
     assert {key: row[key] for key in keys} == {key: listed[key] for key in keys}
     assert row["cwd"] == "/work/site"
     assert row["pinned"] is False
@@ -134,3 +134,18 @@ def test_a_client_that_does_not_page_gets_todays_answer(homes):
     assert set(answer) == {"results"}
     assert len(answer["results"]) == 20
     assert not {"cwd", "project_id", "settled_at"} & set(answer["results"][0])
+
+
+@pytest.mark.parametrize("paging", [{}, {"offset": 0}])
+def test_a_search_stops_reading_once_it_has_its_answer(homes, monkeypatch, paging):
+    store = homes["default"]
+    for n in range(100):
+        seed_session(store, f"s{n}", "desktop")
+        seed_messages(store, f"s{n}", _say("comet"))
+    read = []
+    get = type(store.sessions).get
+    monkeypatch.setattr(type(store.sessions), "get", lambda sessions, sid, *a, **k: read.append(sid) or get(sessions, sid, *a, **k))
+
+    assert len(_search("comet", **paging)["results"]) == 20
+    # One more tells a paged search whether another page follows.
+    assert len(set(read)) <= 20 + len(paging)

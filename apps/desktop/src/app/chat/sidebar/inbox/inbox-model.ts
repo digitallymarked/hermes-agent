@@ -1,5 +1,6 @@
 import type { SessionInfo } from '@/hermes'
-import { hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
+import { hasLiveTurn, rowDotState, type SessionDotState } from '@/store/session-dot-state'
+import { liveStateIsOf } from '@/store/session-live-source'
 
 import { sessionRowKey } from '../simplified-session-identity'
 
@@ -79,9 +80,9 @@ export function arrangeInbox({
       continue
     }
 
-    if (dots[row.id] === 'needs-input') {
+    if (rowDotState(row, dots) === 'needs-input') {
       sections.needsYou.push(row)
-    } else if (turns.has(row.id)) {
+    } else if (turns.has(row.id) && liveStateIsOf(row)) {
       sections.working.push(row)
     } else {
       sections.rest.push(row)

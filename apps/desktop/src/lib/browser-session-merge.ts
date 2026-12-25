@@ -11,7 +11,7 @@ import {
   mergeProfileSessionWindow,
   tagRegistrySessionResponse
 } from '../../electron/profile-session-routing'
-import { sessionListSortField } from '../../electron/session-slice-assembly'
+import { sessionListSortField, settledPart } from '../../electron/session-slice-assembly'
 
 /** Bound background secondary gateway list reads so an offline or slow relay
  *  never blocks the primary sidebar render. Matches Electron's 10s budget. */
@@ -266,15 +266,14 @@ async function fetchLegacySessionsPrefix(
     path: pagePath,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
   })
+  const fetchPage = async (pagePath: string) =>
+    settledPart(searchParams, await browserApi<SessionSlicePayload>(bootstrap, buildRequest(pagePath)))
 
   if ((offset === 0 || options.singleGateway) && limit <= LEGACY_SESSION_PAGE_LIMIT) {
-    return browserApi<SessionSlicePayload>(bootstrap, buildRequest(`/api/sessions?${legacy}`))
+    return fetchPage(`/api/sessions?${legacy}`)
   }
 
-  return fetchPagedSessionPrefix('/api/sessions', legacy, prefixLimit, LEGACY_SESSION_PAGE_LIMIT, pagePath =>
-    browserApi<SessionSlicePayload>(bootstrap, buildRequest(pagePath)),
-    startOffset
-  )
+  return fetchPagedSessionPrefix('/api/sessions', legacy, prefixLimit, LEGACY_SESSION_PAGE_LIMIT, fetchPage, startOffset)
 }
 
 async function fetchSliceFallback(
@@ -453,13 +452,16 @@ async function fetchGatewayAggregatePage(
     pathname === '/api/profiles/sessions' &&
     ((!options.singleGateway && offset > 0) || limit > AGGREGATE_SESSION_PAGE_LIMIT)
 
-  const fetchPage = <T>(path?: string) =>
-    browserApi<T>(bootstrap, {
-      ...request,
-      ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
-      ...(path ? { path } : {}),
-      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
-    })
+  const fetchPage = async <T>(path?: string) =>
+    settledPart(
+      searchParams,
+      await browserApi<T>(bootstrap, {
+        ...request,
+        ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
+        ...(path ? { path } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
+      })
+    )
 
   if (pathname === '/api/profiles/sessions/sidebar') {
     return deepenSidebarRecents(await fetchPage<SidebarPayload>(), searchParams, fetchPage<SessionSlicePayload>)

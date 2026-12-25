@@ -254,12 +254,12 @@ _CHAIN_MAX_SQL = f"""
                 )"""
 
 
-def _settled_clause(settled: str, last_active_sql: str) -> str:
+def _settled_clause(settled: str, last_active_sql: str, settled_at: str = "s.settled_at") -> str:
     """The listing predicate of ``SessionQuery.settled`` ("" for ``include``). SQLite stops at the first false
-    term, so only a row carrying a mark pays for *last_active_sql*."""
+    term, so only a row carrying a mark pays for *last_active_sql*. *settled_at*: ``NULL`` in a store without marks."""
     if settled == "include":
         return ""
-    is_settled = f"(s.settled_at IS NOT NULL AND s.pinned = 0 AND {last_active_sql} <= s.settled_at)"
+    is_settled = f"({settled_at} IS NOT NULL AND s.pinned = 0 AND {last_active_sql} <= {settled_at})"
     return is_settled if settled == "only" else f"NOT {is_settled}"
 
 

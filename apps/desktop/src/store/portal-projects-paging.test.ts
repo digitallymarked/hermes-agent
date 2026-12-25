@@ -20,6 +20,7 @@ const gatewayMock = vi.hoisted(() => ({
     open: false
   })),
   isActivePrimary: vi.fn(() => true),
+  openGatewayForAgent: vi.fn(async () => {}),
   requestGatewayForAgent: vi.fn()
 }))
 
@@ -30,6 +31,7 @@ vi.mock('@/store/gateway', () => ({
   ensureActiveGatewayOpen: gatewayMock.ensureActiveGatewayOpen,
   gatewayRouteState: gatewayMock.gatewayRouteState,
   isActivePrimary: gatewayMock.isActivePrimary,
+  openGatewayForAgent: gatewayMock.openGatewayForAgent,
   requestGatewayForAgent: gatewayMock.requestGatewayForAgent
 }))
 
@@ -174,6 +176,32 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
         expect.objectContaining({ project_id: 'p_big', settled: 'exclude' }),
         expect.objectContaining({ cursor: 'cur-1', project_id: 'p_big', settled: 'exclude' })
       ])
+    })
+
+    it('asks a gateway it has no socket to for the open chats alone, all of them, once it knows that it can', async () => {
+      gatewayMock.gatewayRouteState.mockReturnValue({ gateway: null, open: false })
+      gatewayMock.openGatewayForAgent.mockImplementationOnce(async () => void settlingGateway())
+      gatewayMock.requestGatewayForAgent.mockResolvedValue(page([makeSession('s-1', 10)], null))
+
+      expect((await listPortalProjectChats(owner, 'p_big')).map(row => row.id)).toEqual(['s-1'])
+      expect(gatewayMock.requestGatewayForAgent.mock.calls[0][3]).toMatchObject({ limit: 200, settled: 'exclude' })
+    })
+
+    it.each([
+      { can: { projectSessionsPaging: false, settledSessions: true }, why: 'cannot page them' },
+      { can: { projectSessionsPaging: true, settledSessions: false }, why: 'cannot leave the settled ones out' }
+    ])('does not pass off a list of chats as whole where the gateway $why', async ({ can }) => {
+      gatewayMock.gatewayRouteState.mockReturnValue({ gateway: { ...can, waitForCapabilities: async () => {} }, open: true })
+      gatewayMock.requestGatewayForAgent.mockResolvedValue(page([makeSession('s-1', 10)], null))
+
+      await expect(listPortalProjectChats(owner, 'p_big')).rejects.toThrow()
+    })
+
+    it('does not pass off a list of chats as whole where its pages come round again', async () => {
+      settlingGateway()
+      gatewayMock.requestGatewayForAgent.mockResolvedValue(page([makeSession('s-1', 10)], 'cur-1'))
+
+      await expect(listPortalProjectChats(owner, 'p_big')).rejects.toThrow()
     })
 
     it('are left out of the project reads of the Inbox, but the key never goes to a backend that refuses it', async () => {

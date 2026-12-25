@@ -21,8 +21,3 @@ export function isProjectSettled(
     settledChats.every(row => (row.last_active || row.started_at || 0) <= settledAt)
   )
 }
-
-/** Of a project's settled chats, the ones settled along with it, which come back with it. */
-export function chatsSettledWithProject(project: PortalProject, settledChats: readonly SessionInfo[]): SessionInfo[] {
-  return settledChats.filter(row => Number(row.settled_at) >= (project.settledAt ?? 0))
-}

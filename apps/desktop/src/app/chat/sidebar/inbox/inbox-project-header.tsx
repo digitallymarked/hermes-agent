@@ -10,8 +10,7 @@ import { Check } from '@/lib/icons'
 import { $inboxProject } from '@/store/chat-inbox'
 import { notifyError } from '@/store/notifications'
 import type { PortalProject } from '@/store/portal-projects'
-import { chatsSettledWithProject } from '@/store/project-settled'
-import { $settlingOwners, listEverySettledSession, settlesFor } from '@/store/session-settled'
+import { $settlingOwners, settlesFor } from '@/store/session-settled'
 
 import { drawableProjectIcon } from '../projects/project-appearance'
 
@@ -19,14 +18,7 @@ import { useInboxCopy } from './inbox-copy'
 import { listedProjectKey } from './project-choices'
 import { reopenProject, settleProject } from './settle-actions'
 import { useSettleCopy } from './settle-copy'
-import {
-  filedIn,
-  resolveRowProjects,
-  type RowProject,
-  rowProjectKey,
-  type useShownProjects
-} from './use-inbox-projects'
-import type { InboxSidebarLists } from './use-inbox-sidebar'
+import { filedIn, type RowProject, rowProjectKey, type useShownProjects } from './use-inbox-projects'
 
 interface InboxProjectHeaderProps {
   /** Absent until there is something to count. */
@@ -103,7 +95,6 @@ function InboxProjectHeader({ count, onClear, onReopen, onSettle, project }: Inb
 }
 
 interface InboxScopeHeaderProps {
-  agents: InboxSidebarLists['agents']
   /** The project's chats on screen. */
   loaded: readonly SessionInfo[]
   onClear: () => void
@@ -120,11 +111,12 @@ interface InboxScopeHeaderProps {
 
 /** Says which project the list is narrowed to. Its actions act for every agent that has it. */
 export function InboxScopeHeader(props: InboxScopeHeaderProps) {
-  const { agents, loaded, onClear, projects, settledProjects, shown } = props
+  const { loaded, onClear, projects, settledProjects, shown } = props
   const { t } = useI18n()
   const settleCopy = useSettleCopy()
   const settlingOwners = useStore($settlingOwners)
   const { copies } = shown
+  const onError = (error: unknown) => notifyError(error, t.errors.genericFailure)
   const isSettled = (copy: RowProject) => settledProjects.has(rowProjectKey(copy))
   const allSettled = copies.every(isSettled)
   const listed = loaded.filter(row => !row.provisional).length || (allSettled ? props.settledCount : 0)
@@ -141,21 +133,12 @@ export function InboxScopeHeader(props: InboxScopeHeaderProps) {
     const settled = await settleProject(
       copies.map(copy => ({ ...copy, loaded: filedIn(copy, loaded, projects), settled: isSettled(copy) })),
       settleCopy,
-      error => notifyError(error, t.errors.genericFailure)
+      onError
     )
 
     if (settled && $inboxProject.get() === chosen) {
       onClear()
     }
-  }
-
-  // The shelf may not have read every chat of the batch, so the backend names them.
-  const reopen = async () => {
-    const everySettled = await listEverySettledSession()
-    const theirs = resolveRowProjects(everySettled, agents.agents, agents.owner)
-    const batch = copies.flatMap(copy => chatsSettledWithProject(copy.project, filedIn(copy, everySettled, theirs)))
-
-    await reopenProject(copies, batch, settleCopy)
   }
 
   return (
@@ -164,7 +147,7 @@ export function InboxScopeHeader(props: InboxScopeHeaderProps) {
       // One project's action under way does not hold up the next one's.
       key={listedProjectKey(copies[0])}
       onClear={onClear}
-      onReopen={allSettled ? reopen : undefined}
+      onReopen={allSettled ? () => reopenProject(copies, settleCopy, onError) : undefined}
       onSettle={allSettled || !canSettle ? undefined : settle}
       project={copies[0].project}
     />

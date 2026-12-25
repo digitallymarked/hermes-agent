@@ -4168,6 +4168,8 @@
     "redesign.hiddenAgent.show",
     "redesign.hiddenAgent.showInChatList",
     "redesign.hiddenAgent.unread",
+    "redesign.inboxSettle.chatsUnread",
+    "redesign.inboxSettle.leftChanged",
     "redesign.inboxSettle.leftFailed",
     "redesign.inboxSettle.leftLive",
     "redesign.inboxSettle.leftPinned",

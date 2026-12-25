@@ -44,6 +44,8 @@ export interface InboxOutcome {
 type Outcomes = Readonly<Record<string, InboxOutcome>>
 
 interface Turn {
+  /** The agent whose gateway was asked, for a turn that no event has told of. */
+  owner?: SessionOwnerScope
   runtimeId: string
   storedSessionId: string
   turn?: number
@@ -103,13 +105,18 @@ function readingKey(): null | string {
   return focused ? locate(focused, knownOwnerForSession(focused)).key : null
 }
 
+const placeOf = ({ owner, runtimeId, storedSessionId }: Turn): Place =>
+  locate(storedSessionId, runtimeSessionOwner(runtimeId) ?? owner)
+
 /** The gateway runs this turn, so whatever came before it is over. */
-export function noteTurnRunning({ runtimeId, storedSessionId, turn }: Turn): void {
+export function noteTurnRunning(running: Turn): void {
+  const { runtimeId, turn } = running
+
   if (!$inboxShowing.get() || turn === undefined) {
     return
   }
 
-  const place = locate(storedSessionId, runtimeSessionOwner(runtimeId))
+  const place = placeOf(running)
   const known = newest($inboxOutcomes.get(), place.keys)
   const ended = known?.session === runtimeId ? (known.turn ?? -1) : -1
 
@@ -120,13 +127,13 @@ export function noteTurnRunning({ runtimeId, storedSessionId, turn }: Turn): voi
 
 /** The gateway ended a turn; `kind` is null when the user stopped it. The chat being read needs no label. */
 export function noteTurnEnded(end: Turn & { kind: InboxOutcomeKind | null }): void {
-  const { kind, runtimeId, storedSessionId, turn } = end
+  const { kind, runtimeId, turn } = end
 
   if (!$inboxShowing.get()) {
     return
   }
 
-  const place = locate(storedSessionId, runtimeSessionOwner(runtimeId))
+  const place = placeOf(end)
   const known = newest($inboxOutcomes.get(), place.keys)
   const ended = known?.session === runtimeId ? known.turn : undefined
 
@@ -153,7 +160,7 @@ export function noteTurnMissed(missed: Turn & { outcome: null | string | undefin
   if (
     !outcome ||
     !Object.values($inboxOutcomes.get()).some(isNews) ||
-    !isNews(newest($inboxOutcomes.get(), locate(storedSessionId, runtimeSessionOwner(runtimeId)).keys))
+    !isNews(newest($inboxOutcomes.get(), placeOf(missed).keys))
   ) {
     return
   }

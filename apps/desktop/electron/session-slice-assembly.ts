@@ -83,6 +83,16 @@ export function sessionListSortField(searchParams: URLSearchParams): 'last_activ
   return searchParams.get('order') === 'created' ? 'started_at' : 'last_active'
 }
 
+/** What a gateway's answer adds to a merged list. One older than settling does not know `settled=only` and answers
+ *  with the chats it has: none of them is settled, so it has no part in such a page, nor in its count. */
+export function settledPart<T>(searchParams: URLSearchParams, answer: T): T {
+  const rows = (answer as { sessions?: unknown } | null)?.sessions
+
+  return searchParams.get('settled') === 'only' && Array.isArray(rows) && rows.some(row => !row?.settled_at)
+    ? { ...answer, profile_totals: {}, sessions: [], total: 0 }
+    : answer
+}
+
 /** The flags a sidebar slice carries for its profiles: "another page exists?" per profile. */
 export type ProfilesTruncated = Record<string, boolean>
 

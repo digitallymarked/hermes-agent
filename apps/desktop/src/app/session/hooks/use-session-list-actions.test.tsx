@@ -42,6 +42,7 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import { unsettleSessions } from '@/store/session-settled'
 import {
   $workingSessionIds,
   clearAllSessionStates,
@@ -50,6 +51,7 @@ import {
 } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { resetSidebarSnapshotLiveState } from '@/store/sidebar-snapshot'
+import { settleBackend } from '@/test/settle-backend'
 
 import { deferred } from '../../../test/deferred'
 
@@ -1644,6 +1646,78 @@ describe('settled chats in the lists', () => {
     await act(async () => setInboxSidebar(true))
     expect(ids($sessions.get())).toEqual(['new', 'old'])
     expect(ids($messagingSessions.get())).toEqual(['signal-new', 'signal-old'])
+  })
+
+  describe.each([
+    { list: () => $sessions.get(), read: (on: ReturnType<typeof mount>) => on.refreshSessions(), what: 'the list' },
+    {
+      list: () => $messagingSessions.get(),
+      read: (on: ReturnType<typeof mount>) => on.refreshMessagingSessions(),
+      what: 'the messaging chats'
+    },
+    {
+      list: () => $messagingSessions.get(),
+      read: (on: ReturnType<typeof mount>) => on.loadMoreMessagingForPlatform('signal'),
+      what: 'a further page of them'
+    }
+  ])('of which one is reopened while $what are on their way', ({ list, read, what }) => {
+    const chat = (what === 'the list' ? recents : signal)[1]
+    const bridge = window.hermesDesktop
+    let firstAnswer = deferred<void>()
+
+    beforeEach(async () => {
+      const real = await vi.importActual<Record<string, (...args: unknown[]) => never>>('@/hermes')
+      const server = settleBackend(() => 3000)
+      let asked = 0
+      server.change(chat.id, { settledAt: 2000 })
+      firstAnswer = deferred<void>()
+      listAllProfileSessions.mockImplementation(real.listAllProfileSessions)
+      listSidebarSessions.mockImplementation(real.listSidebarSessions)
+
+      window.hermesDesktop = {
+        ...bridge,
+        api: async ({ body, method, path }: { body?: object; method?: string; path: string }) => {
+          if (method === 'PATCH' || path.includes('/mutation-snapshot')) {
+            return method === 'PATCH' ? server.patch(chat.id, body ?? {}) : server.snapshot(chat.id)
+          }
+
+          // A page is what the gateway had when it was asked, however long it is on its way.
+          const open = (rows: SessionInfo[]) => rows.filter(({ id }) => server.chat(id).settledAt === null)
+          const page = { ...sidebar({ sessions: open(recents) }, [], open(signal)), sessions: open(signal), total: 3 }
+          asked += 1
+
+          if (asked === 1) {
+            await firstAnswer.promise
+          }
+
+          return page
+        }
+      } as typeof window.hermesDesktop
+    })
+
+    afterEach(() => {
+      window.hermesDesktop = bridge
+    })
+
+    it.each([
+      { again: false, how: 'that answer' },
+      { again: true, how: 'a read made after it, which that answer could have served' }
+    ])('$how does not take the chat away again', async ({ again }) => {
+      const actions = mount()
+      await act(async () => {
+        const reading = [read(actions)]
+        await unsettleSessions([chat])
+
+        if (again) {
+          reading.push(read(actions))
+        }
+
+        firstAnswer.resolve()
+        await Promise.all(reading)
+      })
+
+      expect(ids(list())).toContain(chat.id)
+    })
   })
 
   it('a messaging page asked for before the change is not published after it', async () => {

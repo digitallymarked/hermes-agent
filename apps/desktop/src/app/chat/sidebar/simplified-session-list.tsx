@@ -47,15 +47,17 @@ import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $inboxOutcomes, type InboxOutcomeKind, rowOutcome } from '@/store/inbox-outcomes'
+import { $inboxTurns, isUnderWay } from '@/store/inbox-turns'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
+import { $sessionDotStateById, hasLiveTurn, rowDotState, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
+import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
 import { $settlingOwners, settledKey, settlesFor } from '@/store/session-settled'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
@@ -66,7 +68,7 @@ import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../ses
 
 import { dayHeadings } from './inbox/day-groups'
 import { useInboxCopy } from './inbox/inbox-copy'
-import { $inboxSelection, pickByClick, pickKind, startInboxPicking } from './inbox/inbox-selection'
+import { $inboxSelection, canSettle, pickByClick, pickKind, startInboxPicking } from './inbox/inbox-selection'
 import { useSettleCopy } from './inbox/settle-copy'
 import { mergeVisibleReorder } from './order'
 import {
@@ -481,31 +483,41 @@ function ArchivedRowTag({ label }: { label?: string }) {
   )
 }
 
-/** The row's Settle or Reopen verb. A chat that is running or waiting on the user keeps the verb in
- *  place, unavailable, and says why. A chat whose gateway cannot settle (`able`) has none. */
+/** The row's Settle or Reopen verb. A chat that is running or waiting on the user (`live`) keeps the verb in
+ *  place, unavailable, and says why. A chat that cannot be settled (`able`) has none. */
 function useRowSettle(
   row: SessionInfo,
-  { onSettle, settledKeys }: Pick<SessionRowProps, 'onSettle' | 'settledKeys'>,
+  onSettle: SessionRowProps['onSettle'],
   dotState: SessionDotState,
-  able: boolean
+  { able, live, settled }: { able: boolean; live: boolean; settled: boolean }
 ) {
   const copy = useSettleCopy()
 
-  if (!onSettle || row.archived || !able) {
+  if (!onSettle || !able) {
     return undefined
   }
 
-  const settled = Boolean(settledKeys?.has(settledKey(row)))
-  const blocked =
-    settled || !hasLiveTurn(dotState) ? undefined : dotState === 'needs-input' ? copy.needsAnswer : copy.stillRunning
+  const blocked = settled || !live ? undefined : dotState === 'needs-input' ? copy.needsAnswer : copy.stillRunning
 
   return {
     blocked,
     label: settled ? copy.reopen : copy.settle,
     onSelect: () => !blocked && onSettle(row, !settled),
-    settled,
-    settledLabel: copy.settled
+    settled
   }
+}
+
+/** The row's dot. The Inbox (`owned`) lists every agent's chats together, so its rows tell a chat's own turn from
+ *  that of another agent's chat with the same id. */
+function useRowDotState(row: SessionInfo, unread: boolean, owned: boolean | undefined): SessionDotState {
+  return useStoresSelector(
+    owned ? [$sessionDotStateById, $runtimeSessionOwnersVersion] : [$sessionDotStateById],
+    () => {
+      const states = $sessionDotStateById.get()
+
+      return (owned ? rowDotState(row, states) : states[row.id]) ?? (unread ? 'unread' : 'idle')
+    }
+  )
 }
 
 /** What a list that settles and picks its chats adds to a row: how the last turn ended, the second
@@ -521,25 +533,22 @@ function useInboxRow(
   rowRef: RefObject<HTMLElement | null>
 ) {
   const copy = useInboxCopy()
-  const { renderDetail } = props
+  const settleCopy = useSettleCopy()
+  const { onSettle, renderDetail, selectable, settledKeys } = props
   const ended = useStoreSelector($inboxOutcomes, outcomes => (renderDetail ? rowOutcome(outcomes, row) : undefined))
   const outcome = hasLiveTurn(dotState) ? undefined : ended
   const detail = renderDetail?.(row)
-  const able = useStoreSelector($settlingOwners, owners => Boolean(props.onSettle) && settlesFor(owners, row))
-  const settle = useRowSettle(row, props, dotState, able)
+  const settles = useStoreSelector($settlingOwners, owners => Boolean(onSettle) && settlesFor(owners, row))
+  const live = useStoresSelector(
+    selectable ? [$sessionDotStateById, $inboxTurns, $runtimeSessionOwnersVersion] : [],
+    () => (selectable ? isUnderWay(row, $sessionDotStateById.get(), $inboxTurns.get()) : hasLiveTurn(dotState))
+  )
   const ambiguous = props.ambiguousIds.has(row.id)
+  const able = canSettle(row, { ambiguous, settles })
+  const settled = !row.archived && Boolean(settledKeys?.has(settledKey(row)))
+  const settle = useRowSettle(row, onSettle, dotState, { able, live, settled })
   const rowKey = sessionRowKey(row)
-  // A chat is picked for the verb its own row has: an archived one has none.
-  const kind = props.selectable
-    ? pickKind({
-        ambiguous,
-        dot: dotState,
-        pinned: props.pinnedIds.has(rowKey),
-        provisional: false,
-        settled: Boolean(settle?.settled),
-        settles: Boolean(settle)
-      })
-    : null
+  const kind = selectable ? pickKind({ able, live, pinned: props.pinnedIds.has(rowKey), settled }) : null
   // A button that is picked or not while chats are being picked; at rest it only opens its chat.
   const picked = useStoreSelector($inboxSelection, selection =>
     !kind
@@ -558,7 +567,7 @@ function useInboxRow(
       // A picked row's own actions stand aside for the strip's, and its age stays under the pointer.
       actions: ambiguous || picked ? undefined : '',
       detail: detail ? '' : undefined,
-      outcome: settle?.settled ? undefined : outcome,
+      outcome: settled ? undefined : outcome,
       selected: picked ? '' : undefined
     },
     outcome,
@@ -566,7 +575,7 @@ function useInboxRow(
     picked,
     /** Whether the click was the selection's instead of the row's. */
     pickedByClick: (event: MouseEvent) =>
-      Boolean(props.selectable) && pickByClick(event, { key: rowKey, kind, picks: able && !ambiguous }),
+      Boolean(selectable) && pickByClick(event, { key: rowKey, kind, picks: settles && !ambiguous }),
     select: kind
       ? {
           focus: () => rowRef.current?.querySelector<HTMLElement>('.portal-session-open')?.focus(),
@@ -575,8 +584,7 @@ function useInboxRow(
         }
       : undefined,
     settle,
-    settleButton: ambiguous ? undefined : settle,
-    settledTag: surface === 'search' && settle?.settled ? settle.settledLabel : undefined
+    settledTag: surface === 'search' && settled ? settleCopy.settled : undefined
   }
 }
 
@@ -896,7 +904,7 @@ function StoredSessionRow({
     : sessionTitle(row)
   // Search and project rows may not be in the loaded slices that feed the global dots.
   const unread = useStoreSelector($unreadWriteGuard, guard => guardedUnread(row, guard.get(row.id)))
-  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? (unread ? 'unread' : 'idle'))
+  const dotState = useRowDotState(row, unread, props.selectable)
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)
   const popoverOpenHere = useStoreSelector($subagentPopoverTarget, target => target?.sessionId === row.id)
@@ -1136,7 +1144,7 @@ function StoredSessionRow({
     >
       {button}
       {inboxRow.detail}
-      <RowSettleButton settle={inboxRow.settleButton} title={title} />
+      <RowSettleButton settle={inboxRow.settle} title={title} />
       {!ambiguous && (
         <Tooltip>
           <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>

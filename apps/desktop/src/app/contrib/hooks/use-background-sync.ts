@@ -925,9 +925,15 @@ export function resetTypingActivityTracking(): void {
   lastRendererInputAt = 0
 }
 
-/** What the snapshot proves about a session's turn, for the inbox: it is running, or it ended and how. */
-function noteSnapshotTurn(session: LiveSessionStatusItem, runtimeId: string, storedSessionId: string): void {
-  const turn = { runtimeId, storedSessionId, turn: session.turn ?? undefined }
+/** What a backend's snapshot proves about a session's turn, for the inbox: it is running, or it ended and how. */
+function noteSnapshotTurn(
+  session: LiveSessionStatusItem,
+  runtimeId: string,
+  storedSessionId: string,
+  { connectionId, profile }: { connectionId: null | string; profile: string }
+): void {
+  const owner = connectionId ? { connectionId, profile } : profile
+  const turn = { owner, runtimeId, storedSessionId, turn: session.turn ?? undefined }
 
   if (session.status === 'working' || session.status === 'waiting') {
     noteTurnRunning(turn)
@@ -1131,7 +1137,7 @@ export function rehydrateLiveSessionStatuses(
     }
 
     seen.set(runtimeSessionId, storedSessionId)
-    noteSnapshotTurn(session, runtimeSessionId, storedSessionId)
+    noteSnapshotTurn(session, runtimeSessionId, storedSessionId, { connectionId, profile: profileKey })
 
     if (unfinished) {
       // A poll that still lists the turn is an event: reset the silence

@@ -4,6 +4,7 @@ import { type RefObject, useEffect, useEffectEvent, useRef, useState } from 'rea
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
+import { $inboxTurns, isUnderWay } from '@/store/inbox-turns'
 import { notifyError } from '@/store/notifications'
 import { $sessionDotStateById } from '@/store/session-dot-state'
 import { $settlingOwners, settledKey, settlesFor } from '@/store/session-settled'
@@ -12,6 +13,7 @@ import { sessionRowKey } from '../simplified-session-identity'
 
 import {
   $inboxSelection,
+  canSettle,
   claimInboxShortcuts,
   clearInboxSelection,
   type InboxShortcut,
@@ -61,13 +63,17 @@ export function useInboxSelection({
 }: InboxSelectionOptions) {
   const { t } = useI18n()
   const copy = useSettleCopy()
-  const { anchor, keys, kind } = useStore($inboxSelection)
+  const { anchor, id, keys, kind } = useStore($inboxSelection)
   const dots = useStore($sessionDotStateById)
+  const turns = useStore($inboxTurns)
   const settlingOwners = useStore($settlingOwners)
   const [busy, setBusy] = useState(false)
   // Known at once, where `busy` waits for a render: a click and the shortcut can come before it.
   const running = useRef(false)
   const focusing = useRef(0)
+
+  const able = (row: SessionInfo) =>
+    canSettle(row, { ambiguous: ambiguousIds.has(row.id), settles: settlesFor(settlingOwners, row) })
 
   const listed = rows.map(row => {
     const key = sessionRowKey(row)
@@ -75,13 +81,10 @@ export function useInboxSelection({
     return {
       key,
       kind: pickKind({
-        ambiguous: ambiguousIds.has(row.id),
-        dot: dots[row.id] ?? 'idle',
+        able: able(row),
+        live: isUnderWay(row, dots, turns),
         pinned: pinnedIds.has(key),
-        provisional: Boolean(row.provisional),
-        settled: settledKeys.has(settledKey(row)),
-        // An archived chat's own row has no Settle either: it would stay where it is.
-        settles: !row.archived && settlesFor(settlingOwners, row)
+        settled: settledKeys.has(settledKey(row))
       })
     }
   })
@@ -130,23 +133,15 @@ export function useInboxSelection({
     focusHere()
   }
 
-  const settle = async (chats: readonly SessionInfo[]) => {
-    const { failed, settled } = await settleChats(chats, copy)
-
-    return { failed, moved: settled }
-  }
-
   const reopen = async (chats: readonly SessionInfo[]) => {
-    const failed = await reopenPicked(chats, copy)
-    const moved = chats.filter(row => !failed.includes(row))
+    const outcome = await reopenPicked(chats, copy)
+    chats.filter(row => !outcome.failed.includes(row)).forEach(onReopened)
 
-    moved.forEach(onReopened)
-
-    return { failed, moved }
+    return outcome
   }
 
   /** The one action there is for the picked chats. A chat that fails stays picked, and so does one picked
-   *  meanwhile. */
+   *  meanwhile. Where they were let go and others are picked by then, those are left as they are. */
   const act = async () => {
     if (running.current) {
       return
@@ -158,11 +153,14 @@ export function useInboxSelection({
     const chats = picked.map(row => ({ ...row, pinned: false }))
 
     try {
-      const { failed, moved } = await (kind === 'settled' ? reopen(chats) : settle(chats))
+      const { failed, moved } = await (kind === 'settled' ? reopen(chats) : settleChats(chats, copy))
       const done = keysOf(chats.filter(row => !failed.includes(row)))
+      const now = $inboxSelection.get()
 
-      setInboxSelected([...$inboxSelection.get().keys].filter(key => !done.has(key)))
-      refocus(keysOf(moved), here)
+      if (now.kind === null || now.id === id) {
+        setInboxSelected([...now.keys].filter(key => !done.has(key)))
+        refocus(keysOf(moved.map(move => move.row)), here)
+      }
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
     } finally {
@@ -178,7 +176,7 @@ export function useInboxSelection({
       ? rows.find(candidate => sessionRowKey(candidate) === item?.dataset.sessionKey)
       : undefined
 
-    if (!row || row.provisional || !settlesFor(settlingOwners, row)) {
+    if (!row || !able(row)) {
       return false
     }
 

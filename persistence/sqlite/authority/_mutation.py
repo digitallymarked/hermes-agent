@@ -11,7 +11,8 @@ import time
 from functools import partial
 
 from persistence.authority.runtime import (
-    COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation, parse_project_membership,
+    COMPACTED_TARGET_DETAIL, SETTLE_FIELDS, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation,
+    parse_project_membership,
 )
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import bindings_agree
@@ -137,7 +138,8 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     from ..conversation._store.titles import _retire_canonical_bot_chat_in_transaction, _set_session_title_in_transaction, sanitize_title
     affected = set()
     result = {}
-    for key, value in payload.items():
+    edits, settle = _split_settle(payload)
+    for key, value in edits.items():
         if key == 'voice_chat':
             affected.update(_mark_voice_chat(conn, _compression_tip_on(holder, conn, session_id)))
         elif key == 'title':
@@ -167,9 +169,6 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
             affected.update(_set_lineage_column_in_transaction(holder, conn, 'project_id', session_id, stored))
             result['project_membership'] = membership.to_wire()
             result['project_id'] = stored
-        elif key in _FLAG_WRITERS:
-            affected.update(_FLAG_WRITERS[key](holder, conn, session_id, value))
-            result[key] = value
         else:
             column = 'last_read_at' if key == 'unread' else key
             stored = (0.0 if value else time.time()) if key == 'unread' else int(value)
@@ -178,24 +177,50 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
                 # Desktop's Archive is this sidebar write: it retires the canonical Bot Chat like set_archived.
                 affected.update(_retire_canonical_bot_chat_in_transaction(holder, conn, session_id))
             result[key] = value
+    if settle:
+        # Last: a pin the same command takes off is off by now.
+        moved, settled = _set_settled(holder, conn, session_id, settle)
+        affected.update(moved)
+        result.update(settled)
     return affected, result
 
 
-def _set_settled(holder, conn, session_id, settled):
-    """Settling refuses while any segment of the chat has queued or running work, and drops its pin."""
+def _split_settle(payload):
+    """The payload's other edits, and its settle or reopen with what qualifies it."""
+    edits = dict(payload)
+    return edits, {key: edits.pop(key) for key in SETTLE_FIELDS if key in edits}
+
+
+def _set_settled(holder, conn, session_id, settle):
+    """The settle or reopen of ``persistence.authority.runtime.Sidebar``: ``(ids written, receipt fields)``."""
+    from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
+    from ..conversation._store.sql_common import _sql_session_last_active
+    write = partial(_set_lineage_column_in_transaction, holder, conn)
+    lineage = conn.execute(
+        _LINEAGE_CTE_SQL + f"SELECT s.id, s.settled_at, s.pinned, s.archived, {_sql_session_last_active('s')} AS last_active "
+        'FROM sessions s WHERE s.id IN (SELECT id FROM lineage)', (session_id, session_id)).fetchall()
+    mark = max((row['settled_at'] for row in lineage if row['settled_at'] is not None), default=None)
+    last_active = max((row['last_active'] for row in lineage if row['last_active'] is not None), default=0.0)
+    settled = mark is not None and last_active <= mark and not any(row['pinned'] for row in lineage)
+    moved = []
+    if settle['settled'] and not settled:
+        _require_settleable(holder, conn, session_id, lineage)
+        # A message can carry a time ahead of this clock, and a mark before the last activity would settle nothing.
+        mark, settled = max(time.time(), last_active), True
+        write('settled_with', session_id, settle.get('settled_with'))
+        moved = write('settled_at', session_id, mark)
+    elif settled and not settle['settled'] and settle.get('expected_settled_at', mark) == mark:
+        moved, settled = write('settled_at', session_id, None, extra_set_sql=', settled_with = NULL'), False
+    return moved, {'settled': settled, 'settled_at': mark if settled else None, 'settled_changed': bool(moved)}
+
+
+def _require_settleable(holder, conn, session_id, lineage):
     from ._runtime_guards import require_idle
     from ..conversation._store.local import owned_lineage_ids
-    from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
-    if not settled:
-        return _set_lineage_column_in_transaction(holder, conn, 'settled_at', session_id, None)
-    lineage = [row[0] for row in conn.execute(_LINEAGE_CTE_SQL + 'SELECT id FROM lineage', (session_id, session_id))]
-    require_idle(holder, conn, list(dict.fromkeys([*lineage, *owned_lineage_ids(conn, session_id)])))
-    return _set_lineage_column_in_transaction(holder, conn, 'settled_at', session_id, time.time(),
-                                              extra_set_sql=', pinned = 0')
-
-
-#: Sidebar flags whose write is more than one lineage column: key -> ``(holder, conn, session_id, value)`` -> affected ids.
-_FLAG_WRITERS = {'settled': _set_settled}
+    for flag in ('pinned', 'archived'):
+        if any(row[flag] for row in lineage):
+            raise AuthorityRefusal(f'session_{flag}', field='settled')
+    require_idle(holder, conn, list(dict.fromkeys([*(row['id'] for row in lineage), *owned_lineage_ids(conn, session_id)])))
 
 
 def _delete(holder, conn, session_id, payload, *, media_root, owner):

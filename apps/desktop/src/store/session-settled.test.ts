@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { deferred } from '@/test/deferred'
 import { makeSessionInfo } from '@/test/session-info'
+import { settleBackend } from '@/test/settle-backend'
 
 import { $sessions } from './session'
 import {
@@ -12,8 +14,9 @@ import {
   $settlingOwners,
   $shelvedSessions,
   forgetSettledSession,
-  listEverySettledSession,
+  holdOwners,
   listOpenMessagingChats,
+  listSettledChats,
   loadMoreSettledSessions,
   loadSettledSessions,
   resetSettledSessions,
@@ -22,7 +25,7 @@ import {
   settlesFor,
   unsettleSessions
 } from './session-settled'
-import { clearAllSessionStates, publishSessionState } from './session-states'
+import { clearAllSessionStates, publishSessionState, recordSessionEventScope } from './session-states'
 
 interface ApiRequest {
   body?: Record<string, unknown>
@@ -38,19 +41,21 @@ const row = (id: string, overrides = {}) =>
 const setRunning = (id: string, busy: boolean) =>
   publishSessionState(`runtime-${id}`, { ...createClientSessionState(id), busy })
 
-const patches = vi.fn<(id: string, body: Record<string, unknown>) => void>()
-let patchedOn: (string | undefined)[] = []
+let server = settleBackend(() => NOW)
 let refused: Record<string, string> = {}
 let shelf: ReturnType<typeof row>[] = []
 /** What the answer says it left out: `uncovered_connections`, `errors`. */
 let coverage: object = {}
+/** Holds an answer back until the test lets it go. */
+let beforeWrite: (id: string) => Promise<void> | void = () => {}
+let beforeRead: () => Promise<void> | void = () => {}
 
 async function backend({ body, connectionId, method, path }: ApiRequest): Promise<unknown> {
   const url = new URL(path, 'http://backend')
   const id = url.pathname.split('/')[3] ?? ''
 
   if (url.pathname.endsWith('/mutation-snapshot')) {
-    return { exists: true, runtime_generation: 0, runtime_revision: 0, session_id: id }
+    return server.snapshot(id)
   }
 
   if (method === 'PATCH') {
@@ -58,27 +63,34 @@ async function backend({ body, connectionId, method, path }: ApiRequest): Promis
       throw new Error(refused[id])
     }
 
-    patches(id, body ?? {})
-    patchedOn.push(connectionId)
+    const receipt = server.patch(id, body ?? {}, connectionId)
+    await beforeWrite(id)
 
-    return { ok: true }
+    return receipt
   }
 
   const limit = Number(url.searchParams.get('limit'))
   const offset = Number(url.searchParams.get('offset'))
+  const answer = { errors: [], limit, offset, sessions: shelf.slice(offset, offset + limit), total: shelf.length }
+  await beforeRead()
 
-  return { errors: [], limit, offset, sessions: shelf.slice(offset, offset + limit), total: shelf.length, ...coverage }
+  return { ...answer, ...coverage }
 }
+
+const ids = (rows: readonly { id: string }[]) => rows.map(chat => chat.id)
+const writtenIds = () => server.writes.map(write => write.id).sort()
+const writtenOn = () => server.writes.map(write => write.connectionId)
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW * 1000, toFake: ['Date'] })
   vi.stubGlobal('window', { hermesDesktop: { api: backend } })
   setApiRequestConnection(null)
-  patches.mockClear()
-  patchedOn = []
+  server = settleBackend(() => Date.now() / 1000)
   refused = {}
   shelf = []
   coverage = {}
+  beforeWrite = () => {}
+  beforeRead = () => {}
   clearAllSessionStates()
   $sessions.set([])
   resetSettledSessions()
@@ -95,16 +107,54 @@ it('settles every idle chat of a batch and reports the ones it left alone', asyn
   refused = { broken: '500: Internal Server Error', busy: '409: {"detail":"session_busy"}' }
 
   const outcome = await settleSessions(
-    ['a', 'b', 'running', 'busy', 'broken'].map(id => row(id)).concat(row('kept', { pinned: true })),
-    { keepPinned: true }
+    ['a', 'b', 'running', 'busy', 'broken'].map(id => row(id)).concat(row('kept', { pinned: true }))
   )
 
-  expect(outcome.settled.map(chat => chat.id)).toEqual(['a', 'b'])
-  expect(outcome.live.map(chat => chat.id)).toEqual(['running', 'busy'])
-  expect(outcome.pinned.map(chat => chat.id)).toEqual(['kept'])
-  expect(outcome.failed.map(chat => chat.id)).toEqual(['broken'])
-  expect(patches.mock.calls.map(([id]) => id).sort()).toEqual(['a', 'b'])
+  expect(outcome.moved.map(move => move.row.id)).toEqual(['a', 'b'])
+  expect(ids(outcome.live)).toEqual(['running', 'busy'])
+  expect(ids(outcome.pinned)).toEqual(['kept'])
+  expect(ids(outcome.failed)).toEqual(['broken'])
+  expect(writtenIds()).toEqual(['a', 'b'])
   expect($settledSessionKeys.get()).toEqual(new Set([settledKey(row('a')), settledKey(row('b'))]))
+})
+
+it('leaves a chat as another window left it since it was listed: pinned, archived, or settled already', async () => {
+  server.change('kept', { pinned: true })
+  server.change('archived', { archived: true })
+  server.change('settled', { settledAt: NOW - 60 })
+  const outcome = await settleSessions(['kept', 'archived', 'settled', 'mine'].map(id => row(id)))
+
+  expect(server.chat('kept')).toMatchObject({ pinned: true, settledAt: null })
+  expect(ids(outcome.pinned)).toEqual(['kept'])
+  expect(ids(outcome.changed)).toEqual(['archived'])
+  // The other window's settle keeps its own time and is on the shelf there, but is not this batch's to report.
+  expect(outcome.moved.map(move => move.row.id)).toEqual(['mine'])
+  expect($shelvedSessions.get().map(chat => [chat.id, chat.settled_at])).toEqual([
+    ['mine', NOW],
+    ['settled', NOW - 60]
+  ])
+})
+
+it('settles a chat it had to leave pinned once the pin is off', async () => {
+  server.change('chat', { pinned: true })
+  await settleSessions([row('chat')])
+  server.change('chat', { pinned: false })
+  await settleSessions([row('chat')])
+
+  expect(server.chat('chat').settledAt).toBe(NOW)
+})
+
+it('a settle whose answer was lost offers no way back until it is known, and is then this window’s own', async () => {
+  beforeWrite = () => {
+    throw new Error('socket hang up')
+  }
+  const { failed, moved } = await settleSessions([row('chat')])
+  expect([ids(failed), moved]).toEqual([['chat'], []])
+
+  beforeWrite = () => {}
+  const again = await settleSessions([row('chat')])
+  expect(again.moved.map(move => [move.row.id, move.settledAt])).toEqual([['chat', NOW]])
+  expect(writtenIds()).toEqual(['chat'])
 })
 
 it('brings a settled chat back as soon as it runs, and keeps it back once the turn ends', async () => {
@@ -130,13 +180,37 @@ it.each([{ profile: 'work' }, { connection_id: 'studio' }])(
   }
 )
 
+it('a running chat of the same id under another agent leaves this one settled, and its own row running', async () => {
+  const theirs = row('chat', { connection_id: 'studio', profile: 'work' })
+  await settleSessions([row('chat')])
+  $sessions.set([row('chat'), theirs])
+  recordSessionEventScope({ connectionId: 'studio', profile: 'work', session_id: 'runtime-chat' })
+  setRunning('chat', true)
+
+  expect($shelvedSessions.get().map(chat => chat.profile)).toEqual(['default'])
+  expect($settledSessionKeys.get().has(settledKey(theirs))).toBe(false)
+
+  // Nor is one refused for the other's turn.
+  await unsettleSessions($shelvedSessions.get())
+  await settleSessions([row('chat')])
+  expect(server.chat('chat').settledAt).not.toBeNull()
+})
+
+it('a chat that runs is left alone though its gateway knows its agent by another name than its row does', async () => {
+  $sessions.set([row('chat')])
+  recordSessionEventScope({ connectionId: 'studio', profile: 'work', session_id: 'runtime-chat' })
+  setRunning('chat', true)
+
+  expect(ids((await settleSessions([row('chat')])).live)).toEqual(['chat'])
+})
+
 it('a settled chat stays with the connection it was read from when another one is picked', async () => {
   setApiRequestConnection('laptop')
   await settleSessions([row('chat')])
   setApiRequestConnection('studio')
   await unsettleSessions($shelvedSessions.get())
 
-  expect(patchedOn).toEqual(['laptop', 'laptop'])
+  expect(writtenOn()).toEqual(['laptop', 'laptop'])
 })
 
 it.each([
@@ -150,9 +224,53 @@ it.each([
   setApiRequestConnection('studio')
   await saved
 
-  expect(patchedOn).toEqual(batch.map(() => 'laptop'))
+  expect(writtenOn()).toEqual(batch.map(() => 'laptop'))
   expect(test.listed().map(chat => chat.connection_id)).toEqual(batch.map(() => 'laptop'))
 })
+
+it.each([
+  { run: settleSessions, what: 'settle' },
+  { run: unsettleSessions, what: 'reopen' }
+])(
+  'a batch to $what begun on a primary without a name goes there to its end, and is not listed elsewhere',
+  async test => {
+    const batch = Array.from({ length: 9 }, (_, n) => row(`chat-${n}`, { settled_at: NOW - 10 }))
+    batch.forEach(chat => server.change(chat.id, { settledAt: test.what === 'settle' ? null : NOW - 10 }))
+    const saved = test.run(batch)
+    setApiRequestConnection('studio')
+    await saved
+
+    expect(writtenIds()).toEqual(ids(batch))
+    expect(writtenOn()).toEqual(batch.map(() => null))
+    // Untagged, they would read as chats of the gateway that is active now.
+    expect([...$settledSessions.get(), ...$sessions.get()]).toEqual([])
+  }
+)
+
+it.each([
+  { run: settleSessions, what: 'settle' },
+  { run: unsettleSessions, what: 'reopen' }
+])(
+  'once the gateway is switched in Settings, a batch to $what sends nothing more and shows nothing of what it did',
+  async test => {
+    const batch = Array.from({ length: 9 }, (_, n) =>
+      row(`chat-${n}`, n % 2 ? { connection_id: 'laptop', settled_at: NOW - 10 } : { settled_at: NOW - 10 })
+    )
+    batch.forEach(chat => server.change(chat.id, { settledAt: test.what === 'settle' ? null : NOW - 10 }))
+    const answers = deferred<void>()
+    beforeWrite = () => answers.promise
+    const saved = test.run(batch)
+    await vi.waitFor(() => expect(server.writes).toHaveLength(6))
+
+    resetSettledSessions()
+    setApiRequestConnection('next')
+    answers.resolve()
+    await saved
+
+    expect(server.writes).toHaveLength(6)
+    expect([...$settledSessions.get(), ...$sessions.get()]).toEqual([])
+  }
+)
 
 it('drops a shelf read that a connection change overtook', async () => {
   setApiRequestConnection('laptop')
@@ -166,10 +284,9 @@ it('drops a shelf read that a connection change overtook', async () => {
 
 it('reopening lists the chat again before the next refresh', async () => {
   await settleSessions([row('chat')])
-  const failed = await unsettleSessions($shelvedSessions.get())
+  await unsettleSessions($shelvedSessions.get())
 
-  expect(failed).toEqual([])
-  expect(patches).toHaveBeenLastCalledWith('chat', expect.objectContaining({ settled: false }))
+  expect(server.chat('chat').settledAt).toBeNull()
   expect($shelvedSessions.get()).toEqual([])
   expect($sessions.get().map(chat => chat.id)).toEqual(['chat'])
 })
@@ -177,9 +294,28 @@ it('reopening lists the chat again before the next refresh', async () => {
 it('keeps a chat settled when reopening it fails', async () => {
   await settleSessions([row('chat')])
   refused = { chat: '500: Internal Server Error' }
+  await unsettleSessions($shelvedSessions.get())
 
-  expect((await unsettleSessions($shelvedSessions.get())).map(chat => chat.id)).toEqual(['chat'])
   expect($shelvedSessions.get().map(chat => chat.id)).toEqual(['chat'])
+})
+
+it('a shelf read sent before a chat was reopened does not put it back, whoever waits for that read', async () => {
+  shelf = [row('chat', { settled_at: NOW - 10 })]
+  server.change('chat', { settledAt: NOW - 10 })
+  await loadSettledSessions()
+  const slow = deferred<void>()
+  beforeRead = () => slow.promise
+  const before = loadSettledSessions()
+
+  await unsettleSessions($shelvedSessions.get())
+  shelf = []
+  // The refresh that follows a write asks for the same page, which is still on its way with the old answer.
+  const after = loadSettledSessions()
+  beforeRead = () => {}
+  slow.resolve()
+  await Promise.all([before, after])
+
+  expect($shelvedSessions.get()).toEqual([])
 })
 
 it('shows only settled chats when an older backend ignores the filter', async () => {
@@ -248,33 +384,82 @@ it('reaches settled chats past the first page, and keeps them through a reload',
   expect($shelvedSessions.get()).toHaveLength(501)
 })
 
-it('reads every settled chat for a batch, however few the shelf has loaded', async () => {
-  shelf = Array.from({ length: 501 }, (_, index) =>
-    row(`chat-${index}`, { last_active: NOW - 800, settled_at: NOW - 10 - index })
-  )
-  shelf.push(row('open'))
+it('pages several gateways by when their chats were settled, whichever filled its first page', async () => {
+  // The merge answers offset 0 with a page of each gateway, and a further offset with a window over them all.
+  const settled = (id: string, at: number) => row(id, { last_active: NOW - 5_000, settled_at: at })
+  const newer = Array.from({ length: 501 }, (_, n) => settled(`new-${n}`, NOW - n))
+  const older = Array.from({ length: 500 }, (_, n) => ({
+    ...settled(`old-${n}`, NOW - 1_000 - n),
+    connection_id: 'b'
+  }))
+  const all = [...newer, ...older]
+  vi.stubGlobal('window', {
+    hermesDesktop: {
+      api: async ({ path }: ApiRequest) => {
+        const offset = Number(new URL(path, 'http://backend').searchParams.get('offset'))
+        const sessions = offset === 0 ? [...newer.slice(0, 500), ...older] : all.slice(offset, offset + 500)
 
-  expect((await listEverySettledSession()).map(chat => chat.id)).toEqual(shelf.slice(0, 501).map(chat => chat.id))
+        return { errors: [], sessions, total: all.length }
+      }
+    }
+  })
+
+  for (const [pages, more] of [
+    [1, true],
+    [2, true],
+    [3, false]
+  ] as const) {
+    await (pages === 1 ? loadSettledSessions() : loadMoreSettledSessions())
+    expect($shelvedSessions.get().map(chat => chat.id)).toEqual(all.slice(0, pages * 500).map(chat => chat.id))
+    expect($settledHasMore.get()).toBe(more)
+  }
 })
 
-it('lists every open messaging chat, past the page the sidebar loads, and says whose it could not', async () => {
-  const phone = { source: 'telegram' }
-  shelf = Array.from({ length: 501 }, (_, index) => row(`chat-${index}`, phone))
-  shelf.push(row('typed-here', { source: 'desktop' }))
+it.each([
+  { from: { settled_at: NOW - 10 }, list: listSettledChats, other: {}, what: 'settled' },
+  { from: { source: 'telegram' }, list: listOpenMessagingChats, other: { source: 'desktop' }, what: 'open messaging' }
+])('lists every $what chat of one agent, past the page that is loaded and without its namesake', async test => {
+  shelf = Array.from({ length: 501 }, (_, index) => row(`chat-${index}`, test.from))
+  shelf.push(row('other', test.other), row('namesake', { ...test.from, connection_id: 'studio' }))
+  // The Webapp answers with every gateway's chats, whichever was asked, and says of each what it could not read.
   coverage = {
     errors: [
       { error: 'disk I/O error', profile: 'work' },
       { connection_id: 'attic', error: 'unreachable', profile: 'all' }
     ],
-    uncovered_connections: ['studio']
+    uncovered_connections: ['garage']
   }
 
-  const { covers, rows } = await listOpenMessagingChats()
-  expect(rows.map(chat => chat.id)).toEqual(shelf.slice(0, 501).map(chat => chat.id))
+  expect(ids(await test.list({ connectionId: null, profile: 'default' }, holdOwners()))).toEqual(
+    ids(shelf.slice(0, 501))
+  )
+})
 
-  const agent = (connectionId: null | string, profile = 'default') => covers({ connectionId, profile })
-  expect([agent(null), agent('local'), agent('garage')]).toEqual([true, true, true])
-  expect([agent('local', 'work'), agent('attic'), agent('studio', 'writer')]).toEqual([false, false, false])
+it.each([
+  { agent: { connectionId: null, profile: 'work' }, whose: 'a profile that could not be read' },
+  { agent: { connectionId: 'attic', profile: 'default' }, whose: 'a gateway that could not be read' },
+  { agent: { connectionId: 'garage', profile: 'default' }, whose: 'a gateway it did not reach' }
+])('does not pass off the chats of $whose as all there are', async ({ agent }) => {
+  coverage = {
+    errors: [
+      { error: 'disk I/O error', profile: 'work' },
+      { connection_id: 'attic', error: 'unreachable', profile: 'all' }
+    ],
+    uncovered_connections: ['garage']
+  }
+
+  await expect(listSettledChats(agent, holdOwners())).rejects.toThrow()
+})
+
+it('does not pass off a list that ends before its own count as all there is, nor doubt one that is read to its end', async () => {
+  const agent = { connectionId: null, profile: 'default' }
+  shelf = [row('only', { settled_at: NOW - 10 })]
+  coverage = { total: 700 }
+  await expect(listSettledChats(agent, holdOwners())).rejects.toThrow()
+
+  // A compressed chat can count once more than it is listed.
+  coverage = { total: 2 }
+  expect(ids(await listSettledChats(agent, holdOwners()))).toEqual(['only'])
 })
 
 it.each([

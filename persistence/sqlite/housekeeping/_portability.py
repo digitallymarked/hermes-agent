@@ -90,9 +90,11 @@ _EXPORT_COLUMNS = tuple(field.name for field in dataclasses.fields(SessionExport
 
 
 def _export_row(session: dict[str, Any]) -> SessionExportRow:
-    """The contract record of one session row dict (the ``get_session`` / ``search_sessions`` shape)."""
+    """The contract record of one session row dict (the ``get_session`` / ``search_sessions`` shape). Both read
+    ``s.*``, so a column a reader's store lacks (``missing_session_columns``) has no key: it exports as unset."""
+    columns: dict[str, Any] = {column: session.get(column) for column in _EXPORT_COLUMNS}
     return SessionExportRow(
-        **{column: session[column] for column in _EXPORT_COLUMNS}, last_active=session.get("last_active"),
+        **columns, last_active=session.get("last_active"),
         reset_from=session.get("_reset_from"), branched_from=session.get("_branched_from"),
     )
 

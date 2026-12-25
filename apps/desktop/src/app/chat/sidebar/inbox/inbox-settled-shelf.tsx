@@ -34,11 +34,11 @@ const RELOAD_GAP_MS = 10_000
 function useSettledShelfSync() {
   const scope = useStore($sessionListProfileScope)
   const gatewayState = useStore($gatewayState)
-  // Against gateways older than settling there is no shelf, and the read would list every chat they have.
+  // Against gateways older than settling there is no shelf, and each read would list every chat they have.
   const possible = useStore($settlingPossible)
 
   useEffect(() => {
-    if (gatewayState !== 'open' || !possible) {
+    if (gatewayState !== 'open') {
       return
     }
 
@@ -63,8 +63,10 @@ function useSettledShelfSync() {
       timer ??= window.setTimeout(read, Math.max(RELOAD_DELAY_MS, lastReadAt + RELOAD_GAP_MS - Date.now()))
     }
 
+    // Once in any case: a gateway whose chats are all settled lists none that would show it can settle.
     readSoon()
-    const stops = [$sessionsChangeTick, $sessions, $messagingSessions].map(store => store.listen(readSoon))
+    const lists = possible ? [$sessionsChangeTick, $sessions, $messagingSessions] : []
+    const stops = lists.map(store => store.listen(readSoon))
 
     // The user's own settle or reopen is on the shelf already, and the backend's record of it does not
     // wait out the gap.

@@ -354,6 +354,8 @@ class SessionRename(BaseModel):
     # Read-state watermark (sessions.last_read_at): True = unread, False = read now, None = leave.
     unread: Optional[StrictBool] = None
     settled: Optional[StrictBool] = None  # done for now; new activity or a pin makes the chat active again
+    settled_with: Optional[str] = None  # with settled=True: the project whose settling puts the chat away
+    expected_settled_at: Optional[float] = None  # with settled=False: only while this is the chat's settled_at (an undo)
     project_membership: Optional[ProjectMembershipEdit] = None
     profile: Optional[str] = None  # session owned by another profile (opens its state.db)
 

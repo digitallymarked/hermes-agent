@@ -1,5 +1,5 @@
 import { mapWithConcurrency } from './map-with-concurrency'
-import { deriveProfilesTruncated, sessionListSortField } from './session-slice-assembly'
+import { deriveProfilesTruncated, sessionListSortField, settledPart } from './session-slice-assembly'
 
 export interface SessionListResponse {
   sessions: unknown[]
@@ -402,14 +402,14 @@ export async function fetchPrimaryProfileSessions(
         url,
         profile,
         options.prefixForMerge ? limit + offset : limit,
-        (_profile, path) => fetchJson(null, path),
+        async (_profile, path) => settledPart(searchParams, await fetchJson(null, path)),
         start
       )) as ProfileSessionsResponse
 
       return { ...page, limit, offset }
     }
 
-    return (await fetchJson(null, `/api/profiles/sessions?${searchParams}`)) as ProfileSessionsResponse
+    return settledPart(searchParams, await fetchJson(null, `/api/profiles/sessions?${searchParams}`)) as ProfileSessionsResponse
   } catch (error) {
     const profile = (searchParams.get('profile') || '').trim() || 'all'
 
@@ -689,7 +689,7 @@ export async function fetchRegistrySessionRows(
       source.backends.map(async ({ descriptor, profileLabel }) => {
         const params = new URLSearchParams(searchParams)
         params.delete('profile')
-        const read = await fetchSessionRowsInPages('/api/sessions', params, path => getJson(descriptor, path))
+        const read = await fetchSessionRowsInPages('/api/sessions', params, async path => settledPart(params, await getJson(descriptor, path)))
 
         if (read) {
           recordTotals(read.first, source.connectionId, profileLabel || 'default')
@@ -719,7 +719,7 @@ export async function fetchRegistrySessionRows(
 
       const params = new URLSearchParams(searchParams)
       params.set('profile', 'all')
-      const getShared = (path: string) => getJson(shared.descriptor, path)
+      const getShared = async (path: string) => settledPart(searchParams, await getJson(shared.descriptor, path))
       const aggregate = await fetchSessionRowsInPages('/api/profiles/sessions', params, getShared)
 
       if (aggregate) {
@@ -1234,7 +1234,7 @@ export async function fetchProfileRemoteSessionList(
   fetchJsonForProfile: FetchJsonForProfile,
   remoteProfileAlias?: null | string
 ): Promise<SessionListResponse> {
-  const data = await fetchRemoteProfileSessions(profile, searchParams, fetchJsonForProfile, { remoteProfileAlias })
+  const data = settledPart(searchParams, await fetchRemoteProfileSessions(profile, searchParams, fetchJsonForProfile, { remoteProfileAlias }))
   const rows = tagRemoteSessionRows(data.sessions, remoteProfileQueryScope(profile, remoteProfileAlias) || profile)
 
   return { ...data, sessions: rows }

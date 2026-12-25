@@ -20,15 +20,45 @@ def client(_isolate_hermes_home, monkeypatch):
     return client
 
 
+def _edit(client, sid, **flags):
+    revision = client.get(f"/api/sessions/{sid}/mutation-snapshot").json()["runtime_revision"]
+    return client.patch(f"/api/sessions/{sid}", json={
+        "request_id": f"{sid}-{revision}-{sorted(flags.items())}", "expected_revision": revision, **flags})
+
+
 def _settle(client, sid, settled):
-    snapshot = client.get(f"/api/sessions/{sid}/mutation-snapshot").json()
-    response = client.patch(f"/api/sessions/{sid}", json={
-        "request_id": f"{sid}-{settled}", "expected_revision": snapshot["runtime_revision"], "settled": settled})
+    response = _edit(client, sid, settled=settled)
     assert response.status_code == 200, response.text
 
 
 def _ids(page):
     return {row["id"] for row in page["sessions"]}
+
+
+def test_a_settle_answers_what_it_did_and_an_undo_only_takes_back_that(client):
+    mine = _edit(client, "done", settled=True, settled_with="p_web").json()
+    assert (mine["settled"], mine["settled_changed"]) == (True, True)
+    [row] = client.get("/api/profiles/sessions", params={"settled": "only"}).json()["sessions"]
+    assert (row["settled_at"], row["settled_with"]) == (mine["settled_at"], "p_web")
+
+    # Another window has settled it since: the time an undo names is no longer the chat's.
+    assert _edit(client, "done", settled=False).json()["settled_changed"] is True
+    theirs = _edit(client, "done", settled=True).json()["settled_at"]
+    assert _edit(client, "done", settled=False, expected_settled_at=mine["settled_at"]).json()["settled_changed"] is False
+    assert _edit(client, "done", settled=False, expected_settled_at=theirs).json()["settled_changed"] is True
+
+
+def test_a_settle_over_a_pin_and_one_that_contradicts_itself_are_refused(client):
+    assert _edit(client, "done", pinned=True).status_code == 200
+
+    refused = _edit(client, "done", settled=True)
+    assert (refused.status_code, refused.json()["detail"]) == (409, "session_pinned")
+    contradiction = _edit(client, "done", settled=True, pinned=True)
+    assert (contradiction.status_code, contradiction.json()["detail"]) == (400, "invalid_params")
+    assert client.get("/api/profiles/sessions", params={"settled": "only"}).json()["sessions"] == []
+
+    # A client that sends the pin's removal along still settles a pinned chat in one edit.
+    assert _edit(client, "done", settled=True, pinned=False).json()["settled_changed"] is True
 
 
 def test_a_settled_chat_leaves_the_sidebar_page_and_is_listed_as_settled(client):

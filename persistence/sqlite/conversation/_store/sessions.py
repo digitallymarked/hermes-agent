@@ -27,7 +27,7 @@ from persistence.sqlite.conversation._store.compression import (
 )
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
-from persistence.sqlite.conversation._store.portability import _compact_session_cols
+from persistence.sqlite.conversation._store.portability import _compact_select, missing_session_columns
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
 
@@ -937,7 +937,7 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
     if column == "archived" and not extra_set_sql:
         extra_set_sql = ", auto_archived = 0"
     if column == "pinned" and value:
-        extra_set_sql += ", settled_at = NULL"
+        extra_set_sql += ", settled_at = NULL, settled_with = NULL"
     return [row[0] for row in conn.execute(
         _LINEAGE_CTE_SQL + f"""
             UPDATE sessions
@@ -1304,6 +1304,11 @@ def list_recent_sessions_bounded(
     return sessions
 
 
+def _settled_at_sql(holder: StoreHolder) -> str:
+    """The settle mark, as far as *holder*'s store can carry one."""
+    return "NULL" if missing_session_columns(holder, ("settled_at",)) else "s.settled_at"
+
+
 def _list_row(row: sqlite3.Row) -> dict[str, Any]:
     """Project a list_sessions_rich row: shape the preview, drop internal ordering columns."""
     s = _session_row_dict(row)
@@ -1345,7 +1350,7 @@ def list_sessions_rich(
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
     preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
-        f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
+        f"SELECT {_compact_select(holder) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
         + f",\n                    {preview_expr},\n                    "
     )
@@ -1379,10 +1384,11 @@ def list_sessions_rich(
         outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
         effective_last_active = (f"COALESCE(cm.effective_last_active, {_sql_session_last_active('s')},\n"
                                  f"                                 {_sql_in_window('s.started_at')})")
-        if settled_clause := _settled_clause(settled, effective_last_active):
+        settled_at = _settled_at_sql(holder)
+        if settled_clause := _settled_clause(settled, effective_last_active, settled_at):
             outer_where = f"{outer_where} AND {settled_clause}" if outer_where else f"WHERE {settled_clause}"
         # The Settled shelf leads with what was settled last, however long ago that chat was active.
-        rank, row_rank = ("s.settled_at",) * 2 if settled == "only" else ("effective_last_active", "_effective_last_active")
+        rank, row_rank = (settled_at,) * 2 if settled == "only" else ("effective_last_active", "_effective_last_active")
         query = f"""
                 WITH RECURSIVE chain(root_id, cur_id) AS (
                     SELECT s.id, s.id FROM sessions s {seed_where}
@@ -1619,10 +1625,11 @@ def session_count(
         return int(row[0]) if row is not None else 0
     # The listing's settled rule. Only a marked row is asked for its activity, and of those only one with a
     # continuation seeds the chain walk, so the count stays close to the plain one.
-    marked = ["s.settled_at IS NOT NULL", "s.pinned = 0"]
+    settled_at = _settled_at_sql(holder)
+    marked = [f"{settled_at} IS NOT NULL", "s.pinned = 0"]
     seeds = _where_sql([*where_clauses, *marked, "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
     last_active = f"COALESCE(cm.effective_last_active, {_sql_session_last_active('s')}, {_sql_in_window('s.started_at')})"
-    counted = _where_sql([*where_clauses, _settled_clause(settled, last_active)])
+    counted = _where_sql([*where_clauses, _settled_clause(settled, last_active, settled_at)])
     row = holder._read_one(
         f"WITH RECURSIVE chain(root_id, cur_id) AS (SELECT s.id, s.id FROM sessions s {seeds} UNION ALL{_CHAIN_MAX_SQL}"
         f" SELECT COUNT(*) FROM sessions s LEFT JOIN chain_max cm ON cm.root_id = s.id {counted}", params + params)

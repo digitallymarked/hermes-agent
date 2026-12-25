@@ -139,6 +139,8 @@ method("projects.archive", params=ProjectsArchiveParams, result=ProjectsPayload,
 
 class ProjectsSettleParams(ProjectIdParams):
     reopen: bool = False
+    #: With ``reopen``: only while this is the agent's ``ProjectInfo.settled_at``, so an undo leaves a later settle alone.
+    settled_at: float | None = None
 
 
 method("projects.settle", params=ProjectsSettleParams, result=ProjectsPayload,

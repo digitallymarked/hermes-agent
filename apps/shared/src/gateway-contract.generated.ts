@@ -2909,6 +2909,7 @@ export interface ProjectsSettleParams {
   profile?: string | null
   id: string
   reopen?: boolean
+  settled_at?: number | null
 }
 /** The full set of agents (profiles) the project should be shared with; never empty. */
 export interface ProjectsSetAgentsParams {

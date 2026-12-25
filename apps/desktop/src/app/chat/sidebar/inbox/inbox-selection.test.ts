@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { makeSessionInfo } from '@/test/session-info'
+
 import {
   $inboxSelection,
+  canSettle,
   clearInboxSelection,
   type ListedChat,
   pickByClick,
@@ -10,40 +13,30 @@ import {
   startInboxPicking
 } from './inbox-selection'
 
-const chat = {
-  ambiguous: false,
-  dot: 'idle',
-  pinned: false,
-  provisional: false,
-  settled: false,
-  settles: true
-} as const
+it('settles or reopens a chat unless it is unsent, archived, one of two with its id, or on a gateway that cannot', () => {
+  const can = { ambiguous: false, settles: true }
+
+  expect(canSettle(makeSessionInfo(), can)).toBe(true)
+  expect(canSettle(makeSessionInfo({ provisional: true }), can)).toBe(false)
+  expect(canSettle(makeSessionInfo({ archived: true }), can)).toBe(false)
+  expect(canSettle(makeSessionInfo(), { ...can, ambiguous: true })).toBe(false)
+  expect(canSettle(makeSessionInfo(), { ...can, settles: false })).toBe(false)
+})
 
 describe('pickKind', () => {
-  it('an open chat is picked to settle, a settled one to reopen', () => {
+  const chat = { able: true, live: false, pinned: false, settled: false }
+
+  it('an open chat is picked to settle, a settled one to reopen whatever its pin says', () => {
     expect(pickKind(chat)).toBe('open')
-    expect(pickKind({ ...chat, dot: 'unread' })).toBe('open')
     expect(pickKind({ ...chat, settled: true })).toBe('settled')
-  })
-
-  it.each([
-    ['a chat not sent yet', { provisional: true }],
-    ['one id under two owners', { ambiguous: true }],
-    ['a gateway that cannot settle', { settles: false }],
-    ['a pin', { pinned: true }],
-    ['a running turn', { dot: 'working' }],
-    ['a quiet turn', { dot: 'stalled' }],
-    ['work in the background', { dot: 'background' }],
-    ['subagents at work', { dot: 'delegating' }],
-    ['a question for the user', { dot: 'needs-input' }]
-  ] as const)('%s keeps a chat from being picked', (_why, change) => {
-    expect(pickKind({ ...chat, ...change })).toBeNull()
-  })
-
-  it('a settled chat is picked to reopen whatever its pin says, unless nothing can act on it', () => {
     expect(pickKind({ ...chat, pinned: true, settled: true })).toBe('settled')
-    expect(pickKind({ ...chat, settled: true, settles: false })).toBeNull()
-    expect(pickKind({ ...chat, ambiguous: true, settled: true })).toBeNull()
+  })
+
+  it('a pinned chat, a running one, and one that nothing can act on are not picked', () => {
+    expect(pickKind({ ...chat, pinned: true })).toBeNull()
+    expect(pickKind({ ...chat, live: true })).toBeNull()
+    expect(pickKind({ ...chat, able: false })).toBeNull()
+    expect(pickKind({ ...chat, able: false, settled: true })).toBeNull()
   })
 })
 
@@ -175,7 +168,7 @@ describe('picking', () => {
     expect(picked()).toEqual(['c'])
 
     setInboxSelectable(screen.filter(listed => listed.key !== 'c'))
-    expect($inboxSelection.get()).toEqual({ anchor: null, keys: new Set(), kind: null, picking: false })
+    expect($inboxSelection.get()).toMatchObject({ anchor: null, keys: new Set(), kind: null, picking: false })
   })
 
   it('keeps its picks when the same chats come in another order', () => {

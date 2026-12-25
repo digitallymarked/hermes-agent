@@ -23,7 +23,8 @@ import {
   $sessionTiles,
   clearAllSessionStates,
   publishSessionState,
-  reconcileBusyStatesOnReconnect
+  reconcileBusyStatesOnReconnect,
+  recordSessionEventScope
 } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
@@ -41,10 +42,14 @@ vi.mock('@/plugins/hermes-bots/i18n', async original =>
 const gateway = vi.hoisted(() => ({ request: null as null | ((...args: unknown[]) => Promise<unknown>) }))
 
 vi.mock('@/store/gateway', async importOriginal => {
-  const actual = await importOriginal<Record<string, (...args: unknown[]) => Promise<unknown>>>()
+  const actual = await importOriginal<Record<string, (...args: unknown[]) => unknown>>()
+  const settling = { projectSessionsPaging: true, settledSessions: true, waitForCapabilities: async () => {} }
 
   return {
     ...actual,
+    gatewayRouteState: (...args: unknown[]) =>
+      gateway.request ? { gateway: settling, open: true } : actual.gatewayRouteState(...args),
+    openGatewayForAgent: async (...args: unknown[]) => gateway.request ?? actual.openGatewayForAgent(...args),
     requestGatewayForAgent: (...args: unknown[]) =>
       gateway.request ? gateway.request(...args) : actual.requestGatewayForAgent(...args)
   }
@@ -69,15 +74,20 @@ const web = { owner: { connectionId: 'local', profile: 'default' }, projectId: '
 const defaultKey = agentSidebarKey(web.owner)
 const scoutKey = agentSidebarKey({ connectionId: 'local', profile: 'scout' })
 const done = (row: ReturnType<typeof chat>, settled_at: number) => ({ ...row, settled_at })
+/** Settled along with the project `Website`. */
+const along = (row: ReturnType<typeof chat>, settled_at: number) => ({ ...done(row, settled_at), settled_with: 'web' })
 /** What the backend lists as settled, and the chats it can read one by one. */
 let shelfRows: ReturnType<typeof chat>[] = []
+/** The profiles whose settled chats it fails to read. */
+let shelfErrors: { error: string; profile: string }[] = []
 let shelfReads = 0
 let stored: Record<string, ReturnType<typeof chat>> = {}
 /** Every match each agent's backend holds, and the search requests it answered. */
 let history: Record<string, object[]> = {}
 let searches: URLSearchParams[] = []
-/** Chats whose settle or reopen the backend fails to save. */
+/** Chats whose settle or reopen the backend refuses, with what it says. */
 let refused = new Set<string>()
+let refusal = ''
 /** What the backend waits for before it answers a settle or a reopen. */
 let saving: () => Promise<unknown> = async () => {}
 
@@ -96,7 +106,7 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
     await saving()
 
     if (refused.has(id)) {
-      throw new Error('could not be saved')
+      throw new Error(refusal)
     }
 
     return { ok: true }
@@ -113,12 +123,15 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
 
   if (url.searchParams.get('settled') === 'only') {
     shelfReads += 1
+    const sessions = shelfErrors.length > 0 ? [] : shelfRows
 
-    return { limit: 500, offset: 0, sessions: shelfRows, total: shelfRows.length }
+    return { errors: shelfErrors, limit: 500, offset: 0, sessions, total: sessions.length }
   }
 
-  if (stored[id] && url.pathname === `/api/sessions/${id}`) {
-    return stored[id]
+  const row = stored[id] ?? [...$sessions.get(), ...$messagingSessions.get()].find(listed => listed.id === id)
+
+  if (row && url.pathname === `/api/sessions/${id}`) {
+    return row
   }
 
   return { exists: true, runtime_generation: 0, runtime_revision: 0, session_id: id, sessions: [], total: 0 }
@@ -192,10 +205,12 @@ beforeEach(() => {
   $messagingSessions.set([])
   $sessionsLoading.set(false)
   shelve()
+  shelfErrors = []
   shelfReads = 0
   history = {}
   searches = []
   refused = new Set()
+  refusal = 'could not be saved'
   saving = async () => {}
   onArchiveSession.mockClear()
   $portalProjectSessions.set({})
@@ -617,7 +632,7 @@ it('a settled project is chosen in the filter, shows its settled chats, and reop
   const deep = chat('deep', 'Past the loaded page', 65, { project_id: 'web' })
   settleWebsite(600, { earlier: 'web', header: 'web', notes: 'web' })
   $sessions.set([chats[0], chats[3]])
-  shelve(done(chats[1], 900), done(chats[2], 700), done(earlier, 300))
+  shelve(along(chats[1], 900), along(chats[2], 700), done(earlier, 300))
   mount()
   openFilter()
 
@@ -632,13 +647,32 @@ it('a settled project is chosen in the filter, shows its settled chats, and reop
   expect(within(header).queryByRole('button', { name: /Settle project/ })).toBeNull()
 
   // The backend holds one more of the batch than the shelf has read.
-  shelfRows = [...shelfRows, done(deep, 650)]
+  shelfRows = [...shelfRows, along(deep, 650)]
   fireEvent.click(within(header).getByRole('button', { name: 'Reopen: Website' }))
 
   await waitFor(() => expect(settled.mock.calls.map(([id]) => id).sort()).toEqual(['deep', 'header', 'notes']))
   expect(settled.mock.calls.every(([, value]) => value === false)).toBe(true)
   await waitFor(() => expect($portalAgentProjects.get()[defaultKey].projects[0].settledAt).toBeUndefined())
   expect($inboxProject.get()?.projectId).toBe('web')
+})
+
+it.each([
+  { fail: () => void (refused = new Set(['notes'])), what: 'one of its chats could not be reopened' },
+  {
+    fail: () => void (shelfErrors = [{ error: 'disk I/O error', profile: 'default' }]),
+    what: 'its settled chats could not all be read'
+  }
+])('Reopen leaves a project settled where $what, and says so', async ({ fail }) => {
+  settleWebsite(600)
+  $sessions.set([chats[0], chats[3]])
+  shelve(along(chats[1], 900), along(chats[2], 700))
+  mount()
+  act(() => $inboxProject.set(web))
+  fail()
+  fireEvent.click(within(region('Website')!).getByRole('button', { name: 'Reopen: Website' }))
+
+  await waitFor(() => expect($notifications.get().map(shown => shown.kind)).toEqual(['error']))
+  expect($portalAgentProjects.get()[defaultKey].projects[0].settledAt).toBe(600)
 })
 
 it('a new message brings back that chat and its project, not the chats settled with it', () => {
@@ -1074,7 +1108,7 @@ it('in a search, chats reopened together lose the Settled tag and Undo brings it
   act(() => $notifications.get()[0].action!.onClick())
   await waitFor(() => expect(tagged()).toEqual([true, true]))
   expect(picked()).toEqual([])
-  expect($notifications.get()).toHaveLength(1)
+  expect($notifications.get()).toEqual([])
 })
 
 it('the row’s own Reopen offers Undo as well, and leaves Undo settle to settles', async () => {
@@ -1305,6 +1339,30 @@ it('the verb and the settle shortcut start one run between them, and what is pic
   await waitFor(() => expect(bar()!.hasAttribute('aria-busy')).toBe(false))
   expect(picked()).toEqual(['Compare engines'])
   expect(inStrip('Settle').disabled).toBe(false)
+})
+
+it('a batch that ends after its selection was let go changes nothing of the one picked since', async () => {
+  let save = () => {}
+  const saved = new Promise<void>(resolve => (save = resolve))
+  saving = () => saved
+  // The gateway knows of a turn in this chat that has not reached the window.
+  refused = new Set(['trip'])
+  refusal = '409: {"detail":"session_busy"}'
+  mount()
+  click('Plan the trip')
+  click('Fix the header')
+  fireEvent.click(inStrip('Settle'))
+  fireEvent.click(inStrip('Clear selection'))
+  await nextFrame()
+  click('Plan the trip')
+  act(() => inStrip('Clear selection').focus())
+
+  save()
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+  await waitFor(() => expect(bar()!.hasAttribute('aria-busy')).toBe(false))
+  await nextFrame()
+  expect(picked()).toEqual(['Plan the trip'])
+  expect(document.activeElement).toBe(inStrip('Clear selection'))
 })
 
 it('× and Escape leave the focus on the chat picking had come to, and an action that failed leaves it on a chat', async () => {
@@ -1555,6 +1613,69 @@ it('a chat two owners list under one id is not picked, by click or by range', ()
   expect(picked()).toEqual(['Plan the trip', 'Old plan'])
 })
 
+it('a chat whose twin is on the shelf is not settled, reopened or picked: its id alone does not say which is meant', () => {
+  $sessions.set([chats[0], chat('twin', 'Twin here', 90), chat('later', 'Old plan', 50)])
+  shelve(done(chat('twin', 'Twin there', 80, { connection_id: 'studio' }), 900))
+  $settledShelfOpen.set(true)
+  mount()
+  expect(screen.queryByRole('button', { name: /^(Settle|Reopen): Twin/ })).toBeNull()
+
+  for (const title of ['Twin here', 'Twin there']) {
+    act(() => openButton(title).focus())
+    expect(runInboxShortcut('settle')).toBe(false)
+  }
+
+  click('Plan the trip')
+  click('Old plan', { shiftKey: true })
+  expect(picked()).toEqual(['Plan the trip', 'Old plan'])
+  expect(settled).not.toHaveBeenCalled()
+})
+
+it('the turn of one agent is not another agent’s chat of the same id running', () => {
+  vi.useFakeTimers()
+  $sessions.set([
+    chat('twin', 'Twin here', 90),
+    chat('twin', 'Twin at studio', 80, { connection_id: 'studio', profile: 'scout' })
+  ])
+  mount()
+  act(() => recordSessionEventScope({ connectionId: 'studio', profile: 'scout', session_id: 'rt-twin' }))
+  run('twin', { busy: true })
+  act(() => void vi.advanceTimersByTime(2_100))
+
+  expect(titlesIn(region('Working')!)).toEqual(['Twin at studio'])
+  expect(titlesIn(list())).toEqual(['Twin here'])
+  expect(rowOf('Twin at studio').querySelector('[data-working]')).toBeTruthy()
+  expect(rowOf('Twin here').querySelector('[data-working]')).toBeNull()
+})
+
+it('a chat that a lost connection holds in Working is neither settled nor picked until its gateway has answered', () => {
+  vi.useFakeTimers()
+  mount()
+  run('trip', { busy: true })
+  act(() => void vi.advanceTimersByTime(2_100))
+  act(() => reconcileBusyStatesOnReconnect())
+  expect(titlesIn(region('Working')!)).toEqual(['Plan the trip'])
+
+  expect(screen.getByRole('button', { name: 'Settle: Plan the trip, Still running' })).toBeTruthy()
+  click('Plan the trip')
+  expect(picked()).toEqual([])
+})
+
+it('the settle shortcut leaves an archived chat alone, as its own row does', async () => {
+  // The second was settled before it was archived. It is on no shelf to be reopened from.
+  history.default = [found(1, { archived: true }), found(2, { archived: true, settled_at: 900 })]
+  mount()
+  searchFor('comet')
+  await waitFor(() => expect(screen.getByText('Comet 2')).toBeTruthy())
+
+  for (const title of ['Comet 1', 'Comet 2']) {
+    act(() => openButton(title).focus())
+    expect(runInboxShortcut('settle')).toBe(false)
+  }
+
+  expect(settled).not.toHaveBeenCalled()
+})
+
 it('an archived chat a search found is not picked, as its own row has no Settle, and a click meant to pick does nothing to it', async () => {
   history.default = [found(1), found(2, { archived: true })]
   mount()
@@ -1583,21 +1704,23 @@ it('a project of an agent whose gateway cannot settle carries no Settle project 
   expect(within(region('Website')!).queryByRole('button', { name: /Settle project/ })).toBeNull()
 })
 
-it('with no gateway that can settle, no shelf is read and the settle shortcuts are not on offer', async () => {
+it('with no gateway that can settle, a shelf is looked for once and the settle shortcuts are not on offer', async () => {
   vi.useFakeTimers()
   $sessions.set(chats.map(fromOldGateway))
   $gatewayState.set('open')
   mount()
   await act(() => vi.advanceTimersByTimeAsync(1_000))
+  act(() => $sessions.set(chats.slice(1).map(fromOldGateway)))
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
 
-  expect(shelfReads).toBe(0)
+  expect(shelfReads).toBe(1)
   expect(region('Settled')).toBeNull()
   expect(allKeybindActions().filter(action => action.id.endsWith('ettle'))).toEqual([])
 
   // One agent's gateway can: its chats are read, and the shortcuts are back.
   act(() => $sessions.set([...chats.slice(0, 3), fromOldGateway(chats[3])]))
   await act(() => vi.advanceTimersByTimeAsync(1_000))
-  expect(shelfReads).toBe(1)
+  expect(shelfReads).toBe(2)
   expect(allKeybindActions().filter(action => action.id.endsWith('ettle'))).toHaveLength(2)
 })
 

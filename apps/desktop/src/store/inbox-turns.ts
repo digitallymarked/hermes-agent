@@ -2,15 +2,25 @@ import { atom } from 'nanostores'
 
 import { trackTurns, type TurnTracker } from '@/app/chat/sidebar/inbox/inbox-model'
 import { $runtimeSignals } from '@/app/chat/sidebar/use-agent-sidebar-attention'
+import type { SessionInfo } from '@/types/hermes'
 
 import { $parkedReconnectsAnsweredTick } from './reconnect-scope'
 import { $sessions, lineageAliases } from './session'
-import { $sessionDotStateById } from './session-dot-state'
+import { $sessionDotStateById, hasLiveTurn, rowDotState, type SessionDotState } from './session-dot-state'
+import { liveStateIsOf } from './session-live-source'
 import { $deferringReconcileUnread, parkedReconnects } from './session-states'
 import { wasLetGo } from './unanswered-turns'
 
 /** Chats in the Working dock, by when their turn started. */
 export const $inboxTurns = atom<ReadonlyMap<string, number>>(new Map())
+
+/** Whether the chat runs or waits on the user, or may for all this window knows: a lost connection holds it in
+ *  Working, with no status, until its gateway answers. */
+export const isUnderWay = (
+  row: SessionInfo,
+  dots: Readonly<Record<string, SessionDotState>>,
+  turns: ReadonlyMap<string, number>
+): boolean => hasLiveTurn(rowDotState(row, dots) ?? 'idle') || (turns.has(row.id) && liveStateIsOf(row))
 
 export function watchInboxTurns(): () => void {
   let tracker: null | TurnTracker = null

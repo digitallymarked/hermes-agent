@@ -856,22 +856,23 @@ def restore_project(conn: sqlite3.Connection, project_id: str, *, profile: Optio
     return _execute_rowcount(conn, "UPDATE projects SET archived = 0 WHERE id = ?", (project_id,)) > 0
 
 
-def _mark_settled(conn: sqlite3.Connection, project_id: str, settled_at: Optional[float], profile: Optional[str]) -> bool:
-    """Set *profile*'s own mark on the project; False when it is not attached to it."""
-    return _execute_rowcount(
-        conn, "UPDATE project_agents SET settled_at = ? WHERE project_id = ? AND profile = ?",
-        (settled_at, project_id, _profile_name(profile))) > 0
-
-
 def settle_project(conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None) -> bool:
     """Mark the project as done for now, for *profile* alone: the other agents it is shared with keep it as
     they had it. A watermark like ``sessions.settled_at``: the sidebar shows the project again once one of
-    its chats is open or was active after it."""
-    return _mark_settled(conn, project_id, time.time(), profile)
+    its chats is open or was active after it. False when *profile* is not attached to the project."""
+    return _execute_rowcount(
+        conn, "UPDATE project_agents SET settled_at = ? WHERE project_id = ? AND profile = ?",
+        (time.time(), project_id, _profile_name(profile))) > 0
 
 
-def reopen_project(conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None) -> bool:
-    return _mark_settled(conn, project_id, None, profile)
+def reopen_project(
+    conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None, settled_at: Optional[float] = None,
+) -> bool:
+    """Take *profile*'s own mark off; with *settled_at*, only while that is the mark, so that an undo leaves a later
+    settle alone. False when *profile* is not attached to the project."""
+    return _execute_rowcount(
+        conn, "UPDATE project_agents SET settled_at = CASE WHEN settled_at <> ? THEN settled_at END"
+        " WHERE project_id = ? AND profile = ?", (settled_at, project_id, _profile_name(profile))) > 0
 
 
 def delete_project(conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None) -> bool:

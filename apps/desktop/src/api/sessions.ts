@@ -29,6 +29,7 @@ import {
   getApiRequestConnection,
   getApiRequestProfile,
   hermesApi,
+  hermesApiFresh,
   type ProfileScope,
   profileScoped,
   sessionMutationOwnerPin,
@@ -181,16 +182,24 @@ export interface SessionSourceFilter {
   settled?: SettledFilter
 }
 
+export interface SessionListRead extends SessionSourceFilter {
+  /** The gateway to read, null for the primary, instead of the active one. */
+  connectionId?: null | string
+  /** Not the answer of a read already on its way: it may predate a write (`hermesApiFresh`). */
+  fresh?: true
+}
+
 export async function listAllProfileSessions(
   limit = 40,
   minMessages = 0,
   archived: 'exclude' | 'include' | 'only' = 'exclude',
   order: 'created' | 'recent' = 'recent',
   profile: 'all' | (string & {}) = 'all',
-  filter: SessionSourceFilter = {},
+  { connectionId, fresh, ...filter }: SessionListRead = {},
   offset = 0
 ): Promise<PaginatedSessions> {
-  const owner = captureListOwner()
+  const ambient = captureListOwner()
+  const owner = connectionId === undefined ? ambient : connectionId
   const sourceParam = filter.source ? `&source=${encodeURIComponent(filter.source)}` : ''
 
   const excludeParam = filter.excludeSources?.length
@@ -199,8 +208,9 @@ export async function listAllProfileSessions(
 
   const settledParam = filter.settled ? `&settled=${filter.settled}` : ''
 
-  const result = await hermesApi<PaginatedSessions>({
+  const result = await (fresh ? hermesApiFresh : hermesApi)<PaginatedSessions>({
     ...listProfileScoped(profile),
+    ...(connectionId === undefined ? {} : { connectionId }),
     path:
       `/api/profiles/sessions?limit=${limit}&offset=${Math.max(0, offset)}&min_messages=${Math.max(0, minMessages)}` +
       `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${excludeParam}${settledParam}`,
@@ -281,6 +291,8 @@ export interface SidebarSessionsRequest {
   messagingExclude: string[]
   /** Applies to recents and messaging. */
   settled?: SettledFilter
+  /** As in `SessionListRead`. */
+  fresh?: true
 }
 
 // The batched /sidebar endpoint shipped later than the per-slice route, so a
@@ -310,11 +322,13 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
   const [recents, cron, messaging] = await Promise.all([
     listAllProfileSessions(req.recentsLimit, 1, 'exclude', 'recent', req.recentsProfile, {
       excludeSources: req.recentsExclude,
+      fresh: req.fresh,
       settled: req.settled
     }),
     listAllProfileSessions(req.cronLimit, 1, 'exclude', 'recent', req.recentsProfile, { source: 'cron' }),
     listAllProfileSessions(req.messagingLimit, 1, 'exclude', 'recent', req.recentsProfile, {
       excludeSources: req.messagingExclude,
+      fresh: req.fresh,
       settled: req.settled
     })
   ])
@@ -399,7 +413,7 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
   let result: SidebarSessionsResponse
 
   try {
-    result = await hermesApi<SidebarSessionsResponse>({
+    result = await (req.fresh ? hermesApiFresh : hermesApi)<SidebarSessionsResponse>({
       ...listProfileScoped(req.recentsProfile),
       path: `/api/profiles/sessions/sidebar?${params.toString()}`,
       timeoutMs: SESSION_LIST_REQUEST_TIMEOUT_MS
@@ -569,8 +583,36 @@ export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: Pr
   )
 }
 
-export function setSessionSettledRemote(id: string, settled: boolean, profile: ProfileScope): Promise<{ ok: boolean }> {
-  return mutateSessionHttp(id, 'PATCH', { settled }, profile)
+export interface SettleEdit {
+  /** Reopen only while this is still when the chat was settled. */
+  expected_settled_at?: number
+  settled: boolean
+  /** The project whose settling puts the chat away. */
+  settled_with?: string
+}
+
+/** What a settle or reopen did. A gateway older than this answer says only `ok`. */
+export interface SettleReceipt {
+  execution_generation?: number
+  ok: boolean
+  /** When the chat is settled as of now, whoever settled it; null while it is open. */
+  settled_at?: null | number
+  /** Whether this write is what made it so. */
+  settled_changed?: boolean
+}
+
+/** `generation`: only while the chat has run no turn since that one. */
+export function setSessionSettledRemote(
+  id: string,
+  edit: SettleEdit,
+  profile: ProfileScope,
+  generation?: number
+): Promise<SettleReceipt> {
+  return mutateSessionHttp(id, 'PATCH', { ...edit }, profile, identity => {
+    if (generation !== undefined && identity.expected_generation !== generation) {
+      throw new Error('stale_generation: the chat has run since')
+    }
+  })
 }
 
 export function setSessionUnreadRemote(
@@ -693,8 +735,12 @@ export function searchSessions(query: string, profile?: null | string): Promise<
 export function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
   // Pin the read to the session's OWNER connection (#125372): the ambient dial
   // 404s on the wrong backend whenever two connections expose a same-named
-  // profile.
-  const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+  // profile. A route fixed before this (`pinnedRoute`) holds for the read as it does for a write.
+  const scope =
+    profile && typeof profile === 'object' && profile.pinnedRoute
+      ? sessionMutationScope(id, profile)
+      : { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+
   const suffix = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
 
   return hermesApi<SessionInfo>({

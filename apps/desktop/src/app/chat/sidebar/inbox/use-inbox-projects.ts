@@ -42,8 +42,35 @@ export interface RowProject {
 /** A project's identity across agents: its id is unique only to its owner. */
 export const rowProjectKey = ({ owner, project }: RowProject) => portalProjectCacheKey(owner, project.id)
 
-/** The project each chat belongs to, by the same rules that filed it under a folder before: an explicit
- *  assignment first, then its working folder. Chats in no project are absent. */
+/** The project each chat of one agent is filed in, by the chat's id. It is the one rule for what a project shows,
+ *  what settling it puts away and what reopening it brings back: an explicit assignment first, then the chat's
+ *  working folder, then the project its gateway `listed` it in. Chats in no project are absent. */
+export function agentChatProjects(
+  owner: AgentSidebarOwner,
+  chats: readonly SessionInfo[],
+  listed: ReadonlyMap<string, string>,
+  all = $portalAgentProjects.get(),
+  optimisticMap = $portalOptimisticSessionProject.get(),
+  support = $portalProjectBackendSupport.get()
+): ReadonlyMap<string, PortalProject> {
+  const entry = agentPortalProjectsFor(all, owner)
+  const active = new Map(entry.projects.filter(item => !item.archived).map(item => [item.id, item]))
+  const { map } = resolveAgentProjectSessions(entry, chats, listed, {
+    backendSupportsProjectId: ownerSupportsProjectMembership(owner, chats, support),
+    optimisticMap,
+    owner
+  })
+
+  return new Map(
+    chats.flatMap(({ id }) => {
+      const project = active.get(map.get(id) ?? '')
+
+      return project ? [[id, project] as const] : []
+    })
+  )
+}
+
+/** The project each chat belongs to, whichever agent it is with. */
 export function resolveRowProjects(
   rows: readonly SessionInfo[],
   agents: readonly SimplifiedAgent[],
@@ -76,17 +103,12 @@ export function resolveRowProjects(
       continue
     }
 
-    const entry = agentPortalProjectsFor(all, owner)
-    const active = new Map(entry.projects.filter(item => !item.archived).map(item => [item.id, item]))
-    const { map } = resolveAgentProjectSessions(
-      entry,
-      owned,
-      backendProjectOwnerMapForAgent(cache, owner, new Set(active.keys())),
-      { backendSupportsProjectId: ownerSupportsProjectMembership(owner, owned, support), optimisticMap, owner }
-    )
+    const active = agentPortalProjectsFor(all, owner).projects.filter(item => !item.archived)
+    const listed = backendProjectOwnerMapForAgent(cache, owner, new Set(active.map(item => item.id)))
+    const filed = agentChatProjects(owner, owned, listed, all, optimisticMap, support)
 
     for (const row of owned) {
-      const project = active.get(map.get(row.id) ?? '')
+      const project = filed.get(row.id)
 
       if (project) {
         found.set(sessionRowKey(row), { owner, project })

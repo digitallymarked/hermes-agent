@@ -16,6 +16,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
 import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
 import { $settledShelfOpen, $settlingPossible } from '@/store/session-settled'
 
 import { FocusedSessionList } from '../focused-session-list'
@@ -118,7 +119,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
     props,
     shown?.copies.map(copy => copy.owner)
   )
-  const { agents, all, ordering, pinned, query, search, setQuery, settled, shared, showArchived, t } = sidebar
+  const { agents, all, ordering, pinned, query, search, setQuery, settled, showArchived, t } = sidebar
   const copy = useInboxCopy()
   const gatewayState = useStore($gatewayState)
   const activeConnection = useStore($activeConnectionId)
@@ -130,6 +131,8 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const shelfOpen = useStore($settledShelfOpen)
   const dots = useStore($sessionDotStateById)
   const turns = useStore($inboxTurns)
+  // Whose a turn is can come out after the turn itself, and moves its chat between the sections.
+  useStore($runtimeSessionOwnersVersion)
   const settlingPossible = useStore($settlingPossible)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -145,6 +148,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const scope = useInboxScope(sidebar, shown)
   const { allSettled, inScope, keys, older, pool, projects, searching } = scope
+  const shared = { ...sidebar.shared, ambiguousIds: scope.ambiguousIds }
   const projectFilter = useProjectFilter(agents, scope.settledProjects, shown)
   const narrowed = Boolean(shown)
 
@@ -251,7 +255,6 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
         )}
         {shown && (
           <InboxScopeHeader
-            agents={agents}
             loaded={visible}
             onClear={clearProject}
             projects={projects}

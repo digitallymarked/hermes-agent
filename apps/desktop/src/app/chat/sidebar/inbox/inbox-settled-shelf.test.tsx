@@ -137,6 +137,18 @@ it('the shelf is read once a gateway is connected, not before', async () => {
   expect($settledSessions.get().map(row => row.id)).toEqual([chats[0].id])
 })
 
+it('finds the shelf of a gateway whose chats are all settled, beside one older than settling that lists open ones', async () => {
+  vi.useFakeTimers()
+  // The older gateway does not say of its chats whether they are settled; the other lists none that is open.
+  const { settled_at: _unlisted, ...older } = chats[1]
+  $sessions.set([older as (typeof chats)[number]])
+  settledOnServer = new Set([chats[0].id])
+  mount()
+  await pass(1_000)
+
+  expect(shelf().getByText('Fix the header')).toBeTruthy()
+})
+
 it('a run of change notices reads the shelf once per gap, and its last notice is still read', async () => {
   vi.useFakeTimers()
   mount()

@@ -287,6 +287,25 @@ describe('whose label it is', () => {
     expect(label(there)).toBe('failed')
     expect(label(here)).toBeUndefined()
   })
+
+  it('belongs to the agent that was asked, where no event has told of the turn', () => {
+    const here = chat('s1', { connection_id: 'local' })
+    const there = chat('s1', { connection_id: 'studio', profile: 'scout' })
+    $sessions.set([here, there])
+    const poll = (row: PolledTurn) =>
+      rehydrateLiveSessionStatuses(
+        { sessions: [{ id: 's1', session_key: 's1', ...row }] },
+        Date.now(),
+        'scout',
+        undefined,
+        'studio'
+      )
+
+    poll({ status: 'working', turn: 5 })
+    poll({ status: 'idle', turn: 5, turn_outcome: 'failed' })
+    expect(label(there)).toBe('failed')
+    expect(label(here)).toBeUndefined()
+  })
 })
 
 describe('a profile that goes away or is renamed', () => {
