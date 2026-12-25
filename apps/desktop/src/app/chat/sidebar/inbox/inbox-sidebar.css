@@ -36,6 +36,11 @@
   background: transparent;
 }
 
+/* One without a fold (a settled project's) is a caption: an open one's ink, whatever the pointer does. */
+.portal-inbox-drawers .portal-hidden-heading:not(button) {
+  color: var(--ui-text-secondary);
+}
+
 .portal-inbox-working {
   display: flex;
   max-height: 33%;

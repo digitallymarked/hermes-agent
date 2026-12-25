@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffectEvent, useLayoutEffect, useRef } from 'react'
+import { type MouseEvent, type PointerEvent, useEffectEvent, useLayoutEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -12,10 +12,13 @@ import { useSettleCopy } from './settle-copy'
 /** Longer than a double click takes: until then a click is still meant for the strip that has left. */
 const STRIP_CLICK_MS = 500
 
-/** For what stood under the strip and comes back under the pointer that used it: keeps from it the second
- *  click of a double click, and one made just after the strip left. Clicks from the keyboard (`detail` 0) pass. */
+/** For the strip's place, where New chat or the search field comes back under the pointer that used the strip: keeps
+ *  from them the second click of a double click, and one whose press began on the strip or just after it left,
+ *  however late it is let go. Clicks from the keyboard (`detail` 0) pass. */
 export function useStripClicks(selecting: boolean) {
   const leftAt = useRef(-Infinity)
+  const pressedAt = useRef<null | number>(null)
+  const isStray = (pressed: number) => !selecting && pressed - leftAt.current < STRIP_CLICK_MS
 
   useLayoutEffect(() => {
     if (!selecting) {
@@ -27,9 +30,22 @@ export function useStripClicks(selecting: boolean) {
     }
   }, [selecting])
 
-  return (event: MouseEvent) => {
-    if (event.detail > 1 || (event.detail > 0 && Date.now() - leftAt.current < STRIP_CLICK_MS)) {
-      event.stopPropagation()
+  return {
+    onClickCapture: (event: MouseEvent) => {
+      const stray = event.detail > 1 ? !selecting : event.detail > 0 && isStray(pressedAt.current ?? Date.now())
+      pressedAt.current = null
+
+      if (stray) {
+        event.stopPropagation()
+      }
+    },
+    // The press itself opens a menu: the Filters one, whose button slim and rows have in the search field.
+    onPointerDownCapture: (event: PointerEvent) => {
+      pressedAt.current = Date.now()
+
+      if (isStray(pressedAt.current)) {
+        event.stopPropagation()
+      }
     }
   }
 }

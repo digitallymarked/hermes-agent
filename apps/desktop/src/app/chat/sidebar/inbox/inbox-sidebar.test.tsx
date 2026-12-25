@@ -14,6 +14,7 @@ import { $inboxOutcomes, noteTurnEnded } from '@/store/inbox-outcomes'
 import { $pinnedSessionIds, $sidebarStatusFilter, SESSION_SEARCH_FOCUS_EVENT, setSidebarOrdering } from '@/store/layout'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
+import { setPortalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $freshSessionRequest, $newChatProfile, $profiles } from '@/store/profile'
 import { $projects } from '@/store/projects'
 import { $freshDraftReady, $gatewayState, $messagingSessions, $sessions, $sessionsLoading } from '@/store/session'
@@ -244,6 +245,7 @@ afterEach(() => {
   $sessionColorOverrides.set({})
   $inboxSidebarChoice.set(null)
   vi.useRealTimers()
+  setPortalSidebarStyle('cards')
   setPortalPreferred(false)
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
@@ -281,7 +283,7 @@ it('raises a chat that needs the user, docks a running one, and labels a finishe
   const row = screen.getByText('Fix the header').closest<HTMLElement>('.portal-session-item')!
   expect(within(row).getByText('Finished')).toBeTruthy()
   expect(row.getAttribute('data-outcome')).toBe('finished')
-  expect(screen.queryAllByText('Finished')).toHaveLength(1)
+  expect(titlesIn(region('Finished')!)).toEqual(['Fix the header'])
 })
 
 it('a chat whose turn ended with work still in the background stays in Working until that is over', () => {
@@ -299,7 +301,7 @@ it('a chat whose turn ended with work still in the background stays in Working u
 
   act(() => upsertSubagent('rt-header', { ...child, status: 'completed' }, false, 'subagent.complete'))
   expect(region('Working')).toBeNull()
-  expect(screen.getByText('Finished')).toBeTruthy()
+  expect(titlesIn(region('Finished')!)).toEqual(['Fix the header'])
 })
 
 it('Mark as read takes the label away', async () => {
@@ -342,9 +344,11 @@ it('New chat always starts the default agent with no project, whatever was picke
   mount()
   expect(screen.queryByRole('button', { name: /New session in/i })).toBeNull()
 
+  act(() => $inboxProject.set(web))
   fireEvent.click(screen.getByRole('button', { name: 'Agents' }))
   fireEvent.click(screen.getByRole('button', { name: /^New (chat|session): scout/i }))
   expect($newChatProfile.get()).toBe('scout')
+  expect($inboxProject.get()).toBeNull()
 
   act(() => $inboxProject.set(web))
   const before = $freshSessionRequest.get()
@@ -1298,6 +1302,68 @@ it.each([
   }
 )
 
+it.each(['on the strip, which left under it', 'where the strip had just been'])(
+  'a press begun %s starts no new chat however late it is let go, and the next one does',
+  async begun => {
+    vi.useFakeTimers()
+    mount()
+    click('Plan the trip')
+    const before = $freshSessionRequest.get()
+    const press = () => fireEvent.pointerDown(bar() ? inStrip('Settle') : newChat()!, { pointerType: 'mouse' })
+
+    if (begun.startsWith('on the strip')) {
+      press()
+    }
+
+    // The settle shortcut, or the chat starting to run, takes the strip away.
+    run('trip', { busy: true })
+    expect(onTop()).toEqual(['new chat'])
+    await act(() => vi.advanceTimersByTimeAsync(100))
+
+    if (!begun.startsWith('on the strip')) {
+      press()
+    }
+
+    await act(() => vi.advanceTimersByTimeAsync(900))
+    fireEvent.click(newChat()!, { detail: 1 })
+    expect($freshSessionRequest.get()).toBe(before)
+
+    press()
+    fireEvent.click(newChat()!, { detail: 1 })
+    expect($freshSessionRequest.get()).not.toBe(before)
+  }
+)
+
+it('the second press of a double click on × in a search opens no menu: slim and rows have the Filters button there', () => {
+  vi.useFakeTimers()
+  setPortalSidebarStyle('slim')
+  mount()
+  searchFor('the')
+  click('Fix the header')
+  const press = () =>
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^Filters/ }), { button: 0, pointerType: 'mouse' })
+
+  fireEvent.click(inStrip('Clear selection'), { detail: 1 })
+  press()
+  expect(screen.queryByRole('menu')).toBeNull()
+
+  act(() => void vi.advanceTimersByTime(600))
+  press()
+  expect(screen.queryByRole('menu')).toBeTruthy()
+})
+
+it('the header’s search button names the field it folds away only while the field is there', () => {
+  mount()
+  searchFor('the')
+  const named = () => screen.getByRole('button', { name: /search/i }).getAttribute('aria-controls')
+  expect(document.getElementById(named()!)?.contains(field())).toBe(true)
+
+  click('Fix the header')
+  expect(named()).toBeNull()
+  fireEvent.click(inStrip('Clear selection'))
+  expect(document.getElementById(named()!)?.contains(field())).toBe(true)
+})
+
 it('a double click on × in a search does not go on to the field’s own Clear', async () => {
   mount()
   searchFor('the')
@@ -1417,26 +1483,64 @@ it('a strip that leaves because its last chat started running passes on the focu
   expect(document.activeElement).toBe(document.body)
 })
 
-it("Select from a row's ⋯ leaves the focus on that chat, from where the keyboard goes on picking", async () => {
+it.each([
+  { action: 'settled one of them and could not settle the other, which has left the list', back: 'Write the notes' },
+  { action: 'moved nothing, as both turned out to be running', back: 'Fix the header', refusal: '409: session_busy' }
+])('a batch that $action leaves the focus on the chat nearest to where it was', async scenario => {
+  let save = () => {}
+  const saved = new Promise<void>(resolve => (save = resolve))
+  saving = () => saved
+  refused = new Set(scenario.refusal ? ['trip', 'header'] : ['header'])
+  refusal = scenario.refusal ?? refusal
   mount()
-  const more = within(rowOf('Plan the trip')).getByRole('button', { name: /actions: Plan the trip/ })
-  act(() => more.focus())
-  fireEvent.keyDown(more, { key: 'Enter' })
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }))
+  click('Plan the trip')
+  click('Fix the header')
+  act(() => inStrip('Settle').focus())
+  fireEvent.click(inStrip('Settle'))
+  await waitFor(() => expect(settled).toHaveBeenCalledTimes(2))
 
-  // Its ⋯ is hidden while it is picked, and could not take the focus back.
-  await waitFor(() => expect(document.activeElement).toBe(openButton('Plan the trip')))
-  fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
-  expect(document.activeElement).toBe(openButton('Fix the header'))
-  fireEvent.click(document.activeElement!, { detail: 0 })
-  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+  if (!scenario.refusal) {
+    act(() => $sessions.set(chats.filter(row => row.id !== 'header')))
+  }
 
-  // An open menu takes Escape before the selection does.
-  fireEvent.contextMenu(openButton('Write the notes'))
-  fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' })
-  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+  save()
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+  await waitFor(() => expect(document.activeElement).toBe(openButton(scenario.back)))
+  expect(picked()).toEqual([])
 })
+
+it.each(['its ⋯', 'a right click'])(
+  "Select in a row's menu, from %s, leaves the focus on that chat, from where the keyboard goes on picking",
+  async from => {
+    mount()
+
+    if (from === 'its ⋯') {
+      const more = within(rowOf('Plan the trip')).getByRole('button', { name: /actions: Plan the trip/ })
+      act(() => more.focus())
+      fireEvent.keyDown(more, { key: 'Enter' })
+    } else {
+      fireEvent.contextMenu(openButton('Plan the trip'))
+    }
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }))
+
+    // Its ⋯ is hidden while it is picked, and could not take the focus back.
+    await waitFor(() => expect(document.activeElement).toBe(openButton('Plan the trip')))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(openButton('Fix the header'))
+    fireEvent.click(document.activeElement!, { detail: 0 })
+    expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+    fireEvent.click(openButton('Fix the header'), { detail: 0 })
+    fireEvent.click(openButton('Fix the header'), { detail: 0, shiftKey: true })
+    expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+
+    // An open menu takes Escape before the selection does.
+    fireEvent.contextMenu(openButton('Write the notes'))
+    fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+  }
+)
 
 // ── A project shared between agents ─────────────────────────────────────────────────────────────
 

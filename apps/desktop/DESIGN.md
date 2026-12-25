@@ -395,7 +395,14 @@ In a split chat layout, select a pane before choosing a chat in the sidebar. The
 that pane; choosing an already-open chat focuses its tab instead. Close pane merges its tabs
 into another pane without deleting conversations. The last chat pane stays open.
 
-In the one list of chats (`app/chat/sidebar/inbox/`) several can be picked to settle or reopen together:
+The one list of chats (`app/chat/sidebar/inbox/`) runs Pinned, Needs input, Finished, the other chats under day
+headings, Working, Settled, Agents. Each chat is in one of them, and a section without a chat is not there.
+Finished holds the chats whose turn has ended, well or not, until they are read, each with its Finished or Failed
+label, by which the two are told apart. Opening a chat moves nothing under the pointer: while it is open it keeps
+its label and its place in Finished, and it goes to its place among the others once the reader goes on. A row that
+leaves its place by its own Settle hands the keyboard to the chat after it, whichever section that is in.
+
+In that list several chats can be picked to settle or reopen together:
 ⌘/Ctrl-click, Shift-click for a range, or Select in a row's menu, after which plain clicks and taps pick.
 There are no checkboxes: a picked chat takes the pressed fill inside a 1.5px rule
 (`--portal-sidebar-row-picked-rule`), and the open one keeps its own fill, inside a brand rule. A picked
@@ -411,12 +418,15 @@ project's name or All, so the menu is as tall and as wide with 240 projects as w
 a list beside that line, 18rem wide and at most 20rem high. All projects leads it, then the chosen one, the
 ones with a loaded chat by the latest, the others by name and the settled ones, tagged; the order is taken as
 the list opens and no row moves until it closes. Names wrap and are never cut, and two of one name say whose
-they are on a second line in meta size. From 8 projects on a search field stays over the scrolling rows and
+they are on a second line in meta size, with the folder, or else when it was made, where that is the same too.
+From 8 projects on a search field stays over the scrolling rows and
 has the caret however the list was opened, except by a tap, where the on-screen keyboard would cover it; the
 first match wears the highlight and is what Enter takes. A choice closes both menus. While a project is
 chosen the Filters button is active and names it, in the header on slim and rows as for any filter, and a
 strip over the chats says which it is, counts them once the first page is in (skeletons until then) and clears
-it with ×. Reset to defaults and the summary bar are for order and status, and leave the project alone.
+it with ×. "No chats yet" and a count of 0 are said only of a project known to be empty: chats that could not be
+read say so with Retry, and settled ones are on the shelf, which for a settled project has no fold. Reset to
+defaults and the summary bar are for order and status, and leave the project alone.
 
 That list has no group chats, so while it is the sidebar the Agents page has them, under a heading of their own
 between the agents and what all agents share (`agent-settings/directory-group-chats.tsx`); with the sidebar by

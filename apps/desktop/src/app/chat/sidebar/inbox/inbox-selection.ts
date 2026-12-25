@@ -81,6 +81,12 @@ export function setInboxSelected(keys: Iterable<string>): void {
   $inboxSelection.set(next.size ? { ...selection, anchor: kept, keys: next } : NONE)
 }
 
+/** The button of a listed chat, in whichever section its row is now. */
+export const rowButton = (key: string): HTMLElement | null | undefined =>
+  [...document.querySelectorAll<HTMLElement>('.portal-inbox [data-session-key]')]
+    .find(row => row.dataset.sessionKey === key)
+    ?.querySelector<HTMLElement>('.portal-session-open')
+
 /** Tell the selection which chats the list shows. One that left the list, or can no longer be picked for
  *  what the others are, is let go. */
 export function setInboxSelectable(rows: readonly ListedChat[]): void {

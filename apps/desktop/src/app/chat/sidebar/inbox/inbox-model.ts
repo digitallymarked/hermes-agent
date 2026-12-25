@@ -1,4 +1,5 @@
 import type { SessionInfo } from '@/hermes'
+import { type InboxOutcomes, rowOutcome } from '@/store/inbox-outcomes'
 import { hasLiveTurn, rowDotState, type SessionDotState } from '@/store/session-dot-state'
 import { liveStateIsOf } from '@/store/session-live-source'
 
@@ -52,6 +53,8 @@ export function trackTurns(
 }
 
 export interface InboxSections {
+  /** Ended, well or not, and not read since. */
+  finished: SessionInfo[]
   needsYou: SessionInfo[]
   pinned: SessionInfo[]
   rest: SessionInfo[]
@@ -61,19 +64,27 @@ export interface InboxSections {
 /** Each chat lands in one section. A pin holds a chat in Pinned, where its row says how it is doing;
  *  unpinned, it goes where its state puts it. */
 export function arrangeInbox({
+  archived,
   dots,
+  listed,
+  outcomes,
   pinned,
   rows,
   turns
 }: {
+  /** The Archived view, which has no Finished. */
+  archived: boolean
   dots: DotStates
+  /** Whether a chat is shown that neither asks for the user nor runs: one of a hidden agent is not. */
+  listed: (row: SessionInfo) => boolean
+  outcomes: InboxOutcomes
   pinned: readonly SessionInfo[]
   /** In list order; may repeat the pinned chats. */
   rows: readonly SessionInfo[]
   turns: ReadonlyMap<string, number>
 }): InboxSections {
   const pinnedKeys = new Set(pinned.map(row => sessionRowKey(row)))
-  const sections: InboxSections = { needsYou: [], pinned: [...pinned], rest: [], working: [] }
+  const sections: InboxSections = { finished: [], needsYou: [], pinned: [...pinned], rest: [], working: [] }
 
   for (const row of rows) {
     if (pinnedKeys.has(sessionRowKey(row))) {
@@ -84,8 +95,8 @@ export function arrangeInbox({
       sections.needsYou.push(row)
     } else if (turns.has(row.id) && liveStateIsOf(row)) {
       sections.working.push(row)
-    } else {
-      sections.rest.push(row)
+    } else if (listed(row)) {
+      sections[!archived && rowOutcome(outcomes, row) ? 'finished' : 'rest'].push(row)
     }
   }
 

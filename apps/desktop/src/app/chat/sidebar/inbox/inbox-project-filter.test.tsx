@@ -10,12 +10,24 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $inboxProject, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
-import { $sidebarOrdering, setSidebarOrdering } from '@/store/layout'
-import { $portalAgentProjects, $portalProjectSessions, type PortalProject } from '@/store/portal-projects'
+import {
+  $sidebarHideMessaging,
+  $sidebarOrdering,
+  $sidebarStatusFilter,
+  setSidebarOrdering,
+  setSidebarShowArchived
+} from '@/store/layout'
+import {
+  $portalAgentProjects,
+  $portalLocalProjectSessions,
+  $portalProjectSessions,
+  markPortalProjectSessionsStale,
+  type PortalProject
+} from '@/store/portal-projects'
 import { setPortalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $profiles } from '@/store/profile'
-import { $sessions, $sessionsLoading } from '@/store/session'
-import { $settledSessions } from '@/store/session-settled'
+import { $messagingSessions, $sessions, $sessionsLoading } from '@/store/session'
+import { $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -119,17 +131,33 @@ beforeEach(() => {
   setInboxSidebar(true)
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
   gateway.request.mockReset().mockResolvedValue({})
+  api.mockReset().mockResolvedValue({ sessions: [], total: 0 })
+  $portalLocalProjectSessions.set({})
   $profiles.set([{ name: 'default', is_default: true }, { name: 'scout' }] as typeof $profiles.value)
   $sessions.set([])
+  $messagingSessions.set([])
   $sessionsLoading.set(false)
   $settledSessions.set([])
+  $settledHasMore.set(false)
+  $settledShelfOpen.set(false)
+  $sidebarStatusFilter.set([])
+  $sidebarHideMessaging.set(false)
+  setSidebarShowArchived(false)
   $portalAgentProjects.set({})
   $portalProjectSessions.set({})
   $inboxProject.set(null)
 })
 
-afterEach(() => {
+/** Leaves a read without an answer until the test is over: the next one would otherwise wait for it too. */
+const leaveUnanswered = () =>
+  gateway.request.mockImplementation(() => new Promise(resolve => unanswered.push(() => resolve({}))))
+let unanswered: (() => void)[] = []
+
+afterEach(async () => {
   cleanup()
+  unanswered.forEach(answer => answer())
+  unanswered = []
+  await rest()
   $touchPointer.set(false)
   setPortalSidebarStyle('cards')
   setSidebarOrdering('updated')
@@ -291,6 +319,33 @@ it('two projects of one name say whose they are on a line of their own, and one 
 
   fireEvent.click(row(/^Website.*scout$/i))
   expect($inboxProject.get()?.owner.profile).toBe('scout')
+})
+
+it('two projects with one name and the same agents are told apart by their folders, or by when they were made', () => {
+  const made = (year: number) => new Date(year, 5, 5, 12).getTime()
+  give([
+    project('Website', { id: 'a', path: '/Users/mark/www/shop' }),
+    project('Website', { id: 'b', path: '/Users/mark/www/blog' }),
+    // This window notes the time in milliseconds, a gateway in seconds.
+    project('Ideas', { createdAt: made(2024), id: 'c' }),
+    project('Ideas', { backend: true, createdAt: made(2025) / 1000, id: 'd' }),
+    project('Garden')
+  ])
+  mount()
+  openList()
+
+  const seconds = rows().map(item => item.querySelector('[data-slot="project-agents"]')?.textContent)
+  expect(seconds).toEqual([
+    undefined,
+    undefined,
+    expect.stringMatching(/^Hermes · .*2024/),
+    expect.stringMatching(/^Hermes · .*2025/),
+    'Hermes · ~/www/shop',
+    'Hermes · ~/www/blog'
+  ])
+
+  fireEvent.click(row(/blog$/))
+  expect($inboxProject.get()?.projectId).toBe('b')
 })
 
 // ── Searching ───────────────────────────────────────────────────────────────────────────────────
@@ -512,6 +567,55 @@ it('the condensed looks, which keep the funnel in the search field, bring it to 
   expect(funnels()).toEqual([])
 })
 
+it.each(['the menu’s All projects', 'the strip’s ×'])(
+  'where the control goes with the project, as %s does in the condensed looks, the list takes the focus',
+  async way => {
+    setPortalSidebarStyle('slim')
+    give([project('Bakery')], { 'Order flour': 'Bakery' })
+    $sessions.set([chat('Order flour', 300), chat('Call home', 100)])
+    mount()
+    await rest()
+    // Nothing was chosen yet, and nobody asked for the focus.
+    expect(document.activeElement).toBe(document.body)
+    choose('Bakery')
+
+    if (way === 'the strip’s ×') {
+      const clear = within(strip('Bakery')!).getByRole('button', { name: 'Show all chats' })
+      act(() => clear.focus())
+      fireEvent.click(clear)
+    } else {
+      act(() => funnel().focus())
+      openList()
+      act(() => row('All projects').focus())
+      press(row('All projects'), 'Enter')
+    }
+
+    expect(titles()).toEqual(['Order flour', 'Call home'])
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('.portal-inbox-scroll')))
+  }
+)
+
+it('in a language written from the right the list opens and closes by the same keys as every submenu of the app', async () => {
+  document.documentElement.dir = 'rtl'
+
+  try {
+    give(many(8))
+    mount()
+    openMenu()
+    act(() => line().focus())
+    press(line(), 'ArrowRight')
+    await rest()
+    expect(document.activeElement).toBe(field())
+    press(field(), 'ArrowDown')
+    press(row('All projects'), 'ArrowLeft')
+    expect(list()).toBeNull()
+    press(line(), 'Enter')
+    expect(rows()).toHaveLength(9)
+  } finally {
+    document.documentElement.removeAttribute('dir')
+  }
+})
+
 it.each([
   { gone: 'deleted', left: [] },
   { gone: 'archived', left: [project('Bakery', { archived: true })] }
@@ -577,8 +681,53 @@ it.each([
   }
 )
 
+const more = () => screen.queryByRole('button', { name: 'Load more' })
+
+it('the chats of a project’s own page pass the filters that all the others do', async () => {
+  const { project: node } = page(
+    'Shop',
+    chat('Old order', 40),
+    { ...chat('From the phone', 30), source: 'telegram' },
+    { ...chat('Nightly run', 20), source: 'cron' }
+  )
+  gateway.request.mockResolvedValue({ project: { ...node, hasMore: true, nextCursor: 'next' } })
+  $messagingSessions.set([{ ...chat('Another one', 90), source: 'telegram' }])
+  give([project('Shop', { backend: true })])
+  mount()
+  choose('Shop')
+  await waitFor(() => expect(titles()).toEqual(['Old order', 'From the phone']))
+  expect(more()).toBeTruthy()
+
+  act(() => $sidebarHideMessaging.set(true))
+  expect(titles()).toEqual(['Old order'])
+  act(() => $sidebarHideMessaging.set(false))
+
+  act(() => $sidebarStatusFilter.set(['unread']))
+  expect(titles()).toEqual([])
+  act(() => $sidebarStatusFilter.set(['idle']))
+  expect(titles()).toEqual(['Old order', 'From the phone'])
+  act(() => $sidebarStatusFilter.set([]))
+
+  // Archived lists none of its open chats, and has no more of them to load.
+  act(() => setSidebarShowArchived(true))
+  expect(titles()).toEqual([])
+  expect(more()).toBeNull()
+})
+
+it('Archived does not wait for a page of the project’s open chats', async () => {
+  leaveUnanswered()
+  give([project('Shop', { backend: true })])
+  setSidebarShowArchived(true)
+  mount()
+  choose('Shop')
+  await rest()
+
+  expect(skeletons()).toBe(0)
+  expect(nothing()).toBeTruthy()
+})
+
 it('a settled project has its shelf and the count of that at once, and still no word of there being no chats', async () => {
-  gateway.request.mockReturnValue(new Promise(() => {}))
+  leaveUnanswered()
   give([project('Shop', { backend: true, settledAt: 600 })], { 'Old order': 'Shop' })
   $settledSessions.set([{ ...chat('Old order', 40), settled_at: 900 }])
   mount()
@@ -591,10 +740,9 @@ it('a settled project has its shelf and the count of that at once, and still no 
   expect(nothing()).toBeNull()
 })
 
-it('a project with a chat on screen shows that and its count at once, and a first page that fails is not waited for', async () => {
-  const reply = deferred<unknown>()
-  gateway.request.mockReturnValue(reply.promise)
-  give([project('Shop', { backend: true }), project('Attic', { backend: true })], { 'New order': 'Shop' })
+it('a project with a chat on screen shows that and its count at once, before its first page is in', async () => {
+  leaveUnanswered()
+  give([project('Shop', { backend: true })], { 'New order': 'Shop' })
   $sessions.set([chat('New order', 100)])
   mount()
 
@@ -602,11 +750,124 @@ it('a project with a chat on screen shows that and its count at once, and a firs
   await rest()
   expect(titles()).toEqual(['New order'])
   expect([skeletons(), count('Shop')]).toEqual([0, '1'])
+})
 
-  choose('Attic')
+const retry = () => screen.queryByRole('button', { name: 'Retry' })
+
+it('a project whose chats could not be read says that, not that it has none, and Retry reads them', async () => {
+  gateway.request.mockRejectedValue(new Error('offline'))
+  give([project('Shop', { backend: true })])
+  mount()
+  choose('Shop')
+  await waitFor(() => expect(retry()).toBeTruthy())
+  expect([skeletons(), nothing(), count('Shop')]).toEqual([0, null, undefined])
+
+  // The Archived view does not want for that page: it holds open chats.
+  act(() => setSidebarShowArchived(true))
+  await waitFor(() => expect(nothing()?.textContent).toBe('No sessions match these filters'))
+  expect(retry()).toBeNull()
+  act(() => setSidebarShowArchived(false))
+
+  gateway.request.mockResolvedValue(page('Shop', chat('Old order', 40)))
+  fireEvent.click(retry()!)
+  await waitFor(() => expect(titles()).toEqual(['Old order']))
+  expect([retry(), count('Shop')]).toEqual([null, '1'])
+})
+
+it('a shared project with the chats of one agent alone in hand says that the others are missing', async () => {
+  const shared = project('Shop', { agents: ['default', 'scout'], backend: true })
+  gateway.request.mockImplementation(async (_connection, profile) => {
+    if (profile === 'scout') {
+      throw new Error('offline')
+    }
+
+    return page('Shop')
+  })
+  give([shared])
+  give([shared], {}, 'scout')
+  mount()
+  choose('Shop')
+  await waitFor(() => expect(retry()).toBeTruthy())
+  expect([skeletons(), nothing(), count('Shop')]).toEqual([0, null, undefined])
+
+  gateway.request.mockResolvedValue(page('Shop'))
+  fireEvent.click(retry()!)
+  await waitFor(() => expect(nothing()?.textContent).toBe('No sessions yet'))
+  expect([retry(), count('Shop')]).toEqual([null, '0'])
+})
+
+it('the page of the chosen project is read again once a change has made the sidebar drop it', async () => {
+  const owner = { connectionId: 'local', profile: 'default' }
+  gateway.request.mockResolvedValue(page('Shop', chat('Old order', 40)))
+  give([project('Shop', { backend: true })])
+  mount()
+  choose('Shop')
+  await waitFor(() => expect(titles()).toEqual(['Old order']))
+
+  gateway.request.mockResolvedValue(page('Shop', chat('New order', 50), chat('Old order', 40)))
+  act(() => markPortalProjectSessionsStale(owner, 'Shop'))
+  await waitFor(() => expect(titles()).toEqual(['New order', 'Old order']))
+})
+
+it('a project that only this window has does not say that it is empty while it still tries to read a chat of it', async () => {
+  api.mockImplementation(async request => {
+    if ((request as { path: string }).path.includes('/lost')) {
+      throw new Error('timeout')
+    }
+
+    return { sessions: [], total: 0 }
+  })
+  give([project('Shop')], { lost: 'Shop' })
+  mount()
+  choose('Shop')
+  await waitFor(() => expect($portalLocalProjectSessions.get()).not.toEqual({}))
   await rest()
+
   expect(skeletons()).toBeGreaterThan(0)
-  await act(async () => reply.reject(new Error('offline')))
-  await waitFor(() => expect(nothing()).toBeTruthy())
-  expect(skeletons()).toBe(0)
+  expect([nothing(), count('Shop')]).toEqual([null, undefined])
+})
+
+it.each([true, false])(
+  'the shelf of a settled project is open whatever its fold (%s), and offers no toggle that only changes that',
+  async fold => {
+    $settledShelfOpen.set(fold)
+    give([project('Shop', { settledAt: 600 })], { 'Old order': 'Shop' })
+    $settledSessions.set([{ ...chat('Old order', 40), settled_at: 900 }])
+    mount()
+    const heading = () => document.querySelector('[data-slot="settled-shelf"] .portal-hidden-heading')!
+    expect(heading().getAttribute('aria-expanded')).toBe(`${fold}`)
+
+    choose('Shop')
+    await rest()
+    expect(titles()).toEqual(['Old order'])
+    expect(heading().textContent).toBe('Settled1')
+    expect(heading().matches('button, [aria-expanded], [tabindex]')).toBe(false)
+    fireEvent.click(heading())
+    expect($settledShelfOpen.get()).toBe(fold)
+
+    act(() => $inboxProject.set(null))
+    expect(titles()).toEqual(fold ? ['Old order'] : [])
+    fireEvent.click(screen.getByRole('button', { name: /^Settled/ }))
+    expect($settledShelfOpen.get()).toBe(!fold)
+  }
+)
+
+it('a settled project has chats, on the shelf or past what that has read, and never says that it has none', async () => {
+  gateway.request.mockResolvedValue(page('Shop'))
+  give([project('Shop', { backend: true, settledAt: 600 })], { 'Old order': 'Shop' })
+  $settledSessions.set([{ ...chat('Old order', 40), settled_at: 900 }])
+  mount()
+  choose('Shop')
+  await rest()
+  expect(titles()).toEqual(['Old order'])
+  expect([nothing(), count('Shop')]).toEqual([null, '1'])
+
+  act(() => {
+    $settledSessions.set([])
+    $settledHasMore.set(true)
+  })
+  expect([nothing(), count('Shop')]).toEqual([null, undefined])
+
+  act(() => $settledHasMore.set(false))
+  expect(nothing()?.textContent).toBe('No sessions yet')
 })

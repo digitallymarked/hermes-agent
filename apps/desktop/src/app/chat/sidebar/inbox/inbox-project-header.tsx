@@ -105,6 +105,8 @@ interface InboxScopeHeaderProps {
   /** The projects that are settled, each agent's copy by itself. */
   settledProjects: ReadonlySet<string>
   shown: NonNullable<ReturnType<typeof useShownProjects>>
+  /** With no chat here, there may be some that could not be read: that is no 0. */
+  unsure: boolean
   /** No chat of the project is here until its first page is in, and so no count of them either. */
   waiting: boolean
 }
@@ -120,6 +122,7 @@ export function InboxScopeHeader(props: InboxScopeHeaderProps) {
   const isSettled = (copy: RowProject) => settledProjects.has(rowProjectKey(copy))
   const allSettled = copies.every(isSettled)
   const listed = loaded.filter(row => !row.provisional).length || (allSettled ? props.settledCount : 0)
+  const count = Math.max(shown.total, listed)
 
   // A gateway older than settling can settle neither the project nor its chats.
   const canSettle = copies.every(({ owner }) =>
@@ -143,7 +146,7 @@ export function InboxScopeHeader(props: InboxScopeHeaderProps) {
 
   return (
     <InboxProjectHeader
-      count={props.waiting ? undefined : Math.max(shown.total, listed)}
+      count={props.waiting || (count === 0 && props.unsure) ? undefined : count}
       // One project's action under way does not hold up the next one's.
       key={listedProjectKey(copies[0])}
       onClear={onClear}

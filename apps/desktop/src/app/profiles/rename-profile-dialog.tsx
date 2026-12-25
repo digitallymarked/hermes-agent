@@ -19,6 +19,7 @@ import { AlertTriangle } from '@/lib/icons'
 import { slug } from '@/lib/sanitize'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
 import { retireLocalProfileGateways } from '@/store/gateway'
+import { rekeyInboxOutcomes } from '@/store/inbox-outcomes'
 import { rekeyPortalAgentProjects } from '@/store/portal-projects'
 import { migrateTilesForProfile } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
@@ -43,8 +44,10 @@ async function migrateRenamedProfileState(
 
   if (target.owner) {
     const remoteFrom = { connectionId: target.owner.connectionId, profile: currentName }
+    const remoteTo = { ...remoteFrom, profile: nextName }
     migrateAgentSidebarPreferences(remoteFrom, nextName)
-    rekeyPortalAgentProjects(remoteFrom, { connectionId: target.owner.connectionId, profile: nextName })
+    rekeyInboxOutcomes(remoteFrom, remoteTo)
+    rekeyPortalAgentProjects(remoteFrom, remoteTo)
 
     return
   }
@@ -53,10 +56,10 @@ async function migrateRenamedProfileState(
     target.scope && typeof target.scope === 'object' ? target.scope.connectionId?.trim() || null : null
 
   if (scopedConnectionId && scopedConnectionId !== 'local') {
-    rekeyPortalAgentProjects(
-      { connectionId: scopedConnectionId, profile: currentName },
-      { connectionId: scopedConnectionId, profile: nextName }
-    )
+    const scopedFrom = { connectionId: scopedConnectionId, profile: currentName }
+    const scopedTo = { ...scopedFrom, profile: nextName }
+    rekeyInboxOutcomes(scopedFrom, scopedTo)
+    rekeyPortalAgentProjects(scopedFrom, scopedTo)
   }
 }
 

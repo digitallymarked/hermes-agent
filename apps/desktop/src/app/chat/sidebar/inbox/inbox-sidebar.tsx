@@ -3,7 +3,7 @@ import '../portal/portal-sidebar-indicators.css'
 import './inbox-sidebar.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentProps, type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { RowButton } from '@/components/ui/row-button'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
@@ -11,6 +11,7 @@ import type { SessionInfo } from '@/hermes'
 import { $hiddenSidebarAgents, $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
 import { $inboxCanSettle, $inboxProject } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
+import { $shownOutcomes } from '@/store/inbox-outcomes'
 import { $inboxTurns, watchInboxTurns } from '@/store/inbox-turns'
 import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
@@ -21,7 +22,6 @@ import { $settledShelfOpen, $settlingPossible } from '@/store/session-settled'
 
 import { FocusedSessionList } from '../focused-session-list'
 import type { ChatSidebar } from '../index'
-import { byChatActivity } from '../portal/agent-chat-order'
 import { CreateAccountCard } from '../portal/create-account-card'
 import { PortalCreateProjectDialog } from '../portal/portal-create-project-dialog'
 import { PortalActiveFilterBar } from '../portal/portal-filter-menu'
@@ -79,6 +79,30 @@ function useProjectWarmup() {
   }, [connection, gatewayState, profile])
 }
 
+/** Another project, or none, is another list, from its top. What it was chosen with can go with the project before:
+ *  the × over the chats, or the Filters button, which slim and rows keep in the search field. The focus then goes on
+ *  from the list, not from the page's top. */
+function useProjectSwitch(listRef: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    let frame = 0
+
+    const stop = $inboxProject.listen(() => {
+      listRef.current?.scrollTo({ top: 0 })
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        if (document.activeElement === document.body) {
+          listRef.current?.focus({ preventScroll: true })
+        }
+      })
+    })
+
+    return () => {
+      stop()
+      cancelAnimationFrame(frame)
+    }
+  }, [listRef])
+}
+
 const clearProject = () => $inboxProject.set(null)
 
 const startOver = () => {
@@ -99,7 +123,8 @@ function inboxPager(
     return { hasMore: sidebar.search.hasMore, load: searchPages.loadMore, loading: searchPages.loading }
   }
 
-  if (shown) {
+  // Its pages are of open chats.
+  if (shown && !sidebar.showArchived) {
     return { hasMore: shown.hasMore, load: shown.loadMore, loading: shown.loading }
   }
 
@@ -110,16 +135,13 @@ function inboxPager(
   }
 }
 
-/** One list of chats across every project and agent: pins, then what needs the user, then the rest by
- *  activity; running chats dock at the bottom, over the folded Settled and Agents drawers. */
+/** One list of chats across every project and agent: pins, then what needs the user, then what has ended and is
+ *  unread, then the rest by activity; running chats dock at the bottom, over the folded Settled and Agents drawers. */
 export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const project = useStore($inboxProject)
   const shown = useShownProjects(project)
-  const sidebar = useInboxSidebar(
-    props,
-    shown?.copies.map(copy => copy.owner)
-  )
-  const { agents, all, ordering, pinned, query, search, setQuery, settled, showArchived, t } = sidebar
+  const sidebar = useInboxSidebar(props, shown)
+  const { agents, all, ordering, pinned, query, rows, search, setQuery, settled, showArchived, t } = sidebar
   const copy = useInboxCopy()
   const gatewayState = useStore($gatewayState)
   const activeConnection = useStore($activeConnectionId)
@@ -130,6 +152,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const pinsOpen = useStore($portalPinnedSectionOpen)
   const shelfOpen = useStore($settledShelfOpen)
   const dots = useStore($sessionDotStateById)
+  const outcomes = useStore($shownOutcomes)
   const turns = useStore($inboxTurns)
   // Whose a turn is can come out after the turn itself, and moves its chat between the sections.
   useStore($runtimeSessionOwnersVersion)
@@ -144,21 +167,24 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   useEffect(() => watchInboxTurns(), [])
   // The settle shortcuts are offered by a store that cannot read the chats (store/keybinds.ts).
   useEffect(() => $inboxCanSettle.set(settlingPossible), [settlingPossible])
-  useEffect(() => void listRef.current?.scrollTo({ top: 0 }), [project])
+  useProjectSwitch(listRef)
 
   const scope = useInboxScope(sidebar, shown)
-  const { allSettled, inScope, keys, older, pool, projects, searching } = scope
+  const { allSettled, inScope, keys, projects, searching } = scope
   const shared = { ...sidebar.shared, ambiguousIds: scope.ambiguousIds }
   const projectFilter = useProjectFilter(agents, scope.settledProjects, shown)
   const narrowed = Boolean(shown)
 
-  // A project's own page can hold chats older than the list's: put them in their place.
-  const ordered = older ? pool.toSorted(byChatActivity(sidebar.turnActivity)) : pool
-  const visible = sortPortalSessions(ordered.filter(inScope), ordering, dots, undefined, sidebar.turnActivity)
-  const inbox = arrangeInbox({ dots, pinned: pinned.filter(inScope), rows: visible, turns })
-  const rest = inbox.rest.filter(
-    row => row.provisional || keys || !hiddenAgents.includes(sessionAgentKey(row, agents.owner))
-  )
+  const visible = sortPortalSessions(rows.filter(inScope), ordering, dots, undefined, sidebar.turnActivity)
+  const inbox = arrangeInbox({
+    archived: showArchived,
+    dots,
+    listed: row => Boolean(row.provisional || keys) || !hiddenAgents.includes(sessionAgentKey(row, agents.owner)),
+    outcomes,
+    pinned: pinned.filter(inScope),
+    rows: visible,
+    turns
+  })
   const scopedSettled = settled.filter(inScope)
 
   const orchestratorKey = agentKey(orchestrator)
@@ -214,7 +240,8 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
     : [
         ...(pinsOpen ? inbox.pinned : []),
         ...inbox.needsYou,
-        ...rest,
+        ...inbox.finished,
+        ...inbox.rest,
         ...inbox.working,
         ...(shelfShown ? scopedSettled : [])
       ]
@@ -225,7 +252,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
     rows: screenRows,
     scope: `${showArchived}\n${scopeKey}`
   })
-  const quiet = !scope.reading && !search.pending && !search.failed && !search.hasMore
+  const quiet = !scope.unsure && !search.pending && !search.failed && !search.hasMore
   const empty = quiet && visible.length + inbox.pinned.length === 0
   const list = { ...shared, flat: true, projectColor, renderDetail, searching, selectable: true }
 
@@ -237,7 +264,11 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
       data-tour="sessions-sidebar"
     >
       <SidebarContent className="portal-sidebar-content" onKeyDown={moveRowFocus}>
-        <PortalSidebarHead project={projectFilter} search={searchBox} />
+        {/* While the strip is in the field's place there is none for the button to name. */}
+        <PortalSidebarHead
+          project={projectFilter}
+          search={{ ...searchBox, id: selection.count > 0 ? undefined : searchBox.id }}
+        />
         <InboxTopSlot
           onSplit={props.onNewSessionSplit}
           orchestrator={orchestrator}
@@ -261,18 +292,22 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
             settledCount={scopedSettled.length}
             settledProjects={scope.settledProjects}
             shown={shown}
+            unsure={scope.unsure}
             waiting={scope.waiting}
           />
         )}
         <InboxList
           empty={empty}
+          failed={scope.failed}
           inbox={inbox}
           list={list}
           listRef={listRef}
           more={inboxPager(sidebar, shown, searchPages, searching)}
-          onRetry={() => void props.onRetrySessions()}
+          onRetry={() => {
+            shown?.retry()
+            void props.onRetrySessions()
+          }}
           pinsOpen={pinsOpen}
-          rest={rest}
           searching={searching}
           searchLoading={searchPages.loading}
           sidebar={sidebar}
@@ -334,26 +369,24 @@ function InboxTopSlot({ onSplit, orchestrator, project, searchBox, selection, si
   const stripClicks = useStripClicks(selecting)
 
   return (
-    <>
+    <div className="contents" {...stripClicks}>
       <InboxSelectionBar {...selection} />
-      <div className="contents" onClickCapture={stripClicks}>
-        {searchBox.open && !selecting && (
-          <PortalSidebarSearchField
-            onChange={setQuery}
-            pending={search.pending}
-            project={project}
-            query={query}
-            search={searchBox}
-          />
-        )}
-        <SimplifiedNewSession
-          hidden={searchBox.open || selecting}
-          onSplit={onSplit}
-          orchestrator={{ ...orchestrator, onStart: startOver }}
-          sessions={all}
+      {searchBox.open && !selecting && (
+        <PortalSidebarSearchField
+          onChange={setQuery}
+          pending={search.pending}
+          project={project}
+          query={query}
+          search={searchBox}
         />
-      </div>
-    </>
+      )}
+      <SimplifiedNewSession
+        hidden={searchBox.open || selecting}
+        onSplit={onSplit}
+        orchestrator={{ ...orchestrator, onStart: startOver }}
+        sessions={all}
+      />
+    </div>
   )
 }
 

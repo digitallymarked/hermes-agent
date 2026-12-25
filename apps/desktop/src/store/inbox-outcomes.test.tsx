@@ -3,14 +3,22 @@ import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rehydrateLiveSessionStatuses, resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
+import { openSession } from '@/app/open-session'
 import { renderMessageStream } from '@/app/session/hooks/use-message-stream/test-harness'
 import type { ClientSessionState } from '@/app/types'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { $inboxSidebarChoice, setInboxSidebar } from './chat-inbox'
-import { $inboxOutcomes, rowOutcome, watchInboxOutcomes } from './inbox-outcomes'
-import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds } from './session'
+import { $inboxOutcomes, $shownOutcomes, forgetRowOutcome, rowOutcome, watchInboxOutcomes } from './inbox-outcomes'
+import {
+  $selectedStoredSessionId,
+  $sessions,
+  $unreadFinishedSessionIds,
+  markSessionRead,
+  setSelectedStoredSessionId
+} from './session'
+import { noteUserSessionOpen } from './session-open-intent'
 import {
   $workingSessionIds,
   clearAllSessionStates,
@@ -261,6 +269,164 @@ describe('reading', () => {
     localStorage.setItem(key, '{}')
     window.dispatchEvent(new StorageEvent('storage', { key, newValue: '{}' }))
     expect(label()).toBeUndefined()
+  })
+})
+
+describe('a Mark as read that could not be saved', () => {
+  beforeEach(() => {
+    $sessions.set([chat('s1'), chat('s2')])
+    start(5)
+    end(5, 'error')
+  })
+
+  it.each([
+    ['another turn has ended', () => (start(6), end(6)), 'finished'],
+    ['another turn runs', () => start(6), undefined],
+    ['the chat was opened and left', () => read(), undefined],
+    ['nothing else has happened to it', () => read('s2'), 'failed']
+  ])('puts the label back unless something newer happened: %s', (_since, happens, kind) => {
+    const restore = forgetRowOutcome(chat('s1'))
+    expect(label()).toBeUndefined()
+
+    happens()
+    restore()
+    expect(label()).toBe(kind)
+  })
+
+  it('leaves the open chat as it is: that one was read', () => {
+    vi.mocked(window.document.hasFocus).mockReturnValue(false)
+    setSelectedStoredSessionId('s1')
+    vi.mocked(window.document.hasFocus).mockReturnValue(true)
+    const restore = forgetRowOutcome(chat('s1'))
+    expect(label()).toBeUndefined()
+    restore()
+    expect(label()).toBeUndefined()
+  })
+})
+
+describe('the chat on screen', () => {
+  /** What the row says in this window, where `label` is what every window reads. */
+  const shown = (row = chat('s1')) => rowOutcome($shownOutcomes.get(), row)
+  const markRead = () => markSessionRead('s1')
+
+  /** Another window's word on a chat: what it keeps is all this one hears of it. */
+  const elsewhere = (outcomes: object) => {
+    const key = 'hermes.desktop.inboxOutcomes.v1'
+    localStorage.setItem(key, JSON.stringify(outcomes))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+  }
+
+  /** The turn has failed in the chat on screen while nobody was looking at the window. */
+  function failUnseen() {
+    vi.mocked(window.document.hasFocus).mockReturnValue(false)
+    setSelectedStoredSessionId('s1')
+    start(5)
+    end(5, 'error')
+    vi.mocked(window.document.hasFocus).mockReturnValue(true)
+  }
+
+  beforeEach(() => $sessions.set([chat('s1'), chat('s2')]))
+
+  it.each([
+    ['another chat', 's2'],
+    ['a new chat', null]
+  ])('is read at once, and keeps its label here until the reader goes on to %s', (_where, next) => {
+    start(5)
+    end(5, 'error')
+    setSelectedStoredSessionId('s1')
+    expect([label(), shown()]).toEqual([undefined, 'failed'])
+
+    setSelectedStoredSessionId(next)
+    expect(shown()).toBeUndefined()
+
+    // Opened again it is a chat like any other.
+    setSelectedStoredSessionId('s1')
+    expect(shown()).toBeUndefined()
+  })
+
+  it('keeps it from the click that opens it, before the chat has come on screen', () => {
+    setSelectedStoredSessionId('s2')
+    start(5)
+    end(5)
+    expect($unreadFinishedSessionIds.get()).toEqual(['s1'])
+
+    openSession('s1', () => {}, 'sidebar')
+    expect($selectedStoredSessionId.get()).toBe('s2')
+    expect([label(), shown()]).toEqual([undefined, 'finished'])
+
+    setSelectedStoredSessionId('s1')
+    expect(shown()).toBe('finished')
+    openSession('s1', () => {}, 'sidebar')
+    expect(shown()).toBe('finished')
+    setSelectedStoredSessionId('s2')
+    expect(shown()).toBeUndefined()
+  })
+
+  it('keeps it when it is marked read, where any other chat loses it at once and for good', async () => {
+    failUnseen()
+    forgetRowOutcome(chat('s1'))
+    expect([label(), shown()]).toEqual([undefined, 'failed'])
+
+    setSelectedStoredSessionId('s2')
+    start(6)
+    end(6)
+    markRead()
+    expect([label(), shown()]).toEqual([undefined, undefined])
+
+    // What the user opens or starts next has nothing to do with it.
+    await Promise.resolve()
+    noteUserSessionOpen()
+    expect(shown()).toBeUndefined()
+  })
+
+  it('keeps it when another window reads the chat, which goes to its place in a window where it is not open', () => {
+    failUnseen()
+    const [[key, record]] = Object.entries($inboxOutcomes.get())
+    elsewhere({ [key]: { ...record, kind: undefined } })
+    expect([label(), shown()]).toEqual([undefined, 'failed'])
+
+    setSelectedStoredSessionId('s2')
+    start(6)
+    end(6)
+    expect(shown()).toBe('finished')
+    elsewhere({})
+    expect(shown()).toBeUndefined()
+  })
+
+  it('loses it as another turn starts, and has the word of that one alone when it ends', () => {
+    start(5)
+    end(5, 'error')
+    setSelectedStoredSessionId('s1')
+    start(6)
+    expect(shown()).toBeUndefined()
+    end(6)
+    expect(shown()).toBeUndefined()
+
+    vi.mocked(window.document.hasFocus).mockReturnValue(false)
+    start(7)
+    end(7)
+    expect(shown()).toBe('finished')
+  })
+
+  it('loses it to a turn that only the backend tells of', () => {
+    start(5)
+    end(5, 'error')
+    setSelectedStoredSessionId('s1')
+    expect(shown()).toBe('failed')
+
+    snapshot({ status: 'idle', turn: 6, turn_outcome: 'completed' })
+    expect(shown()).toBeUndefined()
+  })
+
+  it('is a chat like any other after a reload: it was read', () => {
+    start(5)
+    end(5)
+    setSelectedStoredSessionId('s1')
+    expect(shown()).toBe('finished')
+
+    reload()
+    expect($selectedStoredSessionId.get()).toBe('s1')
+    expect(shown()).toBeUndefined()
   })
 })
 

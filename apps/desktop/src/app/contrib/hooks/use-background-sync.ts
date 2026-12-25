@@ -21,6 +21,8 @@ import {
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { latestSessionTodos } from '@/lib/todos'
+import { $inboxShowing } from '@/store/chat-inbox'
+import { clearClarifyRequest } from '@/store/clarify'
 import { pendingSessionReplay } from '@/store/gateway'
 import {
   isPrimaryRider,
@@ -49,6 +51,7 @@ import {
   refreshActiveProfile
 } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
+import { clearAllPrompts } from '@/store/prompts'
 import { $parkedReconnectsAnsweredTick } from '@/store/reconnect-scope'
 import {
   $activeSessionId,
@@ -1057,6 +1060,16 @@ function reapVanishedRuntimes(
   }
 }
 
+/** A turn that a reconnect parked is over, and with it all it asked the user for: its end, which clears that, never
+ *  reached this window. The Inbox would go on asking for them. */
+function stopAsking(runtimeId: string): void {
+  if ($inboxShowing.get()) {
+    clearAllPrompts(runtimeId, 'turn-end')
+    clearClarifyRequest(undefined, runtimeId)
+    writeSessionState(runtimeId, state => (state.needsInput ? { ...state, needsInput: false } : state))
+  }
+}
+
 /** Restore sidebar liveness after a renderer/backend reconnect. Stream events
  * normally own these states, but events emitted while Desktop was disconnected
  * cannot be replayed. `session.active_list` is the authoritative in-memory
@@ -1084,6 +1097,11 @@ export function rehydrateLiveSessionStatuses(
   const scope = registryBackendScopeKey(connectionId, profileKey)
   const ownsParked = ownsParkedReconnect(scope)
   const answersFor = (parked?: ParkedReconnect) => !askedFor || Boolean(parked && askedFor.has(parked))
+  const answered = (parked: ParkedReconnect) => answersFor(parked) && ownsParked(parked)
+  // One that has said anything since the request left is newer than this answer.
+  const silent = [...parkedReconnects].filter(
+    ([, parked]) => answered(parked) && $sessionStates.get()[parked.runtimeId] === stateAtRequest[parked.runtimeId]
+  )
   const ownsSnapshot = (runtimeId: string, storedId: string) =>
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
   const previouslyLive = liveRuntimeIdsByScope.get(backend)
@@ -1175,7 +1193,8 @@ export function rehydrateLiveSessionStatuses(
 
   // A turn that started just before the drop may never have been polled.
   // Its own source can confirm it ended, but another gateway's absence cannot.
-  confirmReconnectSettlesExcept(workingStoredIds, parked => answersFor(parked) && ownsParked(parked))
+  confirmReconnectSettlesExcept(workingStoredIds, answered)
+  silent.filter(([storedId]) => !workingStoredIds.has(storedId)).forEach(([, { runtimeId }]) => stopAsking(runtimeId))
   $parkedReconnectsAnsweredTick.set($parkedReconnectsAnsweredTick.get() + 1)
 }
 

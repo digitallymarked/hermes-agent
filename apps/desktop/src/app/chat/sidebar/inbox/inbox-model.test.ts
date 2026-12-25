@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'vitest'
 
+import type { InboxOutcomeKind } from '@/store/inbox-outcomes'
 import type { SessionDotState } from '@/store/session-dot-state'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { arrangeInbox, trackTurns } from './inbox-model'
+import { sessionOwnerKey } from '../simplified-session-identity'
+
+import { arrangeInbox as arrange, trackTurns } from './inbox-model'
 
 const chat = (id: string, last_active: number) => makeSessionInfo({ id, last_active, started_at: 1, title: id })
 const ids = (rows: { id: string }[]) => rows.map(row => row.id)
+
+const arrangeInbox = (chats: Omit<Parameters<typeof arrange>[0], 'archived' | 'listed' | 'outcomes'>, extra = {}) =>
+  arrange({ archived: false, listed: () => true, outcomes: {}, ...chats, ...extra })
+
+/** How the last turns of these chats ended, none of them read yet. */
+const ended = (kinds: Record<string, InboxOutcomeKind>) =>
+  Object.fromEntries(
+    Object.entries(kinds).map(([id, kind]) => [sessionOwnerKey(chat(id, 0)), { at: 1, kind, session: `rt-${id}` }])
+  )
 
 describe('arrangeInbox', () => {
   const rows = [chat('new', 40), chat('asks', 30), chat('runs', 20), chat('old', 10)]
@@ -28,6 +40,33 @@ describe('arrangeInbox', () => {
     expect(inbox.needsYou).toEqual([])
     expect(inbox.working).toEqual([])
     expect(ids(inbox.rest)).toEqual(['new'])
+  })
+
+  it('sets apart the chats that ended and are unread, in list order, unless they are pinned, ask, or run on', () => {
+    const chats = [...rows, chat('older', 5), chat('oldest', 2)]
+    const outcomes = ended({ asks: 'finished', new: 'failed', old: 'finished', older: 'finished', runs: 'finished' })
+    const turns = new Map([['runs', 5]])
+    const inbox = arrangeInbox({ dots, pinned: [chat('older', 5)], rows: chats, turns }, { outcomes })
+
+    expect(ids(inbox.finished)).toEqual(['new', 'old'])
+    expect(ids(inbox.pinned)).toEqual(['older'])
+    expect(ids(inbox.needsYou)).toEqual(['asks'])
+    expect(ids(inbox.working)).toEqual(['runs'])
+    expect(ids(inbox.rest)).toEqual(['oldest'])
+
+    // The Archived view is one list, whatever became of its chats.
+    const archived = arrangeInbox({ dots: {}, pinned: [], rows: chats, turns: new Map() }, { archived: true, outcomes })
+    expect(archived.finished).toEqual([])
+    expect(ids(archived.rest)).toEqual(ids(chats))
+  })
+
+  it('a chat the list leaves out is in neither Finished nor Threads, and is still there once it asks or runs', () => {
+    const listed = () => false
+    const outcomes = ended({ new: 'finished' })
+    const inbox = arrangeInbox({ dots, pinned: [], rows, turns: new Map([['runs', 5]]) }, { listed, outcomes })
+
+    expect([inbox.finished, inbox.rest]).toEqual([[], []])
+    expect([ids(inbox.needsYou), ids(inbox.working)]).toEqual([['asks'], ['runs']])
   })
 
   it('orders Working by when each turn started, whatever the activity since', () => {

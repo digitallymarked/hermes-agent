@@ -80,6 +80,8 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
 
 /** What the Inbox asks of these lists (inbox/use-inbox-sidebar.ts); the sidebar by agent asks for none of it. */
 interface InboxLists {
+  /** The chats of a project's own page, which can be older than the lists'. */
+  projectRows?: readonly SessionInfo[]
   searchPaging: SearchPaging
   /** By `settledKey`: chats on the Settled shelf, which the lists of open ones leave out. */
   settledKeys: ReadonlySet<string>
@@ -266,7 +268,19 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
   )
 
   const search = useSimplifiedSessionSearch(trimmedQuery, inbox?.searchPaging)
-  const restingPool = showArchived ? archivedCandidates : all
+  const projectRows = inbox?.projectRows
+  // With the rest from here on, so that they pass the same filters as every other open chat.
+  const open = useMemo(() => {
+    if (!projectRows?.length) {
+      return all
+    }
+
+    const listed = new Set(all.map(row => sessionRowKey(row)))
+    const older = projectRows.filter(row => !listed.has(sessionRowKey(row)) && !settledKeys?.has(settledKey(row)))
+
+    return [...all, ...older].sort(byChatActivity(turnActivity))
+  }, [all, projectRows, settledKeys, turnActivity])
+  const restingPool = showArchived ? archivedCandidates : open
   const searchRows = useMemo(
     () =>
       isSearching
@@ -384,25 +398,29 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
     onArchiveSession: props.onArchiveSession,
     onBranchSession: props.onBranchSession,
     ambiguousIds,
-    onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
-      void updateRow(row, field, value)
-    }
+    onUpdate: updateRow
   }
 
-  async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
+  /** Whether it was saved. */
+  async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean): Promise<boolean> {
+    let saved = false
+
     try {
       if (field === 'pinned') {
         await pinWrites.setPinned(row, value)
 
-        return
+        return true
       }
 
       await markSessionUnread(row, value)
+      saved = true
       search.saveUnread(row, value)
       await props.onRetrySessions()
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
     }
+
+    return saved
   }
 
   async function loadMore() {

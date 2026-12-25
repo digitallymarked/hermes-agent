@@ -8,6 +8,9 @@ export const CLASSIC_SHELL = { 'hermes.desktop.agentShell.v1': 'false' } as cons
  *  switched off (`store/chat-inbox.ts`). It is on as shipped; these suites drive the agents' own lists. */
 export const SIDEBAR_BY_AGENT = { 'hermes.desktop.inboxSidebar.v2': 'false' } as const
 
+/** That sidebar as shipped, for the suites that drive the Inbox. */
+export const ONE_LIST_OF_CHATS = { 'hermes.desktop.inboxSidebar.v2': 'true' } as const
+
 /** Terminal discovery-splash ledger marks (`store/guidance-ledger.ts`): keeps non-onboarding
  *  E2E suites from being covered by FirstTimeSplash or RenameSplash once `$sessions` settles,
  *  without touching unrelated guidance offers (such as `usageStatsOffer`). */

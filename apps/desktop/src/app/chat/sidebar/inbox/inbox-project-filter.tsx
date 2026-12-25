@@ -11,7 +11,10 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger
 } from '@/components/ui/dropdown-menu'
+import { useI18n } from '@/i18n'
+import { displayPath } from '@/lib/display-path'
 import { isImeComposing } from '@/lib/ime'
+import { formatDateTime } from '@/lib/time'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { $inboxProject } from '@/store/chat-inbox'
 import { $portalAgentProjects } from '@/store/portal-projects'
@@ -124,8 +127,14 @@ interface ProjectListProps {
   chosen?: string
 }
 
+/** What a project has to itself beside one of the same name and agents. A gateway notes when it was made in seconds,
+ *  this window in milliseconds. */
+const ownMark = ({ createdAt, path }: NonNullable<ProjectChoice['twin']>, locale: string): string =>
+  displayPath(path) || formatDateTime(new Date(createdAt < 1e11 ? createdAt * 1000 : createdAt), locale)
+
 /** Mounted while the list is open, so each opening has an order of its own and an empty search. */
 function ProjectList({ activity, choices, chosen }: ProjectListProps) {
+  const { locale } = useI18n()
   const copy = useInboxCopy()
   const settleCopy = useSettleCopy()
   const [query, setQuery] = useState('')
@@ -212,7 +221,7 @@ function ProjectList({ activity, choices, chosen }: ProjectListProps) {
                   className="block text-[length:var(--portal-type-meta-size)] text-(--ui-text-tertiary)"
                   data-slot="project-agents"
                 >
-                  {choice.agents}
+                  {[choice.agents, choice.twin && ownMark(choice.twin, locale)].filter(Boolean).join(' · ')}
                 </span>
               )}
             </span>

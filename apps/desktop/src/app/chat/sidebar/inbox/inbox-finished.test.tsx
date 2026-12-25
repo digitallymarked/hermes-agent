@@ -1,0 +1,434 @@
+/** Finished: the chats whose turn has ended, for as long as the user has not read them. */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { openSession } from '@/app/open-session'
+import { StableNavigateProvider } from '@/app/stable-navigate'
+import { SidebarProvider } from '@/components/ui/sidebar'
+import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { createClientSessionState } from '@/lib/chat-runtime'
+import { setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
+import { $inboxProject, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
+import { $inboxOutcomes, type InboxOutcomeKind, noteTurnEnded, watchInboxOutcomes } from '@/store/inbox-outcomes'
+import { $pinnedSessionIds, setSidebarOrdering, setSidebarShowArchived } from '@/store/layout'
+import { $notifications, clearNotifications } from '@/store/notifications'
+import { $portalAgentProjects } from '@/store/portal-projects'
+import { $profiles } from '@/store/profile'
+import {
+  $gatewayState,
+  $sessions,
+  $sessionsLoading,
+  $unreadFinishedSessionIds,
+  setSelectedStoredSessionId
+} from '@/store/session'
+import { $settledSessions, $settledShelfOpen } from '@/store/session-settled'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { $unreadWriteGuard } from '@/store/session-unread-remote'
+import { $archivedSessions } from '@/store/sidebar-archive'
+import { makeSessionInfo } from '@/test/session-info'
+
+import { clearInboxSelection, runInboxShortcut } from './inbox-selection'
+import { InboxSidebar } from './inbox-sidebar'
+
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
+
+const { document } = window
+const noop = () => {}
+const settled = vi.fn<(id: string, value: unknown) => void>()
+
+const chat = (id: string, title: string, last_active: number, extra = {}) =>
+  makeSessionInfo({
+    id,
+    last_active,
+    message_count: 1,
+    profile: 'default',
+    settled_at: null,
+    started_at: 50,
+    title,
+    ...extra
+  })
+const chats = [
+  chat('f-trip', 'Plan the trip', 600),
+  chat('f-header', 'Fix the header', 500),
+  chat('f-notes', 'Write the notes', 400),
+  chat('f-engines', 'Compare engines', 300, { profile: 'scout' }),
+  chat('f-invoice', 'Send the invoice', 200)
+]
+
+/** What the backend waits for before it answers a write. */
+let saving: () => Promise<unknown>
+
+async function api({ body, method, path }: { body?: { settled?: boolean }; method?: string; path: string }) {
+  const id = path.split(/[/?]/)[3] ?? ''
+
+  if (method === 'PATCH') {
+    await saving()
+
+    if (body?.settled !== undefined) {
+      settled(id, body.settled)
+    }
+
+    return { ok: true }
+  }
+
+  return { exists: true, runtime_generation: 0, runtime_revision: 0, session_id: id, sessions: [], total: 0 }
+}
+
+/** The app's own way from a click to the chat. The route brings it on screen a few frames later: `arrive`. */
+const onResumeSession = vi.fn((id: string) => openSession(id, noop, 'sidebar'))
+const arrive = (id: null | string) => act(() => setSelectedStoredSessionId(id))
+
+const mount = () =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <StableNavigateProvider>
+          <RootTooltipProvider>
+            <SidebarProvider>
+              <InboxSidebar
+                currentView="chat"
+                onArchiveSession={noop}
+                onBranchSession={noop}
+                onDeleteSession={noop}
+                onLoadMoreSessions={noop}
+                onManageCronJob={noop}
+                onNavigate={noop}
+                onNewSessionInWorkspace={noop}
+                onNewSessionSplit={noop}
+                onResumeSession={onResumeSession}
+                onRetrySessions={noop}
+                onTriggerCronJob={async () => {}}
+              />
+            </SidebarProvider>
+          </RootTooltipProvider>
+        </StableNavigateProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+
+const titlesIn = (root: ParentNode) =>
+  [...root.querySelectorAll('[data-slot="session-title"]')].map(title => title.textContent)
+/** Every section that holds a chat, as the screen has them, with its chats. The one without a name is the list. */
+const sections = () =>
+  Object.fromEntries(
+    [...document.querySelectorAll('.portal-inbox section, [data-slot="inbox-list"]')]
+      .map(section => [section.getAttribute('aria-label') ?? 'Threads', titlesIn(section)] as const)
+      .filter(([, titles]) => titles.length > 0)
+  )
+const names = () => Object.keys(sections())
+const rowOf = (title: string) => screen.getByText(title).closest<HTMLElement>('.portal-session-item')!
+const openButton = (title: string) => rowOf(title).querySelector<HTMLElement>('.portal-session-open')!
+const labelOf = (title: string) => rowOf(title).querySelector('[data-outcome]')?.textContent
+
+const run = (id: string, state: object) =>
+  act(() => publishSessionState(`rt-${id}`, { ...createClientSessionState(id), ...state }))
+
+/** A turn of this chat starts and ends. */
+const finish = (id: string, kind: InboxOutcomeKind = 'finished') => {
+  run(id, { busy: true })
+  run(id, { busy: false })
+  act(() => noteTurnEnded({ kind, runtimeId: `rt-${id}`, storedSessionId: id }))
+}
+
+const chooseInMenu = async (title: string, name: string) => {
+  fireEvent.contextMenu(openButton(title))
+  fireEvent.click(await screen.findByRole('menuitem', { name }))
+}
+
+let stop: () => void
+
+beforeEach(() => {
+  setInboxSidebar(true)
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  saving = async () => {}
+  settled.mockClear()
+  onResumeSession.mockClear()
+  clearNotifications()
+  clearAllSessionStates()
+  $profiles.set([{ name: 'default', is_default: true }, { name: 'scout' }] as typeof $profiles.value)
+  $gatewayState.set('idle')
+  $sessions.set(chats)
+  $sessionsLoading.set(false)
+  $settledSessions.set([])
+  $settledShelfOpen.set(false)
+  $inboxProject.set(null)
+  $portalAgentProjects.set({})
+  $pinnedSessionIds.set([])
+  $unreadFinishedSessionIds.set([])
+  $unreadWriteGuard.set(new Map())
+  $inboxOutcomes.set({})
+  setSelectedStoredSessionId(null)
+  setSidebarOrdering('updated')
+  stop = watchInboxOutcomes()
+})
+
+afterEach(() => {
+  cleanup()
+  stop()
+  clearInboxSelection()
+  setSidebarShowArchived(false)
+  setSidebarAgentHidden({ connectionId: 'local', profile: 'scout' }, false)
+  $inboxSidebarChoice.set(null)
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  Reflect.deleteProperty(window, 'hermesDesktop')
+})
+
+it('Finished stands between what needs the user and the other chats, the latest first, each chat with how it ended', () => {
+  vi.useFakeTimers()
+  $pinnedSessionIds.set(['f-invoice'])
+  $settledSessions.set([{ ...chat('f-old', 'Old fix', 60), settled_at: 900 }])
+  $settledShelfOpen.set(true)
+  $sessions.set([...chats, chat('f-asks', 'Pick a font', 100), chat('f-runs', 'Build the page', 90)])
+  mount()
+  expect(names()).toEqual(['Pinned', 'Threads', 'Settled'])
+
+  run('f-asks', { needsInput: true })
+  run('f-runs', { busy: true })
+  act(() => void vi.advanceTimersByTime(2_100))
+  finish('f-notes', 'failed')
+  finish('f-header')
+  finish('f-invoice')
+
+  expect(Object.entries(sections())).toEqual([
+    ['Pinned', ['Send the invoice']],
+    ['Needs input', ['Pick a font']],
+    ['Finished', ['Fix the header', 'Write the notes']],
+    ['Threads', ['Plan the trip', 'Compare engines']],
+    ['Working', ['Build the page']],
+    ['Settled', ['Old fix']]
+  ])
+  expect(['Send the invoice', 'Fix the header', 'Write the notes'].map(labelOf)).toEqual([
+    'Finished',
+    'Finished',
+    'Failed'
+  ])
+  expect(within(screen.getByRole('region', { name: 'Finished' })).queryByRole('heading')).toBeNull()
+})
+
+it('opening a finished chat moves nothing, before and after it comes on screen; going on to another takes it to its place', () => {
+  mount()
+  finish('f-notes', 'failed')
+  finish('f-engines')
+  const before = sections()
+  expect(before.Finished).toEqual(['Write the notes', 'Compare engines'])
+  expect($unreadFinishedSessionIds.get()).toContain('f-notes')
+
+  fireEvent.click(openButton('Write the notes'))
+  expect(onResumeSession).toHaveBeenCalledTimes(1)
+  expect(sections()).toEqual(before)
+  arrive('f-notes')
+  expect(sections()).toEqual(before)
+  expect(rowOf('Write the notes').querySelector('[aria-current="page"]')).toBeTruthy()
+  expect(labelOf('Write the notes')).toBe('Failed')
+
+  fireEvent.click(openButton('Compare engines'))
+  expect(sections()).toEqual({
+    Finished: ['Compare engines'],
+    Threads: ['Plan the trip', 'Fix the header', 'Write the notes', 'Send the invoice']
+  })
+  expect(labelOf('Write the notes')).toBeUndefined()
+  arrive('f-engines')
+
+  // New chat: nothing is open.
+  arrive(null)
+  expect(names()).toEqual(['Threads'])
+  expect(sections().Threads).toHaveLength(5)
+})
+
+/** The turn of the open chat ends while nobody looks at the window. */
+function finishOpenChat() {
+  arrive('f-trip')
+  vi.mocked(document.hasFocus).mockReturnValue(false)
+  finish('f-trip')
+  vi.mocked(document.hasFocus).mockReturnValue(true)
+}
+
+it('Mark as read takes a chat to its place at once, but not the one that is open', async () => {
+  finishOpenChat()
+  $sessions.set(chats.map(row => ({ ...row, unread: true })))
+  mount()
+  finish('f-notes')
+  expect(sections().Finished).toEqual(['Plan the trip', 'Write the notes'])
+
+  await chooseInMenu('Write the notes', 'Mark as read')
+  await waitFor(() => expect(sections().Finished).toEqual(['Plan the trip']))
+  await chooseInMenu('Plan the trip', 'Mark as read')
+  await waitFor(() => expect(Object.values($inboxOutcomes.get()).filter(({ kind }) => kind)).toEqual([]))
+  expect(sections().Finished).toEqual(['Plan the trip'])
+
+  arrive('f-header')
+  expect(names()).toEqual(['Threads'])
+})
+
+it.each([
+  {
+    marks: 'the list alone',
+    turn: () => act(() => noteTurnEnded({ kind: 'failed', runtimeId: 'rt', storedSessionId: 'f-notes' }))
+  },
+  { marks: 'the list and this window', turn: () => finish('f-notes', 'failed') }
+])('a refused Mark as read puts the chat back with its label, where $marks had it unread', async ({ turn }) => {
+  $sessions.set(chats.map(row => ({ ...row, unread: true })))
+  mount()
+  turn()
+  let refuse = (_: Error) => {}
+  saving = () => new Promise((_, reject) => (refuse = reject))
+
+  await chooseInMenu('Write the notes', 'Mark as read')
+  await waitFor(() => expect(names()).toEqual(['Threads']))
+
+  await act(async () => refuse(new Error('offline')))
+  await waitFor(() => expect(sections().Finished).toEqual(['Write the notes']))
+  expect(labelOf('Write the notes')).toBe('Failed')
+  expect($notifications.get().map(({ kind }) => kind)).toEqual(['error'])
+})
+
+it('another turn in the open chat takes it out of Finished, and back among the others once it has ended in view', () => {
+  vi.useFakeTimers()
+  finish('f-notes', 'failed')
+  arrive('f-notes')
+  mount()
+  expect(sections().Finished).toEqual(['Write the notes'])
+
+  run('f-notes', { busy: true })
+  expect(names()).toEqual(['Threads'])
+  act(() => void vi.advanceTimersByTime(2_100))
+  expect(sections().Working).toEqual(['Write the notes'])
+
+  run('f-notes', { busy: false })
+  act(() => noteTurnEnded({ kind: 'finished', runtimeId: 'rt-f-notes', storedSessionId: 'f-notes' }))
+  expect(names()).toEqual(['Threads'])
+  expect(labelOf('Write the notes')).toBeUndefined()
+})
+
+it('settled while it is open, a finished chat comes back by Undo to where it was, and settled unread it is still unread', async () => {
+  finish('f-notes')
+  finish('f-header')
+  arrive('f-notes')
+  mount()
+  const before = sections()
+  expect(before.Finished).toEqual(['Fix the header', 'Write the notes'])
+
+  for (const title of ['Write the notes', 'Fix the header']) {
+    fireEvent.click(screen.getByRole('button', { name: `Settle: ${title}` }))
+    await waitFor(() => expect($notifications.get()).toHaveLength(1))
+    expect(sections().Finished).not.toContain(title)
+
+    act(() => $notifications.get()[0].action!.onClick())
+    await waitFor(() => expect(sections()).toEqual(before))
+  }
+})
+
+it('has no Finished in a search and in Archived, and leaves out a hidden agent as the list does', async () => {
+  $archivedSessions.set([chat('f-gone', 'Old header', 80, { archived: true })])
+  mount()
+  finish('f-header')
+  finish('f-gone')
+  finish('f-engines')
+  expect(sections().Finished).toEqual(['Fix the header', 'Compare engines'])
+
+  act(() => setSidebarAgentHidden({ connectionId: 'local', profile: 'scout' }, true))
+  expect(sections().Finished).toEqual(['Fix the header'])
+  expect(sections().Threads).not.toContain('Compare engines')
+
+  fireEvent.click(screen.getByRole('button', { name: /search/i }))
+  fireEvent.change(screen.getByLabelText(/search/i, { selector: 'input' }), { target: { value: 'header' } })
+  await waitFor(() => expect(names()).toEqual(['Threads']))
+  expect(sections().Threads).toContain('Fix the header')
+  expect(labelOf('Fix the header')).toBe('Finished')
+
+  fireEvent.change(screen.getByLabelText(/search/i, { selector: 'input' }), { target: { value: '' } })
+  act(() => setSidebarShowArchived(true))
+  expect(sections()).toEqual({ Threads: ['Old header'] })
+  expect(labelOf('Old header')).toBe('Finished')
+})
+
+// ── One order for the hand and the keyboard ─────────────────────────────────────────────────────
+
+const picked = () => titlesIn(document).filter(title => rowOf(title!).hasAttribute('data-selected'))
+const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
+/** The chat whose own button has the focus. */
+const focusedTitle = () =>
+  document.activeElement?.closest('.portal-session-open')?.querySelector('[data-slot="session-title"]')?.textContent
+
+it('a range, the arrow keys, Home and End go through Finished in the order of the screen', () => {
+  mount()
+  finish('f-notes')
+  finish('f-invoice')
+  expect(Object.values(sections()).flat()).toEqual([
+    'Write the notes',
+    'Send the invoice',
+    'Plan the trip',
+    'Fix the header',
+    'Compare engines'
+  ])
+
+  fireEvent.click(openButton('Send the invoice'), { metaKey: true })
+  fireEvent.click(openButton('Fix the header'), { shiftKey: true })
+  expect(picked()).toEqual(['Send the invoice', 'Plan the trip', 'Fix the header'])
+  act(() => clearInboxSelection())
+
+  act(() => openButton('Send the invoice').focus())
+  press('ArrowDown')
+  expect(focusedTitle()).toBe('Plan the trip')
+  press('ArrowUp')
+  press('ArrowUp')
+  expect(focusedTitle()).toBe('Write the notes')
+  // The last stop of all is the drawer under the chats.
+  press('End')
+  expect(document.activeElement?.textContent).toContain('Agents')
+  press('ArrowUp')
+  expect(focusedTitle()).toBe('Compare engines')
+  press('Home')
+  expect(focusedTitle()).toBe('Write the notes')
+})
+
+it.each(['✓', 'the menu', 'the shortcut'])(
+  'the only finished chat settled from the keyboard by %s leaves the focus on the chat after it, in the section below',
+  async way => {
+    const { matches } = window.Element.prototype
+    // jsdom never reports :focus-visible, so say that it is the keyboard's focus.
+    vi.spyOn(window.Element.prototype, 'matches').mockImplementation(function (this: Element, selector) {
+      return selector === ':focus-visible' ? this === document.activeElement : matches.call(this, selector)
+    })
+    mount()
+    finish('f-invoice')
+    expect(sections().Finished).toEqual(['Send the invoice'])
+    const settle = screen.getByRole('button', { name: 'Settle: Send the invoice' })
+
+    if (way === '✓') {
+      act(() => settle.focus())
+      fireEvent.click(settle, { detail: 0 })
+    } else if (way === 'the menu') {
+      const more = within(rowOf('Send the invoice')).getByRole('button', { name: /actions: Send the invoice/ })
+      act(() => more.focus())
+      fireEvent.keyDown(more, { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Settle' }))
+    } else {
+      act(() => openButton('Send the invoice').focus())
+      act(() => void expect(runInboxShortcut('settle')).toBe(true))
+    }
+
+    await waitFor(() => expect(names()).toEqual(['Threads']))
+    await waitFor(() => expect(focusedTitle()).toBe('Plan the trip'))
+    expect(settled.mock.calls).toEqual([['f-invoice', true]])
+  }
+)
+
+it('a chat marked read from its menu by the keyboard takes the focus along to its new place', async () => {
+  $sessions.set(chats.map(row => ({ ...row, unread: true })))
+  mount()
+  finish('f-invoice')
+  const more = within(rowOf('Send the invoice')).getByRole('button', { name: /actions: Send the invoice/ })
+  act(() => more.focus())
+  fireEvent.keyDown(more, { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark as read' }))
+
+  await waitFor(() => expect(names()).toEqual(['Threads']))
+  await waitFor(() => expect(focusedTitle()).toBe('Send the invoice'))
+})

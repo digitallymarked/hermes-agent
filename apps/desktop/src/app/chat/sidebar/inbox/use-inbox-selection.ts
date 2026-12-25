@@ -18,6 +18,7 @@ import {
   clearInboxSelection,
   type InboxShortcut,
   pickKind,
+  rowButton,
   setInboxSelectable,
   setInboxSelected
 } from './inbox-selection'
@@ -106,8 +107,7 @@ export function useInboxSelection({
   // the user has put elsewhere meanwhile is theirs. The last to ask knows best which chats went.
   const refocus = (gone: ReadonlySet<string>, from: string) => {
     const start = Math.max(0, order.indexOf(from))
-    const stays = (key: string) => !gone.has(key)
-    const near = order.slice(start).find(stays) ?? order.slice(0, start).reverse().find(stays)
+    const near = [...order.slice(start), ...order.slice(0, start).reverse()]
 
     cancelAnimationFrame(focusing.current)
     focusing.current = requestAnimationFrame(() => {
@@ -118,11 +118,10 @@ export function useInboxSelection({
         return
       }
 
-      const row = [...(list.closest('.portal-inbox')?.querySelectorAll<HTMLElement>('[data-session-key]') ?? [])].find(
-        item => item.dataset.sessionKey === near
-      )
+      // Others can have left meanwhile.
+      const next = near.find(key => !gone.has(key) && rowButton(key))
 
-      ;(row?.querySelector<HTMLElement>('.portal-session-open') ?? list).focus()
+      ;(rowButton(next ?? '') ?? list).focus()
     })
   }
 

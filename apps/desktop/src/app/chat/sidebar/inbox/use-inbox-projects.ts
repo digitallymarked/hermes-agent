@@ -12,9 +12,12 @@ import {
   $portalProjectSessions,
   agentPortalProjectsFor,
   backendProjectOwnerMapForAgent,
+  isPortalOwnerRegistered,
   mergePortalProjectView,
   ownerSupportsProjectMembership,
+  type PortalLocalProjectReads,
   type PortalProject,
+  type PortalProjectBackendSessions,
   portalProjectCacheKey
 } from '@/store/portal-projects'
 import { fetchLocalPortalProjectSessions, portalProjectSessionsEntry } from '@/store/portal-projects-local'
@@ -206,49 +209,79 @@ export function useSettledProjects(
   }, [agents, all, archived, cache, localCache, optimisticMap, pinnedIds, projects, removedIds, settled, support])
 }
 
+/** One agent's copy of the shown project, with what has been read of its chats. */
+interface ShownCopy extends RowProject {
+  entry: PortalProjectBackendSessions | undefined
+  /** Until its first page is in, it may have chats that nothing here knows of. */
+  opening: boolean
+}
+
+/** Whether a copy's first page is asked for or about to be. The chats of a project that only this window has are read
+ *  one by one, and again where that fails. */
+function isOpening(
+  { owner, project }: RowProject,
+  entry: ShownCopy['entry'],
+  reads?: PortalLocalProjectReads
+): boolean {
+  return project.backend
+    ? !entry?.sessions && !entry?.failed && isPortalOwnerRegistered(owner)
+    : Boolean((entry?.loading && !entry.sessions) || reads?.failedIds?.length)
+}
+
+/** Its gateway has given no chat of it, and no word that it has none: the last read failed. */
+const isUnread = ({ entry, opening, project }: ShownCopy): boolean =>
+  Boolean(project.backend) && !opening && !entry?.sessions?.length && entry?.failed !== false
+
 /** The project the list is narrowed to: its older chats load here, a page at a time. Null when none. */
 export function useShownProjects(shown: InboxProject | null) {
   const all = useStore($portalAgentProjects)
   const cache = useStore($portalProjectSessions)
   const localCache = useStore($portalLocalProjectSessions)
-  const removed = useStore($removedSessionIds)
 
   // Every agent's copy of it: a chat is filed in its own agent's copy.
-  const copies = useMemo(() => (shown ? projectCopies(all, shown) : []), [all, shown])
-  const reads = copies.map(copy => `${rowProjectKey(copy)}\0${copy.project.backend ? 'backend' : 'local'}`).join('\n')
+  const copies = useMemo(
+    () =>
+      (shown ? projectCopies(all, shown) : []).map((copy): ShownCopy => {
+        const entry = portalProjectSessionsEntry(copy.project, copy.owner, cache, localCache)
+
+        return { ...copy, entry, opening: isOpening(copy, entry, localCache[rowProjectKey(copy)]) }
+      }),
+    [all, cache, localCache, shown]
+  )
+  const rows = useMemo(() => copies.flatMap(({ entry }) => entry?.sessions ?? []), [copies])
+  // So a page is asked for again that the sidebar dropped because its project has changed.
+  const asked = copies.filter(({ entry, opening, project }) => !project.backend || (opening && !entry?.loading))
 
   useEffect(() => {
-    for (const { owner, project } of copies) {
+    for (const { owner, project } of asked) {
       void (project.backend
         ? fetchPortalProjectSessions(owner, project.id)
         : fetchLocalPortalProjectSessions(owner, project.id))
     }
-    // `reads` names every owner and the project; the objects themselves are new with every list of projects.
+    // By name: the objects themselves are new with every list of projects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reads])
+  }, [asked.map(copy => `${rowProjectKey(copy)}\0${copy.project.backend ? 'backend' : 'local'}`).join('\n')])
 
   if (copies.length === 0) {
     return null
   }
 
-  const entries = copies.map(copy => ({
-    ...copy,
-    entry: portalProjectSessionsEntry(copy.project, copy.owner, cache, localCache)
-  }))
-
-  const paged = entries.filter(({ entry, project }) => project.backend && entry?.hasMore)
+  const paged = copies.filter(({ entry, project }) => project.backend && entry?.hasMore)
+  const unread = copies.filter(isUnread)
 
   return {
     copies,
+    /** The chats of some agent's copy could not be read: `retry` reads those again. */
+    failed: unread.length > 0,
     hasMore: paged.length > 0,
     keys: new Set(copies.map(rowProjectKey)),
     loadMore: () => Promise.all(paged.map(({ owner, project }) => loadMorePortalProjectSessions(owner, project.id))),
-    loading: entries.some(({ entry }) => entry?.loading || entry?.loadingMore),
-    /** The first page is on its way: until it is in, there may be chats that nothing here knows of. */
-    opening: entries.some(({ entry }) => entry?.loading && !entry.sessions),
-    rows: entries.flatMap(({ entry }) =>
-      (entry?.sessions ?? []).filter(row => !row.archived && !row.hidden && !removed.has(row.id))
-    ),
-    total: entries.reduce((sum, { entry }) => sum + (entry?.sessionCount ?? 0), 0)
+    loading: copies.some(({ entry }) => entry?.loading || entry?.loadingMore),
+    opening: copies.some(({ opening }) => opening),
+    retry: () => {
+      unread.forEach(({ owner, project }) => void fetchPortalProjectSessions(owner, project.id, { force: true }))
+    },
+    rows,
+    total: copies.reduce((sum, { entry }) => sum + (entry?.sessionCount ?? 0), 0)
   }
 }

@@ -20,7 +20,8 @@ import { PortalFilterMenu, type ProjectFilter, usePortalFilterCustomized } from 
 
 interface PortalSidebarSearch {
   open: boolean
-  id: string
+  /** The field's, while it is on screen. */
+  id?: string
   inputRef: RefObject<HTMLInputElement | null>
   toggleRef: RefObject<HTMLButtonElement | null>
   reveal: () => void

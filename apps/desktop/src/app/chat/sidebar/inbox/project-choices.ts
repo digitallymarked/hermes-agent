@@ -2,7 +2,12 @@ import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { searchFold } from '@/lib/text'
 import type { InboxProject } from '@/store/chat-inbox'
 import { machineOrderKey } from '@/store/portal-agent-order'
-import { type AgentPortalProjects, agentPortalProjectsFor, portalProjectCacheKey } from '@/store/portal-projects'
+import {
+  type AgentPortalProjects,
+  agentPortalProjectsFor,
+  type PortalProject,
+  portalProjectCacheKey
+} from '@/store/portal-projects'
 import { portalOwnersOnConnection } from '@/store/portal-projects-sync'
 
 import { isSharedProject } from '../portal/portal-share-agents'
@@ -43,7 +48,11 @@ export interface ProjectChoice {
   name: string
   settled: boolean
   target: InboxProject
+  /** Set where another one has the same agents too: its folder, or else when it was made, tells them apart. */
+  twin: Pick<PortalProject, 'createdAt' | 'path'> | undefined
 }
+
+const repeats = (all: readonly string[], one: string): boolean => all.indexOf(one) !== all.lastIndexOf(one)
 
 /** Every project of every agent, settled ones included: the filter is the way to a project with no chat
  *  on screen. A shared project is listed once, and counts as settled once every agent has settled it. */
@@ -52,7 +61,10 @@ export function projectChoices(
   all: Record<string, AgentPortalProjects>,
   settled: ReadonlySet<string>
 ): ProjectChoice[] {
-  const choices = new Map<string, { agents: string[]; copies: string[]; name: string; target: InboxProject }>()
+  const choices = new Map<
+    string,
+    { agents: string[]; copies: string[]; project: PortalProject; target: InboxProject }
+  >()
   const machines = new Set(agents.map(agent => agent.gateway)).size
 
   for (const agent of agents) {
@@ -64,7 +76,7 @@ export function projectChoices(
         const choice = choices.get(key) ?? {
           agents: [],
           copies: [],
-          name: project.name,
+          project,
           target: { owner, projectId: project.id }
         }
 
@@ -75,14 +87,18 @@ export function projectChoices(
     }
   }
 
-  const taken = [...choices.values()].map(choice => choice.name)
+  const names = [...choices.values()].map(({ project }) => project.name)
+  const both = ({ agents: theirs, project }: { agents: string[]; project: PortalProject }) =>
+    JSON.stringify([project.name, theirs])
+  const taken = [...choices.values()].map(both)
 
   return [...choices].map(([key, choice]) => ({
-    agents: taken.indexOf(choice.name) === taken.lastIndexOf(choice.name) ? undefined : choice.agents.join(', '),
+    agents: repeats(names, choice.project.name) ? choice.agents.join(', ') : undefined,
     key,
-    name: choice.name,
+    name: choice.project.name,
     settled: choice.copies.every(copy => settled.has(copy)),
-    target: choice.target
+    target: choice.target,
+    twin: repeats(taken, both(choice)) ? choice.project : undefined
   }))
 }
 

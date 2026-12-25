@@ -2,7 +2,6 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, useMemo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
-import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { forgetRowOutcome } from '@/store/inbox-outcomes'
 import { $pinnedSessionIds, setPinnedSessionOrder } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
@@ -22,18 +21,23 @@ import { useAgentSidebar } from '../use-agent-sidebar'
 
 import { reopenPicked, settleChat } from './settle-actions'
 import { useSettleCopy } from './settle-copy'
+import type { useShownProjects } from './use-inbox-projects'
 
 export type InboxSidebarLists = ReturnType<typeof useInboxSidebar>
 
 /** The lists and writes of the sidebar by agent, and what the Inbox adds to them: settled chats wait on a shelf
- *  of their own, a row settles or reopens its chat, and a search pages through the whole history. `searched`:
- *  the only agents it asks, where the list is narrowed. */
-export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, searched?: readonly AgentSidebarOwner[]) {
+ *  of their own, a row settles or reopens its chat, and a search pages through the whole history. Narrowed to a
+ *  project (`shown`), it asks that one's agents alone, and at rest lists the older chats of its pages too. */
+export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, shown: ReturnType<typeof useShownProjects>) {
   const settledKeys = useStore($settledSessionKeys)
   const shelved = useStore($shelvedSessions)
   const removed = useStore($removedSessionIds)
   const copy = useSettleCopy()
-  const sidebar = useAgentSidebar(props, { searchPaging: { owners: searched }, settledKeys })
+  const sidebar = useAgentSidebar(props, {
+    projectRows: shown?.rows,
+    searchPaging: { owners: shown?.copies.map(({ owner }) => owner) },
+    settledKeys
+  })
   const { query, rows, search, setPinned, shared, t } = sidebar
   const searching = Boolean(query.trim())
 
@@ -96,18 +100,18 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, searc
     }
   }
 
-  function onUpdate(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
+  async function onUpdate(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
     if (field === 'pinned') {
-      void writePin(row, value)
+      await writePin(row, value)
 
       return
     }
 
-    if (!value) {
-      forgetRowOutcome(row)
-    }
+    const restoreOutcome = value ? undefined : forgetRowOutcome(row)
 
-    shared.onUpdate(row, field, value)
+    if (!(await shared.onUpdate(row, field, value))) {
+      restoreOutcome?.()
+    }
   }
 
   return {

@@ -180,8 +180,9 @@ it('a gateway that comes back minutes after its turn was let go is heard: what t
   expect($workingSessionIds.get()).toEqual([])
   await wait(3 * 60_000)
 
+  // The next redial is up to 15 s away, and the 4 s after it connects keep the system's notifications quiet.
   FakeWebSocket.mode = 'open'
-  await wait(16_000)
+  await wait(20_000)
   const back = homelabSockets().at(-1)!
   expect(isOpen(back)).toBe(true)
 

@@ -13,11 +13,11 @@ import { orderingActivity } from '../portal/agent-chat-order'
 import { PortalSectionHeader } from '../portal/portal-section-header'
 import { effectivePortalOrdering } from '../portal/portal-session-filter'
 import { PortalSidebarListStates } from '../portal/portal-sidebar'
-import type { useAgentSidebar } from '../use-agent-sidebar'
 
+import { useInboxCopy } from './inbox-copy'
 import type { InboxSections } from './inbox-model'
+import type { InboxSidebarLists } from './use-inbox-sidebar'
 
-type AgentSidebar = ReturnType<typeof useAgentSidebar>
 type RowListProps = Omit<ComponentProps<typeof FocusedSessionList>, 'sessions'>
 
 export interface InboxPager {
@@ -27,20 +27,20 @@ export interface InboxPager {
 }
 
 interface InboxListProps {
-  /** Nothing to list and nothing still being read. */
+  /** There is nothing to list, which is known. */
   empty: boolean
+  /** The chats of the project shown could not all be read. */
+  failed: boolean
   inbox: InboxSections
   list: RowListProps
   listRef: RefObject<HTMLDivElement | null>
   more: InboxPager
   onRetry: () => void
   pinsOpen: boolean
-  /** The unpinned chats that neither need the user nor are running. */
-  rest: SessionInfo[]
   searching: boolean
   /** A further page of search hits is being read. */
   searchLoading: boolean
-  sidebar: AgentSidebar
+  sidebar: InboxSidebarLists
   /** Every chat in scope, in order: what a search lists. */
   visible: SessionInfo[]
   /** The project shown has no chat here until its first page is in. */
@@ -84,7 +84,7 @@ export function InboxList(props: InboxListProps) {
       )}
       <PortalSidebarListStates
         empty={!searching && empty}
-        error={Boolean(sidebar.error)}
+        error={Boolean(sidebar.error) || props.failed}
         filtering={sidebar.filtering}
         onRetry={props.onRetry}
         pendingSearch={searching && (search.pending || props.searchLoading)}
@@ -94,8 +94,9 @@ export function InboxList(props: InboxListProps) {
   )
 }
 
-function InboxActiveSections({ inbox, list, pinsOpen, rest, sidebar }: InboxListProps) {
+function InboxActiveSections({ inbox, list, pinsOpen, sidebar }: InboxListProps) {
   const { ordering, t } = sidebar
+  const copy = useInboxCopy()
   // Days head a list in order of recency alone: under another sort key a day would repeat down the list.
   const byRecency = effectivePortalOrdering(ordering) === 'updated'
   // An unsent draft leads the list whenever it was started, so it is today's.
@@ -136,8 +137,14 @@ function InboxActiveSections({ inbox, list, pinsOpen, rest, sidebar }: InboxList
           <FocusedSessionList {...list} sessions={inbox.needsYou} />
         </section>
       )}
+      {inbox.finished.length > 0 && (
+        <section aria-label={copy.finished} className="portal-agent-sessions">
+          <PortalSectionHeader label={copy.finished} />
+          <FocusedSessionList {...list} sessions={inbox.finished} />
+        </section>
+      )}
       <div className="portal-agent-sessions" data-slot="inbox-list">
-        <FocusedSessionList {...list} dayOf={byRecency ? activeDay : undefined} sessions={rest} />
+        <FocusedSessionList {...list} dayOf={byRecency ? activeDay : undefined} sessions={inbox.rest} />
       </div>
     </>
   )

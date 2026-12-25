@@ -44,11 +44,13 @@ import { useSessionStateCache } from '@/app/session/hooks/use-session-state-cach
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { setInboxSidebar } from '@/store/chat-inbox'
+import { $clarifyRequests, setClarifyRequest } from '@/store/clarify'
 import { $backgroundStatusBySession, reconcileBackgroundProcesses } from '@/store/composer-status'
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $inboxOutcomes } from '@/store/inbox-outcomes'
 import { $inboxTurns, watchInboxTurns } from '@/store/inbox-turns'
 import { $sessionsChangeTick } from '@/store/live-sync'
+import { $approvalRequests, clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import {
   $activeSessionId,
   $connection,
@@ -69,7 +71,8 @@ import {
   LIVE_TURN_EVENT_SILENCE_MS,
   parkedReconnects,
   reconcileBusyStatesOnReconnect,
-  recordSessionEventScope
+  recordSessionEventScope,
+  writeSessionState
 } from '@/store/session-states'
 import { $sessionSeenCounts, $unreadFinishedMarkers } from '@/store/session-unread'
 import { $shellChoice, setPortalPreferred } from '@/store/shell-variant'
@@ -244,6 +247,8 @@ afterEach(() => {
   setPrimaryGateway(null)
   setPrimaryGatewayConnectionId(null)
   vi.unstubAllGlobals()
+  clearAllPrompts()
+  $clarifyRequests.set({})
   clearAllSessionStates()
   resetLiveRuntimeTracking()
   $sessions.set([])
@@ -673,6 +678,86 @@ it('asks a second gateway about the turn its own reconnect parked, as soon as it
   await settlePolls()
   expect(lists).toHaveBeenCalledWith('homelab', 'default', 'session.active_list', {})
   check('its own gateway answered', 'working')
+})
+
+describe('a turn that asked for the user as its gateway went away', () => {
+  /** Its approval is on screen and its answer is due when the socket drops. */
+  function parkAsking(kind?: 'access') {
+    const mounted = parkOnHomelab()
+    mounted.poll('waiting', $sessionStates.get(), 'homelab')
+    act(() => {
+      setApprovalRequest({ command: 'make', description: '', kind, requestId: 'q1', sessionId: id, target })
+      setClarifyRequest({ questions: [], requestId: 'c1', sessionId: id })
+    })
+    mounted.check('asks', 'needs-input')
+
+    return mounted
+  }
+
+  const target = { path: '/srv' }
+  const listed = (status: string) => [{ id, session_key: id, status }]
+
+  it.each([
+    { cards: 0, row: 'unread', rows: [], said: 'no longer lists it' },
+    { cards: 0, row: 'unread', rows: listed('idle'), said: 'lists it as idle' },
+    { cards: 1, row: 'needs-input', rows: listed('waiting'), said: 'says that it still asks' }
+  ] as const)('stops asking only once the gateway, back again, $said', async ({ cards, row, rows }) => {
+    const { cache, check, reconnect } = parkAsking()
+    const homelab = homelabAway(rows)
+    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
+    reconnect()
+    await settlePolls()
+    // Nobody has answered for it: it may ask still.
+    expect($sessionStates.get()[id]?.needsInput).toBe(true)
+
+    homelab.away = false
+    await pollAgain()
+    check('its gateway answered', row)
+    expect(Object.keys($approvalRequests.get())).toHaveLength(cards)
+    expect(Object.keys($clarifyRequests.get())).toHaveLength(cards)
+  })
+
+  it('stops asking where no poll had ever listed the turn, the window’s own gateway included', () => {
+    const { check, poll, start } = setup()
+    act(() => setInboxSidebar(true))
+    start()
+    act(() => void writeSessionState(id, state => ({ ...state, needsInput: true })))
+    check('asks', 'needs-input')
+
+    act(() => reconcileBusyStatesOnReconnect())
+    poll('absent')
+    check('its gateway answered', 'unread')
+  })
+
+  it('goes on asking for a folder, which outlives the turn that needed it', async () => {
+    const { cache, mark, reconnect } = parkAsking('access')
+    const homelab = homelabAway([])
+    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
+    reconnect()
+    homelab.away = false
+    await pollAgain()
+
+    expect($sessionStates.get()[id]?.needsInput).toBe(false)
+    expect(mark()).toBe('needs-input')
+  })
+
+  it('goes on asking what it asked after the list was asked for: the answer is older than that', () => {
+    const { mark, poll, reconnect } = parkAsking()
+    reconnect()
+    const asked = $sessionStates.get()
+    act(() => void writeSessionState(id, state => ({ ...state })))
+    poll('absent', asked, 'homelab')
+    expect(mark()).toBe('needs-input')
+  })
+
+  it('without the Inbox keeps its mark until its own events say otherwise, as it always did', () => {
+    const { mark, poll, start } = setup()
+    start()
+    act(() => void writeSessionState(id, state => ({ ...state, needsInput: true })))
+    act(() => reconcileBusyStatesOnReconnect())
+    poll('absent')
+    expect(mark()).toBe('needs-input')
+  })
 })
 
 /** The Inbox's Working dock over the same stores: whether it holds the chat. */
