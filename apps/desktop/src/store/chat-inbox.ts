@@ -49,11 +49,8 @@ export interface InboxProject {
   projectId: string
 }
 
-/** The projects every section of the list is narrowed to, until cleared or a new chat starts. Empty is all chats. */
-export const $inboxProjects = atom<readonly InboxProject[]>([])
-
-/** The projects the sidebar counts as settled, by `portalProjectCacheKey`, for the filter menu to mark. */
-export const $inboxSettledProjects = atom<ReadonlySet<string>>(new Set())
+/** The project every section of the list is narrowed to, until cleared or a new chat starts. Null is all chats. */
+export const $inboxProject = atom<InboxProject | null>(null)
 
 /** False once the Inbox's chats show that no agent's gateway can settle (session-settled.ts): the settle
  *  shortcuts are then not offered. */

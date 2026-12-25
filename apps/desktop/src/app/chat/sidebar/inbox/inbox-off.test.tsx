@@ -26,8 +26,9 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { allKeybindActions } from '@/lib/keybinds/actions'
-import { $inboxShowing, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
+import { $inboxProject, $inboxShowing, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $portalAgentProjects, $portalProjectExpanded, $portalProjectSessions } from '@/store/portal-projects'
+import { setPortalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $profiles } from '@/store/profile'
 import { $gatewayState, $sessions, $sessionsLoading } from '@/store/session'
 import { $settledShelfOpen } from '@/store/session-settled'
@@ -194,6 +195,8 @@ const fresh = () => {
 
 afterEach(() => {
   cleanup()
+  $inboxProject.set(null)
+  setPortalSidebarStyle('cards')
   $inboxSidebarChoice.set(null)
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
@@ -224,6 +227,40 @@ it('the sidebar by agent asks for and shows just what it does where nothing was 
   expect(now.buttons).toEqual(expect.arrayContaining(['Website2', 'Taxes1']))
   expect(JSON.stringify(now)).not.toMatch(/settle|reopen/i)
   expect(allKeybindActions().filter(action => /settle/i.test(action.id))).toEqual([])
+})
+
+it('a project chosen in the Inbox changes nothing in the Filters menu of the sidebar by agent, nor where its funnel is', async () => {
+  const funnel = () => screen.queryByRole('button', { name: /^Filters/ })
+  fresh()
+  mount()
+  await waitFor(() => expect(titles()).toEqual(EVERY_CHAT))
+
+  const look = () => {
+    const button = funnel()!
+    const seen = { active: button.getAttribute('data-active'), name: button.getAttribute('aria-label') }
+    fireEvent.pointerDown(button, { button: 0, ctrlKey: false })
+    const lines = ['menuitem', 'menuitemradio', 'menuitemcheckbox'].flatMap(names)
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    return { ...seen, lines }
+  }
+
+  const before = look()
+  expect(before).toMatchObject({ active: null, name: 'Filters' })
+  expect(before.lines).toEqual(expect.arrayContaining(['Updated', 'Needs input', 'Archived']))
+  expect(before.lines.join()).not.toMatch(/project/i)
+
+  act(() => $inboxProject.set({ owner: { connectionId: 'local', profile: 'default' }, projectId: 'web' }))
+  expect(look()).toEqual(before)
+  expect(titles()).toEqual(EVERY_CHAT)
+
+  // Folded into the search field, where only a narrowed list brings it out.
+  act(() => setPortalSidebarStyle('slim'))
+  expect(funnel()).toBeNull()
+
+  // It is still the Inbox's.
+  act(() => setInboxSidebar(true))
+  expect(funnel()?.getAttribute('aria-label')).toBe('Filters, Project: Website')
 })
 
 it('the Inbox puts them on its shelf at once, the sidebar by agent lists them again at once, and neither writes', async () => {

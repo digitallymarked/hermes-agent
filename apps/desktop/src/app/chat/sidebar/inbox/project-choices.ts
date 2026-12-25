@@ -1,3 +1,5 @@
+import { qualifiedAgentLabel } from '@/lib/machine-label'
+import { searchFold } from '@/lib/text'
 import type { InboxProject } from '@/store/chat-inbox'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { type AgentPortalProjects, agentPortalProjectsFor, portalProjectCacheKey } from '@/store/portal-projects'
@@ -33,15 +35,25 @@ export function projectCopies(
     : copyOf(owner)
 }
 
+export interface ProjectChoice {
+  /** Who has it, where another project has the same name. */
+  agents: string | undefined
+  /** `listedProjectKey` */
+  key: string
+  name: string
+  settled: boolean
+  target: InboxProject
+}
+
 /** Every project of every agent, settled ones included: the filter is the way to a project with no chat
- *  on screen. A shared project is listed once, and counts as settled once every agent has settled it. The
- *  agents are named only when two projects share a name. */
+ *  on screen. A shared project is listed once, and counts as settled once every agent has settled it. */
 export function projectChoices(
   agents: readonly SimplifiedAgent[],
   all: Record<string, AgentPortalProjects>,
   settled: ReadonlySet<string>
-) {
+): ProjectChoice[] {
   const choices = new Map<string, { agents: string[]; copies: string[]; name: string; target: InboxProject }>()
+  const machines = new Set(agents.map(agent => agent.gateway)).size
 
   for (const agent of agents) {
     const owner = agentOwner(agent)
@@ -56,7 +68,7 @@ export function projectChoices(
           target: { owner, projectId: project.id }
         }
 
-        choice.agents.push(agent.label)
+        choice.agents.push(machines > 1 ? qualifiedAgentLabel(agent.label, agent.gateway) : agent.label)
         choice.copies.push(portalProjectCacheKey(owner, project.id))
         choices.set(key, choice)
       }
@@ -65,15 +77,52 @@ export function projectChoices(
 
   const taken = [...choices.values()].map(choice => choice.name)
 
-  return [...choices]
-    .map(([key, choice]) => ({
-      key,
-      label:
-        taken.indexOf(choice.name) !== taken.lastIndexOf(choice.name)
-          ? `${choice.name} · ${choice.agents.join(', ')}`
-          : choice.name,
-      settled: choice.copies.every(copy => settled.has(copy)),
-      target: choice.target
-    }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+  return [...choices].map(([key, choice]) => ({
+    agents: taken.indexOf(choice.name) === taken.lastIndexOf(choice.name) ? undefined : choice.agents.join(', '),
+    key,
+    name: choice.name,
+    settled: choice.copies.every(copy => settled.has(copy)),
+    target: choice.target
+  }))
+}
+
+/** The chosen project, then the ones with a loaded chat by the latest (`activity`, by key), then the others by
+ *  name, then the settled ones by name. */
+export function orderProjects(
+  choices: readonly ProjectChoice[],
+  activity: ReadonlyMap<string, number>,
+  chosen?: string
+): ProjectChoice[] {
+  const lastActive = ({ key, settled }: ProjectChoice) => (settled ? 0 : (activity.get(key) ?? 0))
+
+  return choices.toSorted(
+    (a, b) =>
+      Number(b.key === chosen) - Number(a.key === chosen) ||
+      Number(a.settled) - Number(b.settled) ||
+      lastActive(b) - lastActive(a) ||
+      a.name.localeCompare(b.name, undefined, { numeric: true })
+  )
+}
+
+const fold = (text: string) => searchFold(text.normalize('NFD').replace(/\p{M}/gu, ''))
+
+/** The projects with every word of `query` somewhere in their name or the agents named with it. The ones with a
+ *  word that begins with each come first; otherwise the order stays. */
+export function matchProjects(choices: readonly ProjectChoice[], query: string): ProjectChoice[] {
+  const typed = fold(query).split(/\s+/).filter(Boolean)
+  const begins: ProjectChoice[] = []
+  const contains: ProjectChoice[] = []
+
+  for (const choice of choices) {
+    const text = fold(`${choice.name} ${choice.agents ?? ''}`)
+    const words = text.split(/[^\p{L}\p{N}]+/u)
+
+    if (typed.every(part => words.some(word => word.startsWith(part)))) {
+      begins.push(choice)
+    } else if (typed.every(part => text.includes(part))) {
+      contains.push(choice)
+    }
+  }
+
+  return [...begins, ...contains]
 }

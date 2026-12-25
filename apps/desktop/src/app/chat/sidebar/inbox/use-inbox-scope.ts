@@ -1,7 +1,6 @@
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
-import { $inboxSettledProjects } from '@/store/chat-inbox'
 import { settledKey } from '@/store/session-settled'
 
 import { sessionRowKey } from '../simplified-session-identity'
@@ -9,14 +8,11 @@ import { sessionRowKey } from '../simplified-session-identity'
 import { rowProjectKey, useRowProjects, useSettledProjects, type useShownProjects } from './use-inbox-projects'
 import type { InboxSidebarLists } from './use-inbox-sidebar'
 
-/** What the list is narrowed to: the shown projects, the chats to pick from, and where each is filed. */
+/** What the list is narrowed to: the shown project, the chats to pick from, and where each is filed. */
 export function useInboxScope(sidebar: InboxSidebarLists, shown: ReturnType<typeof useShownProjects>) {
   const { agents, all, query, rows, settled, shared } = sidebar
   const searching = Boolean(query.trim())
   const keys = shown?.keys
-  // One project names itself in the header; with several, each row says which it is in. A project shared
-  // between agents is one project, with a copy for each of them.
-  const only = shown?.projects.length === 1 ? shown.projects[0] : null
 
   // A search finds the project's older chats itself; its loaded page holds ones that do not match.
   const older = searching ? undefined : shown?.rows
@@ -33,15 +29,20 @@ export function useInboxScope(sidebar: InboxSidebarLists, shown: ReturnType<type
   const filed = useMemo(() => [...(searching ? all : []), ...pool, ...settled], [all, pool, searching, settled])
   const projects = useRowProjects(filed, agents.agents, agents.owner)
   const settledProjects = useSettledProjects(sidebar, projects)
-  // Settled projects have no active chat: their settled ones are what there is to show.
-  const allSettled = Boolean(shown?.items.every(item => settledProjects.has(rowProjectKey(item))))
+  // A settled project has no active chat: its settled ones are what there is to show.
+  const allSettled = Boolean(shown?.copies.every(copy => settledProjects.has(rowProjectKey(copy))))
   const inScope = (row: SessionInfo) => {
     const found = projects.get(sessionRowKey(row))
 
     return !keys || (found && keys.has(rowProjectKey(found)))
   }
 
-  useEffect(() => $inboxSettledProjects.set(settledProjects), [settledProjects])
+  // A search reads the project's chats for itself.
+  const opening = !searching && Boolean(shown?.opening)
+  // Until then an empty list does not mean that there is nothing.
+  const reading = sidebar.loading || opening
+  // No chat of the project is here to show meanwhile. A settled one has its shelf.
+  const waiting = opening && ![...pool, ...(allSettled ? settled : [])].some(inScope)
 
-  return { allSettled, inScope, keys, older, only, pool, projects, searching, settledProjects }
+  return { allSettled, inScope, keys, older, pool, projects, reading, searching, settledProjects, waiting }
 }

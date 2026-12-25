@@ -4,7 +4,7 @@ import { AgentOrb } from '@/components/ui/agent-orb'
 import { RowButton } from '@/components/ui/row-button'
 import { useI18n } from '@/i18n'
 import { ChevronDown, ChevronRight, Users } from '@/lib/icons'
-import { $inboxAgentsOpen, $inboxProjects } from '@/store/chat-inbox'
+import { $inboxAgentsOpen, $inboxProject } from '@/store/chat-inbox'
 
 import { startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
@@ -42,7 +42,7 @@ export function InboxAgents({ agents }: { agents: readonly SimplifiedAgent[] }) 
               className="portal-inbox-agent"
               key={agent.id}
               onClick={() => {
-                $inboxProjects.set([])
+                $inboxProject.set(null)
                 startSimplifiedAgentSession(agent)
               }}
             >

@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import type { ReactNode } from 'react'
 
 import { sessionDotClassName } from '@/app/chat/session-status-dot'
 import { Button } from '@/components/ui/button'
@@ -36,8 +37,6 @@ import {
   applySidebarHideMessagingChange
 } from '@/store/sidebar-messaging'
 
-import { InboxProjectFilter } from '../inbox/inbox-project-filter'
-
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
 interface FilterOption<T extends string = string> {
@@ -45,6 +44,14 @@ interface FilterOption<T extends string = string> {
   icon?: string
   id: T
   label: string
+}
+
+/** What the Inbox adds to the menu (inbox/inbox-project-filter.tsx); the sidebar by agent has none of it. */
+export interface ProjectFilter {
+  /** For the menu's button to say of the project the list is narrowed to. */
+  label?: string
+  /** The menu's first line. */
+  line: ReactNode
 }
 
 const keepOpen = (event: Event) => event.preventDefault()
@@ -80,7 +87,7 @@ export function usePortalFilterCustomized(): boolean {
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
  *  stores and localized copy so choices stay consistent across Classic and Redesign. */
-export function PortalFilterMenu() {
+export function PortalFilterMenu({ project }: { project?: ProjectFilter }) {
   const { t } = useI18n()
   const f = t.sidebar.filter
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
@@ -111,9 +118,9 @@ export function PortalFilterMenu() {
       <Tip label={f.filters}>
         <DropdownMenuTrigger asChild>
           <Button
-            aria-label={f.filters}
+            aria-label={project?.label ? `${f.filters}, ${project.label}` : f.filters}
             className="portal-sidebar-search-toggle"
-            data-active={customized ? 'true' : undefined}
+            data-active={customized || project?.label ? 'true' : undefined}
             data-slot="portal-sidebar-filter-toggle"
             size="icon"
             type="button"
@@ -125,7 +132,7 @@ export function PortalFilterMenu() {
       </Tip>
 
       <DropdownMenuContent align="end" className="min-w-52">
-        <InboxProjectFilter />
+        {project?.line}
         <DropdownMenuGroup>
           <DropdownMenuLabel>{f.ordering}</DropdownMenuLabel>
           <DropdownMenuRadioGroup

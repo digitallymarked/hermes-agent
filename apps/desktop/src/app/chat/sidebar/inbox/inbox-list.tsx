@@ -43,6 +43,8 @@ interface InboxListProps {
   sidebar: AgentSidebar
   /** Every chat in scope, in order: what a search lists. */
   visible: SessionInfo[]
+  /** The project shown has no chat here until its first page is in. */
+  waiting: boolean
 }
 
 /** The scrolling part of the inbox: a search's hits or the sections, then paging and the list's states. */
@@ -86,7 +88,7 @@ export function InboxList(props: InboxListProps) {
         filtering={sidebar.filtering}
         onRetry={props.onRetry}
         pendingSearch={searching && (search.pending || props.searchLoading)}
-        showSkeletons={sidebar.loading && rows.length === 0 && (showArchived || all.length === 0)}
+        showSkeletons={props.waiting || (sidebar.loading && rows.length === 0 && (showArchived || all.length === 0))}
       />
     </div>
   )

@@ -2,10 +2,16 @@ import { type BundledLocale, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 
 export interface InboxCopy {
+  /** On the Filters menu's Project line while no project is chosen. */
+  all: string
   allChats: string
+  /** The first choice of the list beside that line. */
+  allProjects: string
   clearSelection: string
   failed: string
+  findProject: string
   finished: string
+  noProjectMatches: (query: string) => string
   /** With `previous7Days`, `today` and `yesterday`: the day headings, keyed by `DayGroup`. */
   older: string
   previous7Days: string
@@ -32,7 +38,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: 'Older',
     select: 'Select',
     selected: count => `${count} selected`,
-    clearSelection: 'Clear selection'
+    clearSelection: 'Clear selection',
+    all: 'All',
+    allProjects: 'All projects',
+    findProject: 'Find a project',
+    noProjectMatches: query => `No projects match “${query}”.`
   },
   de: {
     allChats: 'Alle Chats anzeigen',
@@ -46,7 +56,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: 'Älter',
     select: 'Auswählen',
     selected: count => `${count} ausgewählt`,
-    clearSelection: 'Auswahl aufheben'
+    clearSelection: 'Auswahl aufheben',
+    all: 'Alle',
+    allProjects: 'Alle Projekte',
+    findProject: 'Projekt suchen',
+    noProjectMatches: query => `Kein Projekt passt zu „${query}“.`
   },
   fr: {
     allChats: 'Afficher tous les chats',
@@ -60,7 +74,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: 'Plus anciens',
     select: 'Sélectionner',
     selected: count => `${count} ${count < 2 ? 'sélectionné' : 'sélectionnés'}`,
-    clearSelection: 'Effacer la sélection'
+    clearSelection: 'Effacer la sélection',
+    all: 'Tous',
+    allProjects: 'Tous les projets',
+    findProject: 'Rechercher un projet',
+    noProjectMatches: query => `Aucun projet ne correspond à « ${query} ».`
   },
   es: {
     allChats: 'Mostrar todos los chats',
@@ -74,7 +92,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: 'Anteriores',
     select: 'Seleccionar',
     selected: count => `${count} ${count === 1 ? 'seleccionado' : 'seleccionados'}`,
-    clearSelection: 'Quitar la selección'
+    clearSelection: 'Quitar la selección',
+    all: 'Todos',
+    allProjects: 'Todos los proyectos',
+    findProject: 'Buscar un proyecto',
+    noProjectMatches: query => `Ningún proyecto coincide con «${query}».`
   },
   ja: {
     allChats: 'すべてのチャットを表示',
@@ -88,7 +110,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: 'それ以前',
     select: '選択',
     selected: count => `${count} 件を選択中`,
-    clearSelection: '選択を解除'
+    clearSelection: '選択を解除',
+    all: 'すべて',
+    allProjects: 'すべてのプロジェクト',
+    findProject: 'プロジェクトを検索',
+    noProjectMatches: query => `「${query}」に一致するプロジェクトはありません。`
   },
   zh: {
     allChats: '显示所有聊天',
@@ -102,7 +128,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: '更早',
     select: '选择',
     selected: count => `已选择 ${count} 个`,
-    clearSelection: '清除选择'
+    clearSelection: '清除选择',
+    all: '全部',
+    allProjects: '所有项目',
+    findProject: '查找项目',
+    noProjectMatches: query => `没有与“${query}”匹配的项目。`
   },
   'zh-hant': {
     allChats: '顯示所有聊天',
@@ -116,7 +146,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: '更早',
     select: '選取',
     selected: count => `已選取 ${count} 個`,
-    clearSelection: '清除選取'
+    clearSelection: '清除選取',
+    all: '全部',
+    allProjects: '所有專案',
+    findProject: '尋找專案',
+    noProjectMatches: query => `沒有符合「${query}」的專案。`
   },
   ar: {
     allChats: 'عرض كل المحادثات',
@@ -130,7 +164,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: 'أقدم',
     select: 'تحديد',
     selected: count => `المحدد: ${count}`,
-    clearSelection: 'إلغاء التحديد'
+    clearSelection: 'إلغاء التحديد',
+    all: 'الكل',
+    allProjects: 'كل المشاريع',
+    findProject: 'ابحث عن مشروع',
+    noProjectMatches: query => `لا توجد مشاريع تطابق «${query}».`
   },
   ru: {
     allChats: 'Показать все чаты',
@@ -144,7 +182,11 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     older: 'Ранее',
     select: 'Выбрать',
     selected: count => `Выбрано: ${count}`,
-    clearSelection: 'Снять выделение'
+    clearSelection: 'Снять выделение',
+    all: 'Все',
+    allProjects: 'Все проекты',
+    findProject: 'Найти проект',
+    noProjectMatches: query => `Нет проектов по запросу «${query}».`
   }
 }
 

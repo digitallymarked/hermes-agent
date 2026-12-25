@@ -9,7 +9,7 @@ import { RowButton } from '@/components/ui/row-button'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
 import type { SessionInfo } from '@/hermes'
 import { $hiddenSidebarAgents, $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
-import { $inboxCanSettle, $inboxProjects } from '@/store/chat-inbox'
+import { $inboxCanSettle, $inboxProject } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
 import { $inboxTurns, watchInboxTurns } from '@/store/inbox-turns'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -45,6 +45,7 @@ import { InboxAgents } from './inbox-agents'
 import { useInboxCopy } from './inbox-copy'
 import { InboxList, type InboxPager } from './inbox-list'
 import { arrangeInbox } from './inbox-model'
+import { useProjectFilter } from './inbox-project-filter'
 import { InboxScopeHeader } from './inbox-project-header'
 import { clearInboxSelection } from './inbox-selection'
 import { InboxSelectionBar, useStripClicks } from './inbox-selection-bar'
@@ -77,7 +78,7 @@ function useProjectWarmup() {
   }, [connection, gatewayState, profile])
 }
 
-const clearProject = () => $inboxProjects.set([])
+const clearProject = () => $inboxProject.set(null)
 
 const startOver = () => {
   clearInboxSelection()
@@ -86,7 +87,7 @@ const startOver = () => {
 
 const settledDay = (row: SessionInfo) => Number(row.settled_at) * 1000
 
-/** The paging of whatever the list shows: a search's hits, the shown projects' chats, or every agent's. */
+/** The paging of whatever the list shows: a search's hits, the shown project's chats, or every agent's. */
 function inboxPager(
   sidebar: InboxSidebarLists,
   shown: ReturnType<typeof useShownProjects>,
@@ -111,10 +112,11 @@ function inboxPager(
 /** One list of chats across every project and agent: pins, then what needs the user, then the rest by
  *  activity; running chats dock at the bottom, over the folded Settled and Agents drawers. */
 export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
-  const shown = useShownProjects(useStore($inboxProjects))
+  const project = useStore($inboxProject)
+  const shown = useShownProjects(project)
   const sidebar = useInboxSidebar(
     props,
-    shown?.items.map(item => item.owner)
+    shown?.copies.map(copy => copy.owner)
   )
   const { agents, all, ordering, pinned, query, search, setQuery, settled, shared, showArchived, t } = sidebar
   const copy = useInboxCopy()
@@ -139,9 +141,12 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   useEffect(() => watchInboxTurns(), [])
   // The settle shortcuts are offered by a store that cannot read the chats (store/keybinds.ts).
   useEffect(() => $inboxCanSettle.set(settlingPossible), [settlingPossible])
+  useEffect(() => void listRef.current?.scrollTo({ top: 0 }), [project])
 
   const scope = useInboxScope(sidebar, shown)
-  const { allSettled, inScope, keys, older, only, pool, projects, searching } = scope
+  const { allSettled, inScope, keys, older, pool, projects, searching } = scope
+  const projectFilter = useProjectFilter(agents, scope.settledProjects, shown)
+  const narrowed = Boolean(shown)
 
   // A project's own page can hold chats older than the list's: put them in their place.
   const ordered = older ? pool.toSorted(byChatActivity(sidebar.turnActivity)) : pool
@@ -157,7 +162,8 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const renderDetail = useCallback(
     (row: SessionInfo) => {
-      const found = only ? undefined : projects.get(sessionRowKey(row))
+      // The strip over the list names the project it is narrowed to.
+      const found = narrowed ? undefined : projects.get(sessionRowKey(row))
       const key = sessionAgentKey(row, agents.owner)
       const agent = key === orchestratorKey ? undefined : labels.get(key)
 
@@ -171,10 +177,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
             <RowButton
               aria-label={`${copy.showProject}: ${found.project.name}`}
               className="portal-inbox-project"
-              onClick={() => {
-                $inboxProjects.set([{ owner: found.owner, projectId: found.project.id }])
-                listRef.current?.scrollTo({ top: 0 })
-              }}
+              onClick={() => $inboxProject.set({ owner: found.owner, projectId: found.project.id })}
             >
               {found.project.name}
             </RowButton>
@@ -184,7 +187,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
         </div>
       )
     },
-    [agents.owner, copy, labels, only, orchestratorKey, projects]
+    [agents.owner, copy, labels, narrowed, orchestratorKey, projects]
   )
 
   // From the same place as the name, so a row has both at once and for every agent.
@@ -218,7 +221,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
     rows: screenRows,
     scope: `${showArchived}\n${scopeKey}`
   })
-  const quiet = !sidebar.loading && !search.pending && !search.failed && !search.hasMore
+  const quiet = !scope.reading && !search.pending && !search.failed && !search.hasMore
   const empty = quiet && visible.length + inbox.pinned.length === 0
   const list = { ...shared, flat: true, projectColor, renderDetail, searching, selectable: true }
 
@@ -230,10 +233,11 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
       data-tour="sessions-sidebar"
     >
       <SidebarContent className="portal-sidebar-content" onKeyDown={moveRowFocus}>
-        <PortalSidebarHead search={searchBox} />
+        <PortalSidebarHead project={projectFilter} search={searchBox} />
         <InboxTopSlot
           onSplit={props.onNewSessionSplit}
           orchestrator={orchestrator}
+          project={projectFilter}
           searchBox={searchBox}
           selection={selection}
           sidebar={sidebar}
@@ -250,11 +254,11 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
             agents={agents}
             loaded={visible}
             onClear={clearProject}
-            only={only}
             projects={projects}
             settledCount={scopedSettled.length}
             settledProjects={scope.settledProjects}
             shown={shown}
+            waiting={scope.waiting}
           />
         )}
         <InboxList
@@ -270,6 +274,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
           searchLoading={searchPages.loading}
           sidebar={sidebar}
           visible={visible}
+          waiting={scope.waiting}
         />
         {!searching && inbox.working.length > 0 && (
           <section
@@ -312,6 +317,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
 interface InboxTopSlotProps {
   onSplit: ComponentProps<typeof SimplifiedNewSession>['onSplit']
   orchestrator: ReturnType<typeof useOrchestrator>
+  project: ReturnType<typeof useProjectFilter>
   searchBox: ReturnType<typeof usePortalSidebarSearch>
   selection: ReturnType<typeof useInboxSelection>
   sidebar: InboxSidebarLists
@@ -319,7 +325,7 @@ interface InboxTopSlotProps {
 
 /** The one place under the header: the strip while chats are picked, else the search field while it is out,
  *  else New chat's row. The other two wait behind the strip as they were. */
-function InboxTopSlot({ onSplit, orchestrator, searchBox, selection, sidebar }: InboxTopSlotProps) {
+function InboxTopSlot({ onSplit, orchestrator, project, searchBox, selection, sidebar }: InboxTopSlotProps) {
   const { all, query, search, setQuery } = sidebar
   const selecting = selection.count > 0
   const stripClicks = useStripClicks(selecting)
@@ -329,7 +335,13 @@ function InboxTopSlot({ onSplit, orchestrator, searchBox, selection, sidebar }: 
       <InboxSelectionBar {...selection} />
       <div className="contents" onClickCapture={stripClicks}>
         {searchBox.open && !selecting && (
-          <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
+          <PortalSidebarSearchField
+            onChange={setQuery}
+            pending={search.pending}
+            project={project}
+            query={query}
+            search={searchBox}
+          />
         )}
         <SimplifiedNewSession
           hidden={searchBox.open || selecting}

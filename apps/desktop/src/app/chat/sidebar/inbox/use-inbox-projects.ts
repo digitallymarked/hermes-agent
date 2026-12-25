@@ -31,7 +31,7 @@ import { isOwnerSessionPinned, resolveAgentProjectSessions } from '../portal/por
 import { sessionRowKey } from '../simplified-session-identity'
 import { agentKey, agentOwner, sessionAgentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
-import { listedProjectKey, projectCopies } from './project-choices'
+import { projectCopies } from './project-choices'
 import type { InboxSidebarLists } from './use-inbox-sidebar'
 
 export interface RowProject {
@@ -184,62 +184,46 @@ export function useSettledProjects(
   }, [agents, all, archived, cache, localCache, optimisticMap, pinnedIds, projects, removedIds, settled, support])
 }
 
-/** The projects the list is narrowed to: their older chats load here, a page at a time. Null when none. */
-export function useShownProjects(shown: readonly InboxProject[]) {
+/** The project the list is narrowed to: its older chats load here, a page at a time. Null when none. */
+export function useShownProjects(shown: InboxProject | null) {
   const all = useStore($portalAgentProjects)
   const cache = useStore($portalProjectSessions)
   const localCache = useStore($portalLocalProjectSessions)
   const removed = useStore($removedSessionIds)
 
-  // Every agent's copy of each project shown: a chat is filed in its own agent's copy.
-  const items = useMemo(
-    () => [
-      ...new Map(shown.flatMap(pick => projectCopies(all, pick)).map(item => [rowProjectKey(item), item])).values()
-    ],
-    [all, shown]
-  )
-
-  // One entry per project: a shared one stands once, with the copy of each of its agents.
-  const projects = useMemo(() => {
-    const byProject = new Map<string, RowProject[]>()
-
-    for (const item of items) {
-      byProject.set(listedProjectKey(item), [...(byProject.get(listedProjectKey(item)) ?? []), item])
-    }
-
-    return [...byProject.values()]
-  }, [items])
-
-  const reads = items.map(item => `${rowProjectKey(item)}\0${item.project.backend ? 'backend' : 'local'}`).join('\n')
+  // Every agent's copy of it: a chat is filed in its own agent's copy.
+  const copies = useMemo(() => (shown ? projectCopies(all, shown) : []), [all, shown])
+  const reads = copies.map(copy => `${rowProjectKey(copy)}\0${copy.project.backend ? 'backend' : 'local'}`).join('\n')
 
   useEffect(() => {
-    for (const { owner, project } of items) {
+    for (const { owner, project } of copies) {
       void (project.backend
         ? fetchPortalProjectSessions(owner, project.id)
         : fetchLocalPortalProjectSessions(owner, project.id))
     }
-    // `reads` names every owner and project; the objects themselves are new on every pick.
+    // `reads` names every owner and the project; the objects themselves are new with every list of projects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reads])
 
-  if (items.length === 0) {
+  if (copies.length === 0) {
     return null
   }
 
-  const entries = items.map(item => ({
-    ...item,
-    entry: portalProjectSessionsEntry(item.project, item.owner, cache, localCache)
+  const entries = copies.map(copy => ({
+    ...copy,
+    entry: portalProjectSessionsEntry(copy.project, copy.owner, cache, localCache)
   }))
 
   const paged = entries.filter(({ entry, project }) => project.backend && entry?.hasMore)
 
   return {
+    copies,
     hasMore: paged.length > 0,
-    items,
-    keys: new Set(items.map(rowProjectKey)),
-    projects,
+    keys: new Set(copies.map(rowProjectKey)),
     loadMore: () => Promise.all(paged.map(({ owner, project }) => loadMorePortalProjectSessions(owner, project.id))),
     loading: entries.some(({ entry }) => entry?.loading || entry?.loadingMore),
+    /** The first page is on its way: until it is in, there may be chats that nothing here knows of. */
+    opening: entries.some(({ entry }) => entry?.loading && !entry.sessions),
     rows: entries.flatMap(({ entry }) =>
       (entry?.sessions ?? []).filter(row => !row.archived && !row.hidden && !removed.has(row.id))
     ),

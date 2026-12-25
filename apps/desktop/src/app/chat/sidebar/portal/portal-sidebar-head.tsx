@@ -16,7 +16,7 @@ import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sid
 import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import { $unreadFinishedMarkers, ackAllSessionsRead } from '@/store/session-unread'
 
-import { PortalFilterMenu, usePortalFilterCustomized } from './portal-filter-menu'
+import { PortalFilterMenu, type ProjectFilter, usePortalFilterCustomized } from './portal-filter-menu'
 
 interface PortalSidebarSearch {
   open: boolean
@@ -67,18 +67,23 @@ export function usePortalSidebarSearch(setQuery: (query: string) => void, before
 /** Slim and rows fold the filter into search: the header keeps only the search button, and the
  *  filter rides inside the field it brings out. A narrowed or reordered list keeps the filter in the
  *  header too, so the state that hides chats never hides itself. */
-function useFilterInHeader(searchOpen: boolean): boolean {
+function useFilterInHeader(searchOpen: boolean, project?: ProjectFilter): boolean {
   const condensed = isCondensedSidebarStyle(useStore($portalSidebarStyle))
   const customized = usePortalFilterCustomized()
 
-  return !condensed || (customized && !searchOpen)
+  return !condensed || ((customized || Boolean(project?.label)) && !searchOpen)
+}
+
+interface PortalSidebarHeadProps {
+  project?: ProjectFilter
+  search: PortalSidebarSearch
 }
 
 /** The chats column header (HADESK-265): "Chats" heading (brand lives in the Global Nav Sidebar),
  *  with filter & search controls at the end. */
-export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
+export function PortalSidebarHead({ project, search }: PortalSidebarHeadProps) {
   const { t } = useI18n()
-  const filterInHeader = useFilterInHeader(search.open)
+  const filterInHeader = useFilterInHeader(search.open, project)
   const hasUnreadFinished = useStoreSelector($unreadFinishedSessionIds, ids => ids.length > 0)
   const hasPersistedMarkers = useStoreSelector($unreadFinishedMarkers, markers =>
     Object.values(markers).some(ids => ids.length > 0)
@@ -107,7 +112,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
             </Button>
           </Tip>
         ) : null}
-        {filterInHeader && <PortalFilterMenu />}
+        {filterInHeader && <PortalFilterMenu project={project} />}
         <Tip label={t.sidebar.searchAria}>
           <Button
             aria-controls={search.open ? search.id : undefined}
@@ -128,6 +133,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
 }
 
 interface PortalSidebarSearchFieldProps {
+  project?: ProjectFilter
   search: PortalSidebarSearch
   query: string
   pending: boolean
@@ -138,7 +144,7 @@ interface PortalSidebarSearchFieldProps {
  *  fill — the shortcut's keycaps at its end while it rests. Held in New chat's own place, so the
  *  sections under it never move when it comes out or goes away. Escape on an empty field puts it
  *  away, back on its button. */
-export function PortalSidebarSearchField({ search, query, pending, onChange }: PortalSidebarSearchFieldProps) {
+export function PortalSidebarSearchField({ project, search, query, pending, onChange }: PortalSidebarSearchFieldProps) {
   const { t } = useI18n()
   const bindings = useStore($bindings)
   // The keycaps name the shortcut while the field rests; typing hands the end of the row to Clear.
@@ -182,7 +188,7 @@ export function PortalSidebarSearchField({ search, query, pending, onChange }: P
             {shortcut && (
               <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
             )}
-            {filterInField && <PortalFilterMenu />}
+            {filterInField && <PortalFilterMenu project={project} />}
           </>
         }
         value={query}

@@ -251,6 +251,29 @@
   flex: 1;
 }
 
+/* The list of projects beside the Filters menu's Project line: only its rows scroll, under the field. This
+   outranks the redesign's rule for every menu (portal-floating.css), by which it would grow to the window's
+   height, scroll the field away and, on a phone, go by the room left beside the menu instead of the window. */
+:root[data-shell='portal'] .portal-inbox-projects[data-slot='dropdown-menu-sub-content'] {
+  display: flex;
+  width: 18rem;
+  max-width: calc(100vw / var(--browser-ui-scale, 1) - 1rem);
+  max-height: min(20rem, calc(100dvh / var(--browser-ui-scale, 1) - 1rem));
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+:root[data-shell='portal'] .portal-inbox-projects > [data-slot='dropdown-menu-separator'] {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+/* Its text starts where the rows' does. */
+.portal-inbox-projects > [data-slot='dropdown-menu-search'] {
+  padding: 0.5rem 0.875rem;
+}
+
 .portal-inbox-agent {
   display: flex;
   width: 100%;

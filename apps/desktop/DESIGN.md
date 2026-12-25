@@ -406,6 +406,18 @@ one verb and ×. It stands in the place of New chat, or of the search field, at 
 (`--portal-row-panel`), and nothing under it moves. In the narrowest sidebars the verb drops its icon and
 the count's words, never its number, end in an ellipsis.
 
+That list narrows to one project at a time. The Filters menu gives it one line, the first, which ends in the
+project's name or All, so the menu is as tall and as wide with 240 projects as with one; the projects are in
+a list beside that line, 18rem wide and at most 20rem high. All projects leads it, then the chosen one, the
+ones with a loaded chat by the latest, the others by name and the settled ones, tagged; the order is taken as
+the list opens and no row moves until it closes. Names wrap and are never cut, and two of one name say whose
+they are on a second line in meta size. From 8 projects on a search field stays over the scrolling rows and
+has the caret however the list was opened, except by a tap, where the on-screen keyboard would cover it; the
+first match wears the highlight and is what Enter takes. A choice closes both menus. While a project is
+chosen the Filters button is active and names it, in the header on slim and rows as for any filter, and a
+strip over the chats says which it is, counts them once the first page is in (skeletons until then) and clears
+it with ×. Reset to defaults and the summary bar are for order and status, and leave the project alone.
+
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
