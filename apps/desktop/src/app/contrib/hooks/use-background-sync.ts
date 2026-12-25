@@ -65,7 +65,12 @@ import {
   setCurrentCwd
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { matchesLiveSnapshot, ownsParkedReconnect, parkedReconnectOwners } from '@/store/session-live-source'
+import {
+  matchesLiveSnapshot,
+  matchesParkedReconnect,
+  ownsParkedReconnect,
+  parkedReconnectOwners
+} from '@/store/session-live-source'
 import {
   requestForSessionProfile,
   type SessionOwnerRoute,
@@ -77,7 +82,6 @@ import {
   $sessionStates,
   $sessionTiles,
   confirmReconnectSettlesExcept,
-  matchesParkedReconnect,
   noteSessionEvent,
   type ParkedReconnect,
   parkedReconnects,
@@ -95,6 +99,7 @@ import {
   todosForHydration
 } from '@/store/todos'
 import { createTranscriptTailRefresh } from '@/store/transcript-tail'
+import { noteParkedTurnsAsked, noteSilentTurnChecked, refusalSettlesParked } from '@/store/unanswered-turns'
 
 import type { ClientSessionState } from '../../types'
 import { type DispatchedSessionRpcOwner, dispatchedSessionRpcOwner, sessionRpcOwner } from '../session-rpc-dispatcher'
@@ -910,7 +915,7 @@ export function isTypingBurstActive(nowMs = Date.now()): boolean {
   return nowMs - lastRendererInputAt < TYPING_BURST_QUIET_MS
 }
 
-function remainingTypingQuietMs(nowMs: number): number {
+export function remainingTypingQuietMs(nowMs: number): number {
   return Math.max(0, TYPING_BURST_QUIET_MS - (nowMs - lastRendererInputAt))
 }
 
@@ -1170,43 +1175,24 @@ export function rehydrateLiveSessionStatuses(
 
 /** Ask a backend this window is not polling about the turns a reconnect parked
  *  for it. Only those: a row painted from its other turns would have no later
- *  poll to clear it. Resolves to whether it answered. */
-async function settleParkedTurns(
-  owner: SessionOwnerRoute | string,
-  requestGateway: GatewayRequester
-): Promise<boolean> {
+ *  poll to clear it. */
+async function settleParkedTurns(owner: SessionOwnerRoute | string, requestGateway: GatewayRequester): Promise<void> {
   const { connectionId, profile } = typeof owner === 'string' ? { connectionId: null, profile: owner } : owner
   const stateAtRequest = $sessionStates.get()
   const askedFor = new Set(parkedReconnects.values())
   const answer = await readLiveList(requestForSessionProfile(owner, requestGateway, 'session.active_list'))
+  const said = answer !== null && (!answer.refused || refusalSettlesParked())
 
-  if (answer) {
+  if (answer && said) {
     rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor)
   }
 
-  return answer !== null
+  noteParkedTurnsAsked(parkedFor(connectionId, profile, askedFor), said)
 }
 
-// A gateway whose socket came back parks its own turns for the Inbox (`deferredReconcile`). Asked again and
-// still unreachable this long after, it was removed, signed out or parked: nobody will say how they ended.
-const PARKED_OWNER_PATIENCE_MS = 60_000
-// When each backend first left such an ask unanswered; its answer forgets it.
-const unansweredParkedSince = new Map<string, number>()
-
-/** Let a backend's own parked turns go once it has stayed unreachable for `PARKED_OWNER_PATIENCE_MS`: the dot
- *  lights, as it does at once without the Inbox, and no chat waits in Working for an answer that cannot come. */
-function noteParkedOwnerAsked(scope: string, answered: boolean, nowMs = Date.now()): void {
-  const since = unansweredParkedSince.get(scope) ?? nowMs
-
-  if (answered) {
-    unansweredParkedSince.delete(scope)
-  } else if (nowMs - since < PARKED_OWNER_PATIENCE_MS) {
-    unansweredParkedSince.set(scope, since)
-  } else {
-    unansweredParkedSince.delete(scope)
-    confirmReconnectSettlesExcept(new Set(), parked => parked.scoped && ownsParkedReconnect(scope)(parked))
-    $parkedReconnectsAnsweredTick.set($parkedReconnectsAnsweredTick.get() + 1)
-  }
+/** The turns among `parked` that the live list of one backend answers for. */
+function parkedFor(connectionId: null | string, profile: string, parked: Iterable<ParkedReconnect>): ParkedReconnect[] {
+  return [...parked].filter(ownsParkedReconnect(registryBackendScopeKey(connectionId, profile)))
 }
 
 /** The backend a live-status read is for: the owner captured at dispatch time (the dispatcher can probe unlisted
@@ -1267,7 +1253,6 @@ async function liveStatusParams(activeGatewayProfile: string): Promise<Record<st
  *  only reap runtimes that no longer exist. */
 export function resetLiveRuntimeTracking(): void {
   liveRuntimeIdsByScope.clear()
-  unansweredParkedSince.clear()
 }
 
 interface BackgroundSyncParams {
@@ -1573,6 +1558,7 @@ export function useBackgroundSync({
   useEffect(
     () =>
       setLiveTurnBackend({
+        onVerdict: noteSilentTurnChecked,
         request: requestGateway,
         refreshTranscript: (runtimeSessionId, storedSessionId) =>
           hydrateStoredSessionTranscript({
@@ -1678,10 +1664,7 @@ export function useBackgroundSync({
       for (const [scope, owner] of parkedReconnectOwners()) {
         if (scope !== polled && !askingParked.has(scope)) {
           askingParked.add(scope)
-          void settleParkedTurns(owner, requestGateway)
-            .catch(() => false)
-            .then(answered => noteParkedOwnerAsked(scope, answered))
-            .finally(() => askingParked.delete(scope))
+          void settleParkedTurns(owner, requestGateway).finally(() => askingParked.delete(scope))
         }
       }
     }
@@ -1706,6 +1689,7 @@ export function useBackgroundSync({
 
       inFlight = true
       const stateAtRequest = $sessionStates.get()
+      const parkedAtRequest = [...parkedReconnects.values()]
       let polled: string | undefined
 
       try {
@@ -1723,11 +1707,16 @@ export function useBackgroundSync({
 
           // A refusal leaves the sidebar as it was — except completions the reconnect
           // reconcile parked for this gateway: they light now (the pre-#113029
-          // behaviour) rather than never.
-          if (answer) {
+          // behaviour) rather than never. The Inbox takes a refusal for no answer.
+          const said = answer !== null && (!answer.refused || refusalSettlesParked())
+
+          if (answer && said) {
             const askedFor = answer.refused ? new Set(parkedReconnects.values()) : undefined
             rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor)
           }
+
+          // This poll is the ask for the polled backend's own parked turns: nothing else asks it.
+          noteParkedTurnsAsked(parkedFor(connectionId, profile, parkedAtRequest), said)
         }
       } catch {
         // The route lookup failed, so no gateway was asked. The next poll retries.

@@ -7,6 +7,7 @@ import { $parkedReconnectsAnsweredTick } from './reconnect-scope'
 import { $sessions, lineageAliases } from './session'
 import { $sessionDotStateById } from './session-dot-state'
 import { $deferringReconcileUnread, parkedReconnects } from './session-states'
+import { wasLetGo } from './unanswered-turns'
 
 /** Chats in the Working dock, by when their turn started. */
 export const $inboxTurns = atom<ReadonlyMap<string, number>>(new Map())
@@ -25,7 +26,9 @@ export function watchInboxTurns(): () => void {
     const startedAt = Object.fromEntries(
       Object.values($runtimeSignals.get()).map(signal => [signal.storedSessionId, signal.turnStartedAt])
     )
-    const unconfirmed = [...parkedReconnects.keys()].flatMap(id => lineageAliases(id, $sessions.get()))
+    const unconfirmed = [...parkedReconnects].flatMap(([id, parked]) =>
+      wasLetGo(parked) ? [] : lineageAliases(id, $sessions.get())
+    )
     tracker = trackTurns(tracker, $sessionDotStateById.get(), startedAt, Date.now(), unconfirmed)
     const { docked, nextCheckAt } = tracker
     const current = $inboxTurns.get()

@@ -3,8 +3,8 @@ import { atom } from 'nanostores'
 
 import { $inboxSidebar } from './chat-inbox'
 
-/** Ticks once a live-status answer has settled the turns a reconnect parked. One let go in the chat being
- *  read lights no dot, so this is how the Inbox's Working dock (inbox-turns.ts) hears of it. */
+/** Ticks once a live-status answer has settled the turns a reconnect parked, or its absence has let them go
+ *  (unanswered-turns.ts). Neither need light a dot, so this is how the Inbox's Working dock hears of it. */
 export const $parkedReconnectsAnsweredTick = atom(0)
 
 /** Whose retired claims a reconnect parks for a live-status answer instead of counting them ended. `scoped`:

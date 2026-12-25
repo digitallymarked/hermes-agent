@@ -51,6 +51,7 @@ import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from '.
 import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
 import { primaryConnectionForProfile } from './gateway-shared-route'
+import { rekeyInboxOutcomes } from './inbox-outcomes'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
@@ -328,6 +329,8 @@ interface LiveTurnBackend {
   /** Pull the stored transcript for an on-screen session whose turn the
    *  backend reported ended, so a reply that finished there shows up here. */
   refreshTranscript?: (runtimeId: string, storedSessionId: string) => Promise<unknown> | unknown
+  /** Hears each verdict on a silent turn, before it is acted on (store/unanswered-turns.ts). */
+  onVerdict?: (runtimeId: string, verdict: LiveTurnVerdict) => void
 }
 
 let liveTurnBackend: LiveTurnBackend | null = null
@@ -521,6 +524,7 @@ async function onEventSilence(runtimeId: string) {
   }
 
   silentTurnChecks.delete(runtimeId)
+  liveTurnBackend?.onVerdict?.(runtimeId, verdict)
 
   if (verdict !== 'ended') {
     noteSessionEvent(runtimeId)
@@ -774,9 +778,8 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
     // post-reconnect `session.active_list` snapshot confirms the turn is gone
     // (or a re-assert proves it alive). A SCOPED (secondary/background-profile)
     // reconcile lights immediately, unless the Inbox is on (`deferredReconcile`).
-    const scoped = $deferringReconcileUnread.get() === 'scoped'
     if ($deferringReconcileUnread.get() && previous) {
-      unconfirmedReconnectSettles.set(storedId, { runtimeId, scoped, snapshotScope: liveSnapshotScope(previous) })
+      unconfirmedReconnectSettles.set(storedId, { runtimeId, snapshotScope: liveSnapshotScope(previous) })
 
       return
     }
@@ -785,19 +788,13 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
   }
 }
 
-/** A reconnect settle awaiting a list, and which backend's list had reported the turn. `scoped`: its own socket's. */
-export type ParkedReconnect = { runtimeId: string; scoped: boolean; snapshotScope: string | undefined }
+/** A reconnect settle awaiting a list, and which backend's list had reported the turn before it. */
+export type ParkedReconnect = { runtimeId: string; snapshotScope: string | undefined }
 type ParkedOwner = (parked: ParkedReconnect) => boolean
 
 const unconfirmedReconnectSettles = new Map<string, ParkedReconnect>()
 export const parkedReconnects: ReadonlyMap<string, ParkedReconnect> = unconfirmedReconnectSettles
 export const $deferringReconcileUnread = atom<false | 'primary' | 'scoped'>(false)
-
-export function matchesParkedReconnect(runtimeId: string, storedId: string, owns: ParkedOwner): boolean {
-  return [...unconfirmedReconnectSettles].every(
-    ([id, entry]) => (id !== storedId && entry.runtimeId !== runtimeId) || owns(entry)
-  )
-}
 
 /** Confirm the parked turns `owns` claims that are absent from `workingStoredIds`. */
 export function confirmReconnectSettlesExcept(workingStoredIds: ReadonlySet<string>, owns: ParkedOwner) {
@@ -2525,6 +2522,7 @@ export function dropTilesForProfile(
     profile: routeTarget || routeProfile || name
   }
   dropAgentSidebarPreferences(droppedOwner)
+  rekeyInboxOutcomes(droppedOwner)
   dropPortalAgentProjects(droppedOwner)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
 
@@ -2666,6 +2664,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migratePreviewTabsForProfile(from, to)
   migrateBrowserProfilePrefs(from, to)
   migrateAgentSidebarPreferences({ connectionId: null, profile: from }, to)
+  rekeyInboxOutcomes({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   // Redesign projects live under the same agent key: a rename carries them, or the
   // renamed profile opens with an empty project list while the old name keeps them.
   rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })

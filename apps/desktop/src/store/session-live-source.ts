@@ -37,6 +37,14 @@ const parkedSource = ({ runtimeId, snapshotScope }: ParkedReconnect) => liveSour
 
 export const ownsParkedReconnect = (scope: string) => (parked: ParkedReconnect) => ranOn(parkedSource(parked), scope)
 
+export function matchesParkedReconnect(
+  runtimeId: string,
+  storedId: string,
+  owns: (parked: ParkedReconnect) => boolean
+): boolean {
+  return [...parkedReconnects].every(([id, entry]) => (id !== storedId && entry.runtimeId !== runtimeId) || owns(entry))
+}
+
 export function coldLiveSnapshot(runtimeId: string) {
   const state = $sessionStates.get()[runtimeId]
   const scope = state?.busy && liveSnapshotScope(state)

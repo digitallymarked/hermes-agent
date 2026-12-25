@@ -14,6 +14,8 @@ import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds } from '
 import {
   $workingSessionIds,
   clearAllSessionStates,
+  dropTilesForProfile,
+  migrateTilesForProfile,
   publishSessionState,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope
@@ -284,6 +286,40 @@ describe('whose label it is', () => {
 
     expect(label(there)).toBe('failed')
     expect(label(here)).toBeUndefined()
+  })
+})
+
+describe('a profile that goes away or is renamed', () => {
+  const scout = chat('s1', { connection_id: 'local', profile: 'scout' })
+  const elsewhere = chat('s2', { connection_id: 'studio', profile: 'scout' })
+
+  beforeEach(() => {
+    $sessions.set([scout, elsewhere, chat('s3', { connection_id: 'local' })])
+    recordSessionEventScope({ connectionId: 'local', profile: 'scout', session_id: 's1' })
+    recordSessionEventScope({ connectionId: 'studio', profile: 'scout', session_id: 's2' })
+    recordSessionEventScope({ connectionId: 'local', profile: 'default', session_id: 's3' })
+
+    for (const session of ['s1', 's2', 's3']) {
+      emit('message.start', 5, {}, session)
+      emit('message.complete', 5, { status: 'complete', text: 'Done' }, session)
+    }
+  })
+
+  const labels = () => [scout, elsewhere, chat('s3', { connection_id: 'local' })].map(row => label(row))
+
+  it('a removed profile takes its labels with it: a later one of that name has none', () => {
+    expect(labels()).toEqual(['finished', 'finished', 'finished'])
+    dropTilesForProfile('scout')
+
+    // The same name on another gateway, and the other profiles here, keep theirs.
+    expect(labels()).toEqual([undefined, 'finished', 'finished'])
+  })
+
+  it('a renamed profile keeps its labels under the new name', async () => {
+    await migrateTilesForProfile('scout', 'ranger')
+
+    expect(label({ ...scout, profile: 'ranger' })).toBe('finished')
+    expect(labels()).toEqual([undefined, 'finished', 'finished'])
   })
 })
 

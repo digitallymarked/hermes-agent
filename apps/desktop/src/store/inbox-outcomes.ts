@@ -13,6 +13,7 @@ import { persistentAtom } from '@/lib/persisted'
 import { readJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
+import type { AgentSidebarOwner } from './agent-sidebar-preferences'
 import { $inboxSidebar } from './chat-inbox'
 import { $activeGatewayProfile } from './profile'
 import {
@@ -160,6 +161,28 @@ export function noteTurnMissed(missed: Turn & { outcome: null | string | undefin
   // A messaging chat's reply went to its own app, so nobody is owed a label here.
   const told = outcome !== 'interrupted' && !isMessagingCompletion(storedSessionId)
   noteTurnEnded({ ...missed, kind: told ? (outcome === 'failed' ? 'failed' : 'finished') : null })
+}
+
+/** What every record of one agent starts with: a key is `sessionOwnerKey`'s `[connection, profile, id]`. */
+const ownerPrefix = ({ connectionId, profile }: AgentSidebarOwner) =>
+  `${JSON.stringify([connectionId?.trim() || 'local', profile.trim() || 'default']).slice(0, -1)},`
+
+/** A removed profile's records go with it, or a later profile of its name would show them; a renamed one's
+ *  move to the new name (`dropTilesForProfile`, `migrateTilesForProfile`). */
+export function rekeyInboxOutcomes(from: AgentSidebarOwner, to?: AgentSidebarOwner): void {
+  const prefix = ownerPrefix(from)
+  const moved = to && ownerPrefix(to)
+  const entries = Object.entries($inboxOutcomes.get())
+
+  if (entries.some(([key]) => key.startsWith(prefix))) {
+    $inboxOutcomes.set(
+      Object.fromEntries(
+        entries.flatMap(([key, outcome]) =>
+          !key.startsWith(prefix) ? [[key, outcome]] : moved ? [[moved + key.slice(prefix.length), outcome]] : []
+        )
+      )
+    )
+  }
 }
 
 function forget(id: string, owner: SessionOwnerScope = knownOwnerForSession(id)): void {
