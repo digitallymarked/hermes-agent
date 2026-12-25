@@ -6,12 +6,13 @@ import {
   patchPortalProject,
   type PortalProject
 } from '@/store/portal-projects'
-import { refreshSharedProjectAgents, SYNC_TIMEOUT_MS } from '@/store/portal-projects-sync'
+import { SYNC_TIMEOUT_MS } from '@/store/portal-projects-sync'
 
-/** Settle or reopen the project itself; its chats are settled separately. Rejects when the backend did not save it. */
+/** Settle or reopen the project itself, for this agent alone: the agents it is shared with keep it as they
+ *  had it. Its chats are settled separately. Rejects when the backend did not save it. */
 export async function setPortalProjectSettledSynced(
   owner: AgentSidebarOwner,
-  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
+  project: Pick<PortalProject, 'backend' | 'id'>,
   settled: boolean
 ): Promise<void> {
   if (!project.backend) {
@@ -32,11 +33,5 @@ export async function setPortalProjectSettledSynced(
 
   if (payload?.projects) {
     mergeBackendPortalProjects(owner, payload.projects)
-  }
-
-  const sharedAgents = project.agents ?? []
-
-  if (sharedAgents.length > 1) {
-    refreshSharedProjectAgents(owner, sharedAgents)
   }
 }

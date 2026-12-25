@@ -41,7 +41,8 @@ class ProjectInfo(Result):
     board_slug: str | None = None
     primary_path: str | None = None
     archived: bool = False
-    #: When the user settled the project (epoch seconds); null when not. A chat active after it brings the project back.
+    #: When the agent asked settled the project (epoch seconds); null when it has not, whatever the other agents
+    #: sharing it did. A chat active after it brings the project back.
     settled_at: float | None = None
     created_at: int
     folders: list[ProjectFolder] = Field(default_factory=list)

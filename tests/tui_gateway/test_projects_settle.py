@@ -57,12 +57,35 @@ def test_settling_an_unknown_project_is_refused():
     assert server._methods["projects.settle"](1, {"id": "nope"})["error"]["code"] == 5062
 
 
-def test_a_store_from_before_settling_gains_the_mark_and_keeps_its_projects(tmp_path):
+def test_an_agent_settling_a_shared_project_leaves_it_open_for_the_other_agent(isolated_home, tmp_path, monkeypatch):
+    worker = isolated_home / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    (worker / "config.yaml").write_text("{}\n", encoding="utf-8")
+    pid = _call("projects.create", {
+        "name": "Shared", "folders": [str(tmp_path / "shared")], "agents": ["default", "worker"]})["project"]["id"]
+    settled_at = _listed(_call("projects.settle", {"id": pid}), pid)["settled_at"]
+
+    monkeypatch.setenv("HERMES_HOME", str(worker))
+    assert _listed(_call("projects.list", {}), pid)["settled_at"] is None
+    # The other agent settles it too, a chat of its own is still running, and the app takes the mark back.
+    _call("projects.settle", {"id": pid})
+    assert _listed(_call("projects.settle", {"id": pid, "reopen": True}), pid)["settled_at"] is None
+
+    monkeypatch.setenv("HERMES_HOME", str(isolated_home))
+    assert _listed(_call("projects.list", {}), pid)["settled_at"] == settled_at
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["one agent's store", "a store shared by agents"])
+def test_a_store_from_before_settling_gains_the_mark_and_keeps_its_projects(tmp_path, shared):
     path = tmp_path / "old.db"
     with sqlite3.connect(path) as old:
         old.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,"
                     " description TEXT, created_at INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0)")
         old.execute("INSERT INTO projects VALUES ('p_1', 'site', 'Site', NULL, 1, 0)")
+        if shared:
+            old.execute("CREATE TABLE project_agents (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,"
+                        " profile TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (project_id, profile))")
+            old.execute("INSERT INTO project_agents VALUES ('p_1', 'default', 1)")
     old.close()
 
     with pdb.connect_closing(path) as conn:

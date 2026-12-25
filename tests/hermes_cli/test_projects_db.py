@@ -451,6 +451,100 @@ def test_legacy_profile_import_keeps_a_project_settled(tmp_path, monkeypatch):
 
     with pdb.connect_closing(db_path=root / "projects.db", profile="work") as conn:
         assert pdb.get_project(conn, pid, profile="work").settled_at == settled_at
+        # CONTRACT: the imported mark is that agent's own; an agent the project is then shared with has it open.
+        pdb.set_project_agents(conn, pid, ["work", "ops"], profile="work")
+        assert pdb.get_project(conn, pid, profile="ops").settled_at is None
+
+
+def test_each_agent_settles_a_shared_project_on_its_own(tmp_path, monkeypatch):
+    _host(tmp_path, monkeypatch)
+    with pdb.connect_closing() as conn:
+        pid = pdb.create_project(conn, name="Shared", folders=["/shared"], agents=["work", "ops"], profile="work")
+        pdb.settle_project(conn, pid, profile="work")
+        settled_at = pdb.get_project(conn, pid, profile="work").settled_at
+        assert settled_at is not None
+        # CONTRACT: the project stays open for the agent that did not settle it.
+        assert pdb.get_project(conn, pid, profile="ops").settled_at is None
+
+        # The other agent settles it and takes that back: its Undo, or a settle one of its running chats refused.
+        pdb.settle_project(conn, pid, profile="ops")
+        pdb.reopen_project(conn, pid, profile="ops")
+
+        # CONTRACT: the first agent's mark is untouched, so the chats it settled with the project still go with it.
+        assert pdb.get_project(conn, pid, profile="work").settled_at == settled_at
+        assert pdb.get_project(conn, pid, profile="ops").settled_at is None
+
+
+def test_a_renamed_agent_keeps_its_projects_settled(tmp_path, monkeypatch):
+    root = _host(tmp_path, monkeypatch)
+    with pdb.connect_closing() as conn:
+        pid = pdb.create_project(conn, name="Shared", folders=["/shared"], agents=["work", "ops"], profile="work")
+        pdb.settle_project(conn, pid, profile="work")
+        settled_at = pdb.get_project(conn, pid, profile="work").settled_at
+
+    (root / "profiles" / "renamed").mkdir()
+    pdb.rename_profile_agents("work", "renamed")
+
+    with pdb.connect_closing() as conn:
+        assert pdb.get_project(conn, pid, profile="renamed").settled_at == settled_at
+        assert pdb.get_project(conn, pid, profile="ops").settled_at is None
+
+
+def test_an_agent_that_leaves_a_project_takes_only_its_own_mark(tmp_path, monkeypatch):
+    _host(tmp_path, monkeypatch)
+    with pdb.connect_closing() as conn:
+        pid = pdb.create_project(conn, name="Shared", folders=["/shared"], agents=["default", "work", "ops"])
+        for agent in ("default", "work"):
+            pdb.settle_project(conn, pid, profile=agent)
+
+        pdb.set_project_agents(conn, pid, ["default", "ops"])
+        pdb.set_project_agents(conn, pid, ["default", "work", "ops"])
+
+        # CONTRACT: an agent that gets the project back finds it open; the agents that kept it see what they left.
+        assert pdb.get_project(conn, pid, profile="work").settled_at is None
+        assert pdb.get_project(conn, pid, profile="ops").settled_at is None
+        assert pdb.get_project(conn, pid).settled_at is not None
+
+
+def test_a_deleted_agent_leaves_the_project_as_the_others_had_it(tmp_path, monkeypatch):
+    _host(tmp_path, monkeypatch)
+    with pdb.connect_closing() as conn:
+        pid = pdb.create_project(conn, name="Shared", folders=["/shared"], agents=["work", "ops"], profile="work")
+        pdb.settle_project(conn, pid, profile="work")
+
+    pdb.detach_profile("work")
+
+    with pdb.connect_closing() as conn:
+        assert pdb.get_project(conn, pid, profile="ops").settled_at is None
+
+
+def test_a_mark_an_earlier_build_left_on_the_shared_row_is_ignored(tmp_path, monkeypatch):
+    """Settling was once one mark on the project's own row, for every agent at once. A store that still has
+    that column opens, reads and writes as any other; the old mark settles the project for nobody."""
+    import sqlite3
+    from contextlib import closing
+
+    root = _host(tmp_path, monkeypatch)
+    with pdb.connect_closing() as conn:
+        pid = pdb.create_project(conn, name="Shared", folders=["/shared"], agents=["default", "work"])
+    with closing(sqlite3.connect(root / "projects.db")) as old:
+        if "settled_at" not in {column[1] for column in old.execute("PRAGMA table_info(projects)")}:
+            old.execute("ALTER TABLE projects ADD COLUMN settled_at REAL")
+        old.execute("UPDATE projects SET settled_at = 5.0")
+        old.commit()
+
+    with pdb.connect_closing() as conn:
+        assert [p.settled_at for agent in ("default", "work") for p in pdb.list_projects(conn, profile=agent)] == [None, None]
+        pdb.settle_project(conn, pid, profile="work")
+        assert pdb.get_project(conn, pid).settled_at is None
+        assert pdb.get_project(conn, pid, profile="work").settled_at > 5.0
+        added = pdb.create_project(conn, name="Added", folders=["/added"])
+        assert pdb.get_project(conn, added).settled_at is None
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    pdb.clone_profile_projects(root, staging, keep_ids=True)
+    with pdb.connect_closing(db_path=staging / "projects.db", migrate=False) as staged:
+        assert {p.name: p.settled_at for p in pdb.list_projects(staged)} == {"Shared": None, "Added": None}
 
 
 @pytest.mark.parametrize("keep_ids", [False, True])

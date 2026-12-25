@@ -109,30 +109,19 @@ describe('setPortalProjectSettledSynced', () => {
   it.each([
     ['settling', true, 50],
     ['reopening', false, null]
-  ])('%s a shared project reads it again for the agents it is shared with', async (_name, settled, settledAt) => {
+  ])('%s a shared project changes it for this agent alone', async (_name, settled, settledAt) => {
     mergeBackendPortalProjects(owner, listed(settled ? null : 50).projects)
     requestGatewayForAgent.mockResolvedValue(listed(settledAt))
 
     await setPortalProjectSettledSynced(owner, project(['default', 'ops']), settled)
+    // Let a read for another agent, if one were started, reach the gateway.
+    await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects[0].settledAt).toBe(settledAt ?? undefined)
-    await vi.waitFor(() =>
-      expect(requestGatewayForAgent).toHaveBeenCalledWith(
-        'ham',
-        'ops',
-        'projects.list',
-        { profile: 'ops' },
-        expect.anything()
-      )
-    )
-  })
-
-  it('reads nothing again for a project of one agent', async () => {
-    requestGatewayForAgent.mockResolvedValue({ projects: [] })
-
-    await setPortalProjectSettledSynced(owner, project(['default']), true)
-
-    expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+    // The mark is this agent's own: the agents the project is shared with have nothing new to read.
+    expect(requestGatewayForAgent.mock.calls.map(call => call.slice(0, 3))).toEqual([
+      ['ham', 'default', 'projects.settle']
+    ])
   })
 })
 
