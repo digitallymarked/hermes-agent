@@ -111,6 +111,7 @@ import {
   setSessionsLoading
 } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
+import { parkedReconnectScopes, watchLiveTurns } from '@/store/session-live-source'
 import {
   $attentionSessionIds,
   $sessionOwnerHoldRevision,
@@ -1568,7 +1569,7 @@ export function useGatewayBoot({
     }
 
     const recomputeKeptGateways = () => {
-      const keep = new Set([...liveWorkScopes(), ...foregroundSessionScopes()])
+      const keep = new Set([...liveWorkScopes(), ...parkedReconnectScopes(), ...foregroundSessionScopes()])
 
       for (const scope of openTileGatewayScopes()) {
         keep.add(scope)
@@ -1588,7 +1589,7 @@ export function useGatewayBoot({
     // its viewers); only this recompute tick remains.
     const pruneTimer = setInterval(() => recomputeKeptGateways(), 60_000)
 
-    const offWorking = $workingSessionIds.subscribe(() => recomputeKeptGateways())
+    const offWorking = watchLiveTurns(() => recomputeKeptGateways())
     const offAttention = $attentionSessionIds.subscribe(() => recomputeKeptGateways())
     const offActiveSession = $activeSessionId.subscribe(() => recomputeKeptGateways())
     const offSessionTiles = $sessionTiles.subscribe(() => recomputeKeptGateways())

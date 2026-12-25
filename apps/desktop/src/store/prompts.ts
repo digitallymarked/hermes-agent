@@ -1,6 +1,6 @@
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
-import { $inboxSidebar } from './chat-inbox'
+import { $inboxShowing } from './chat-inbox'
 import { $clarifyRequest, $clarifyRequests } from './clarify'
 import { $deviceConsents, dropDeviceConsents } from './device-consents'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
@@ -555,7 +555,7 @@ $sessionsAsking.listen(next => {
   const answered = [...asking].filter(id => id && !next.has(id) && !$clarifyRequests.get()[id])
   asking = next
 
-  if ($inboxSidebar.get()) {
+  if ($inboxShowing.get()) {
     answered.forEach(id => writeSessionState(id, state => (state.needsInput ? { ...state, needsInput: false } : state)))
   }
 })

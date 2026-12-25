@@ -4333,6 +4333,7 @@
     "redesign.portalSettle.leftFailed",
     "redesign.portalSettle.leftLive",
     "redesign.portalSettle.leftPinned",
+    "redesign.portalSettle.messagingUnchecked",
     "redesign.portalSettle.needsAnswer",
     "redesign.portalSettle.nothingSettled",
     "redesign.portalSettle.projectStays",

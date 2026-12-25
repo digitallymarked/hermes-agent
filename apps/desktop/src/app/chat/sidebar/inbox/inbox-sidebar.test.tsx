@@ -16,7 +16,7 @@ import { $pinnedSessionIds, setSidebarOrdering } from '@/store/layout'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { $freshSessionRequest, $newChatProfile, $profiles } from '@/store/profile'
-import { $gatewayState, $sessions, $sessionsLoading } from '@/store/session'
+import { $gatewayState, $messagingSessions, $sessions, $sessionsLoading } from '@/store/session'
 import { $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
@@ -176,6 +176,7 @@ beforeEach(() => {
   $profiles.set([{ name: 'default', is_default: true }, { name: 'scout' }] as typeof $profiles.value)
   $gatewayState.set('idle')
   $sessions.set(chats)
+  $messagingSessions.set([])
   $sessionsLoading.set(false)
   shelve()
   shelfReads = 0
@@ -653,6 +654,20 @@ it('settling a project leaves alone a chat settled before it, and Undo does not 
   expect(settled.mock.calls.every(([, value]) => value === false)).toBe(true)
 })
 
+it('settling a project takes its chats that a search hides, but not the ones settled before', async () => {
+  $sessions.set([...chats, chat('gone', 'Settled a moment ago', 150, { project_id: 'web' })])
+  $messagingSessions.set([chat('phone', 'From the phone', 250, { project_id: 'web', source: 'telegram' })])
+  shelve(done(chat('gone', 'Settled a moment ago', 150), 900))
+  mount()
+  act(() => $inboxProjects.set([web]))
+  searchFor('header')
+  await waitFor(() => expect(titlesIn(list())).toEqual(['Fix the header']))
+  fireEvent.click(within(region('Website')!).getByRole('button', { name: 'Settle project: Website' }))
+
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+  expect(settled.mock.calls.map(([id]) => id).sort()).toEqual(['header', 'notes', 'phone'])
+})
+
 // ── Day separators ──────────────────────────────────────────────────────────────────────────────
 
 const seconds = (...parts: [number, number, number, number?, number?, number?]) => new Date(...parts).getTime() / 1000
@@ -981,6 +996,37 @@ it('settling a shared project from its header settles it for each agent, with on
   await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'notes', 'research']))
   expect(settles().map(([profile, , params]) => [profile, Boolean(params.reopen)])).toEqual([
     ['default', true],
+    ['scout', true]
+  ])
+})
+
+it('settling a shared project that one of its agents settled before leaves that agent’s copy as it was', async () => {
+  shareWebsite()
+  const { projects, sessionProject } = $portalAgentProjects.get()[defaultKey]
+  $portalAgentProjects.set({
+    ...$portalAgentProjects.get(),
+    [defaultKey]: { projects: [{ ...projects[0], settledAt: 600 }, projects[1]], sessionProject }
+  })
+  $sessions.set([chats[0], chats[3]])
+  shelve(done(chats[1], 900), done(chats[2], 900))
+  const asked: [profile: unknown, reopen: boolean][] = []
+  gateway.request = async (_connectionId, profile, method, params) => {
+    if (method === 'projects.settle') {
+      asked.push([profile, Boolean((params as { reopen?: boolean }).reopen)])
+    }
+
+    return {}
+  }
+  mount()
+  act(() => $inboxProjects.set([web]))
+  fireEvent.click(within(region('Website')!).getByRole('button', { name: 'Settle project: Website' }))
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+  act(() => $notifications.get()[0].action!.onClick())
+  await waitFor(() => expect(settledCalls(false)).toEqual(['research']))
+
+  expect(settledCalls(true)).toEqual(['research'])
+  expect(asked).toEqual([
+    ['scout', false],
     ['scout', true]
   ])
 })

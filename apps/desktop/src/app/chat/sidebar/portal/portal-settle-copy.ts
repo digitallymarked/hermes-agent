@@ -24,6 +24,8 @@ export interface PortalSettleCopy {
   leftLive: (count: number) => string
   leftPinned: (count: number) => string
   leftFailed: (count: number) => string
+  /** Follows `settledProject` when the project's messaging chats could not be listed. */
+  messagingUnchecked: string
   refusedOne: (title: string) => string
   reopenFailed: (count: number) => string
   undo: string
@@ -53,6 +55,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `${count} still running or waiting for you.`,
     leftPinned: count => `${count} pinned, left as is.`,
     leftFailed: count => `${count} could not be settled. Try again.`,
+    messagingUnchecked: 'Its messaging chats could not be checked, so some may still be open.',
     refusedOne: title => `“${title}” is still running or waiting for you.`,
     reopenFailed: count => `${count} could not be reopened. Try again.`,
     undo: 'Undo',
@@ -80,6 +83,8 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `Laufen noch oder warten auf dich: ${count}.`,
     leftPinned: count => `Angeheftet, unverändert: ${count}.`,
     leftFailed: count => `Nicht abgeschlossen: ${count}. Versuche es erneut.`,
+    messagingUnchecked:
+      'Die zugehörigen Messaging-Chats konnten nicht geprüft werden, einige sind vielleicht noch offen.',
     refusedOne: title => `„${title}“ läuft noch oder wartet auf dich.`,
     reopenFailed: count => `Nicht wieder geöffnet: ${count}. Versuche es erneut.`,
     undo: 'Rückgängig',
@@ -106,6 +111,8 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `Encore en cours ou en attente de votre réponse : ${count}.`,
     leftPinned: count => `Épinglés, laissés tels quels : ${count}.`,
     leftFailed: count => `Échecs du classement : ${count}. Réessayez.`,
+    messagingUnchecked:
+      'Ses discussions de messagerie n’ont pas pu être vérifiées, certaines sont peut-être encore ouvertes.',
     refusedOne: title => `« ${title} » est encore en cours ou attend votre réponse.`,
     reopenFailed: count => `Échecs de la réouverture : ${count}. Réessayez.`,
     undo: 'Annuler',
@@ -133,6 +140,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `Aún en curso o a la espera de tu respuesta: ${count}.`,
     leftPinned: count => `Fijados, sin cambios: ${count}.`,
     leftFailed: count => `No se pudieron terminar: ${count}. Inténtalo de nuevo.`,
+    messagingUnchecked: 'No se pudieron comprobar sus chats de mensajería; puede que algunos sigan abiertos.',
     refusedOne: title => `«${title}» sigue en curso o espera tu respuesta.`,
     reopenFailed: count => `No se pudieron reabrir: ${count}. Inténtalo de nuevo.`,
     undo: 'Deshacer',
@@ -160,6 +168,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `実行中または回答待ち: ${count} 件。`,
     leftPinned: count => `ピン留めのため変更なし: ${count} 件。`,
     leftFailed: count => `完了にできませんでした: ${count} 件。もう一度お試しください。`,
+    messagingUnchecked: 'メッセージングチャットを確認できなかったため、未完了のものが残っている可能性があります。',
     refusedOne: title => `「${title}」は実行中か、回答を待っています。`,
     reopenFailed: count => `再開できませんでした: ${count} 件。もう一度お試しください。`,
     undo: '元に戻す',
@@ -187,6 +196,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `${count} 个仍在运行或等待你的回答。`,
     leftPinned: count => `${count} 个已置顶，保持不变。`,
     leftFailed: count => `${count} 个未能完结，请重试。`,
+    messagingUnchecked: '无法检查它的消息应用对话，其中可能仍有未完结的。',
     refusedOne: title => `“${title}”仍在运行或等待你的回答。`,
     reopenFailed: count => `${count} 个未能重新打开，请重试。`,
     undo: '撤销',
@@ -214,6 +224,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `${count} 個仍在執行或等待你的回答。`,
     leftPinned: count => `${count} 個已釘選，保持不變。`,
     leftFailed: count => `${count} 個未能完結，請重試。`,
+    messagingUnchecked: '無法檢查它的訊息應用對話，其中可能仍有未完結的。',
     refusedOne: title => `「${title}」仍在執行或等待你的回答。`,
     reopenFailed: count => `${count} 個未能重新開啟，請重試。`,
     undo: '復原',
@@ -241,6 +252,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `Ещё выполняются или ждут ответа: ${count}.`,
     leftPinned: count => `Закреплены, без изменений: ${count}.`,
     leftFailed: count => `Не удалось завершить: ${count}. Повторите попытку.`,
+    messagingUnchecked: 'Не удалось проверить его чаты из мессенджеров: некоторые могли остаться открытыми.',
     refusedOne: title => `Чат «${title}» ещё выполняется или ждёт вашего ответа.`,
     reopenFailed: count => `Не удалось открыть снова: ${count}. Повторите попытку.`,
     undo: 'Отменить',
@@ -268,6 +280,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     leftLive: count => `قيد التشغيل أو بانتظارك: ${count}.`,
     leftPinned: count => `مثبّتة وبقيت كما هي: ${count}.`,
     leftFailed: count => `تعذّر إنهاء: ${count}. حاول مرة أخرى.`,
+    messagingUnchecked: 'تعذّر التحقق من محادثات المراسلة الخاصة به، وقد يظل بعضها مفتوحًا.',
     refusedOne: title => `«${title}» لا تزال قيد التشغيل أو بانتظارك.`,
     reopenFailed: count => `تعذّرت إعادة فتح: ${count}. حاول مرة أخرى.`,
     undo: 'تراجع',

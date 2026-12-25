@@ -13,7 +13,7 @@ import { canonicalizeCombo } from '@/lib/keybinds/combo'
 import { persistStore } from '@/lib/persist-store'
 import { arraysEqual, persistString, storedString, type WriteOptions } from '@/lib/storage'
 
-import { $inboxCanSettle, $inboxSidebar } from './chat-inbox'
+import { $inboxCanSettle, $inboxShowing } from './chat-inbox'
 import { $portalPreferred, $portalShell } from './shell-variant'
 import { $profileRailAvailable } from './statusbar-strip'
 
@@ -139,10 +139,7 @@ declareKeybindAvailability('agents.new', $portalPreferred)
 declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal => !portal))
 // The settle shortcuts act on the Inbox's list; with the sidebar by agent, or against gateways that cannot
 // settle, their chords are left alone.
-const $inboxSettles = computed(
-  [$portalShell, $inboxSidebar, $inboxCanSettle],
-  (portal, inbox, settles) => portal && inbox && settles
-)
+const $inboxSettles = computed([$inboxShowing, $inboxCanSettle], (showing, settles) => showing && settles)
 declareKeybindAvailability('session.settle', $inboxSettles)
 declareKeybindAvailability('session.undoSettle', $inboxSettles)
 

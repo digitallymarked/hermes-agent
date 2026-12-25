@@ -8,12 +8,14 @@
 import { atom, computed, onMount } from 'nanostores'
 
 import { $apiRequestLocalMode, $apiRequestScope, ambientOwnerConnectionId } from '@/api/client'
-import { listAllProfileSessions, setSessionSettledRemote } from '@/api/sessions'
+import { listAllProfileSessions, type SessionSourceFilter, setSessionSettledRemote } from '@/api/sessions'
 import { sessionOwnerKey } from '@/app/chat/sidebar/simplified-session-identity'
 import { reconcileCoveredSlicePage } from '@/app/session/hooks/session-list-refresh-coverage'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { isMessagingSource, LOCAL_SESSION_SOURCE_IDS } from '@/lib/session-source'
 import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
+import type { AgentSidebarOwner } from './agent-sidebar-preferences'
 import { gatewayRouteState } from './gateway'
 import { $sessionListProfileScope, sidebarProfileForScope } from './profile'
 import { $messagingSessions, $sessions, setSessions } from './session'
@@ -22,6 +24,11 @@ import { $sessionDotStateById, hasLiveTurn } from './session-dot-state'
 /** The shelf's page: the backend's page cap. Older chats load a page at a time. */
 const SHELF_LIMIT = 500
 const WRITE_CONCURRENCY = 6
+const SETTLED_CHATS: SessionSourceFilter = { settled: 'only' }
+const OPEN_MESSAGING_CHATS: SessionSourceFilter = {
+  excludeSources: ['cron', ...LOCAL_SESSION_SOURCE_IDS],
+  settled: 'exclude'
+}
 
 const activityOf = (row: SessionInfo) => row.last_active || row.started_at || 0
 /** A chat's identity here: its id is unique only to its connection and profile. */
@@ -184,9 +191,9 @@ let writes = 0
 let loads = 0
 let wanted = SHELF_LIMIT
 
-/** The first `want` settled chats of a scope in the backend's order, a page at a time, and whose chats the
- *  answer left out: the gateways it did not reach and the profiles it failed to read. */
-async function readSettled(scope: string, want: number) {
+/** The first `want` chats of a scope that `filter` lists, in the backend's order, a page at a time, and whose
+ *  chats the answer left out: the gateways it did not reach and the profiles it failed to read. */
+async function readChats(filter: SessionSourceFilter, scope: string, want: number) {
   const rows = new Map<string, SessionInfo>()
   const errors: NonNullable<PaginatedSessions['errors']> = []
   const uncovered = new Set<string>()
@@ -198,7 +205,7 @@ async function readSettled(scope: string, want: number) {
       'exclude',
       'recent',
       sidebarProfileForScope(scope),
-      { settled: 'only' },
+      filter,
       offset
     )
 
@@ -225,7 +232,7 @@ export async function loadSettledSessions(): Promise<void> {
 
   try {
     // One row past the page says whether there is more without trusting a merged total.
-    const { errors, rows, uncovered } = await readSettled(scope, want + 1)
+    const { errors, rows, uncovered } = await readChats(SETTLED_CHATS, scope, want + 1)
     // A gateway older than settling ignores the filter and lists every chat: none of those is settled.
     const settled = rows.filter(isSettledRow)
 
@@ -271,7 +278,25 @@ export function loadMoreSettledSessions(): Promise<void> {
 
 /** Every settled chat of the listed scope, for a batch that must not stop at what the shelf has read. */
 export async function listEverySettledSession(): Promise<SessionInfo[]> {
-  return (await readSettled($sessionListProfileScope.get(), Infinity)).rows.filter(isSettledRow)
+  return (await readChats(SETTLED_CHATS, $sessionListProfileScope.get(), Infinity)).rows.filter(isSettledRow)
+}
+
+/** Every open messaging chat of the listed scope, for the settling of a project: the backend leaves them out of
+ *  the project's own chats, and the sidebar loads one page. `covers`: whether the answer speaks for an agent. */
+export async function listOpenMessagingChats() {
+  const scope = $sessionListProfileScope.get()
+  const { errors, rows, uncovered } = await readChats(OPEN_MESSAGING_CHATS, scope, Infinity)
+
+  const covers = ({ connectionId, profile }: AgentSidebarOwner): boolean => {
+    // A gateway that could not be read at all names no profile of its own.
+    const failed = errors.map(error => (error.profile === 'all' ? { ...error, profile } : error))
+    const unreached = uncovered.map(connection_id => ({ connection_id, profile }))
+    const agent = ownerKey({ connection_id: connectionId ?? undefined, profile })
+
+    return ![...failed, ...unreached].some(missing => ownerKey(missing) === agent)
+  }
+
+  return { covers, rows: rows.filter(row => isMessagingSource(row.source)) }
 }
 
 async function forEachLimited<T>(items: readonly T[], run: (item: T) => Promise<void>): Promise<void> {

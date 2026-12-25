@@ -1,7 +1,7 @@
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { requestedProject } from '@/lib/project-request'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
-import { $inboxSidebar } from '@/store/chat-inbox'
+import { $inboxShowing } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
 import { notify } from '@/store/notifications'
 import {
@@ -25,7 +25,7 @@ const UNDO_MS = 8_000
 /** File a chat in the project its own prompt asks for ("this is for the Hitmark project"). Membership
  *  alone changes, never the folder the agent works in; an agent too old to tell the two apart is left be. */
 export async function filePromptedChat(sessionId: string, owner: AgentSidebarOwner, text: string): Promise<void> {
-  if (!$inboxSidebar.get()) {
+  if (!$inboxShowing.get()) {
     return
   }
 

@@ -6,7 +6,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
-import { $inboxProjects, $inboxSettledProjects, $inboxSidebar, type InboxProject } from '@/store/chat-inbox'
+import { $inboxProjects, $inboxSettledProjects, $inboxShowing, type InboxProject } from '@/store/chat-inbox'
 import { $portalAgentProjects } from '@/store/portal-projects'
 
 import { usePortalSettleCopy } from '../portal/portal-settle-copy'
@@ -22,12 +22,12 @@ const NO_ROWS: never[] = []
 export function InboxProjectFilter() {
   const copy = useInboxCopy()
   const settleCopy = usePortalSettleCopy()
-  const enabled = useStore($inboxSidebar)
+  const showing = useStore($inboxShowing)
   const shown = useStore($inboxProjects)
   const settled = useStore($inboxSettledProjects)
   const all = useStore($portalAgentProjects)
   const { agents } = useSimplifiedAgents(NO_ROWS)
-  const choices = enabled ? projectChoices(agents, all, settled) : []
+  const choices = showing ? projectChoices(agents, all, settled) : []
 
   if (choices.length === 0) {
     return null

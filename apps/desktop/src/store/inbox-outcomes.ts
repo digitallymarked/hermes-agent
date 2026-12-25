@@ -14,7 +14,7 @@ import { readJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { AgentSidebarOwner } from './agent-sidebar-preferences'
-import { $inboxSidebar } from './chat-inbox'
+import { $inboxShowing } from './chat-inbox'
 import { $activeGatewayProfile } from './profile'
 import {
   $sessions,
@@ -105,7 +105,7 @@ function readingKey(): null | string {
 
 /** The gateway runs this turn, so whatever came before it is over. */
 export function noteTurnRunning({ runtimeId, storedSessionId, turn }: Turn): void {
-  if (!$inboxSidebar.get() || turn === undefined) {
+  if (!$inboxShowing.get() || turn === undefined) {
     return
   }
 
@@ -122,7 +122,7 @@ export function noteTurnRunning({ runtimeId, storedSessionId, turn }: Turn): voi
 export function noteTurnEnded(end: Turn & { kind: InboxOutcomeKind | null }): void {
   const { kind, runtimeId, storedSessionId, turn } = end
 
-  if (!$inboxSidebar.get()) {
+  if (!$inboxShowing.get()) {
     return
   }
 

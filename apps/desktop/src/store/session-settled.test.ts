@@ -13,6 +13,7 @@ import {
   $shelvedSessions,
   forgetSettledSession,
   listEverySettledSession,
+  listOpenMessagingChats,
   loadMoreSettledSessions,
   loadSettledSessions,
   resetSettledSessions,
@@ -239,6 +240,26 @@ it('reads every settled chat for a batch, however few the shelf has loaded', asy
   shelf.push(row('open'))
 
   expect((await listEverySettledSession()).map(chat => chat.id)).toEqual(shelf.slice(0, 501).map(chat => chat.id))
+})
+
+it('lists every open messaging chat, past the page the sidebar loads, and says whose it could not', async () => {
+  const phone = { source: 'telegram' }
+  shelf = Array.from({ length: 501 }, (_, index) => row(`chat-${index}`, phone))
+  shelf.push(row('typed-here', { source: 'desktop' }))
+  coverage = {
+    errors: [
+      { error: 'disk I/O error', profile: 'work' },
+      { connection_id: 'attic', error: 'unreachable', profile: 'all' }
+    ],
+    uncovered_connections: ['studio']
+  }
+
+  const { covers, rows } = await listOpenMessagingChats()
+  expect(rows.map(chat => chat.id)).toEqual(shelf.slice(0, 501).map(chat => chat.id))
+
+  const agent = (connectionId: null | string, profile = 'default') => covers({ connectionId, profile })
+  expect([agent(null), agent('local'), agent('garage')]).toEqual([true, true, true])
+  expect([agent('local', 'work'), agent('attic'), agent('studio', 'writer')]).toEqual([false, false, false])
 })
 
 it.each([

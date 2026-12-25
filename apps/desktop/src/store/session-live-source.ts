@@ -1,10 +1,13 @@
 import { backendScopePrefix, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 
+import { $inboxShowing } from './chat-inbox'
 import { $sessions, lineageAliases } from './session'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-router'
 import { liveSnapshotScope } from './session-runtime-owners'
 import {
+  $deferringReconcileUnread,
   $sessionStates,
+  $workingSessionIds,
   knownOwnerForSession,
   type ParkedReconnect,
   parkedReconnects,
@@ -59,6 +62,26 @@ function ownerForScope(scope: string): SessionOwnerRoute | string {
   return separator < 0
     ? scope
     : { connectionId: scope.slice('conn:'.length, separator), profile: scope.slice(separator + 2) }
+}
+
+/** The gateways whose word parked turns wait for, in the pruner's keys (`liveSessionScopes`). A question the turn
+ *  asks, or how it ended, comes over that gateway's own socket. None without the Inbox: parked, a turn is out of
+ *  Working and holds no socket, as it always was. */
+export const parkedReconnectScopes = (): string[] =>
+  $inboxShowing.get() ? [...parkedReconnects.values()].flatMap(parked => parkedSource(parked) ?? []) : []
+
+/** Run `look` now, and whenever a turn starts, ends or is parked, once that is through: a busy claim is retired
+ *  a moment before its turn is parked, and in between nothing says that the turn may still run. */
+export function watchLiveTurns(look: () => void): () => void {
+  const onceThrough = () => {
+    if (!$deferringReconcileUnread.get()) {
+      look()
+    }
+  }
+
+  const stops = [$workingSessionIds.subscribe(onceThrough), $deferringReconcileUnread.listen(onceThrough)]
+
+  return () => stops.forEach(stop => stop())
 }
 
 /** Whom to ask about the turns a reconnect parked, by backend. A turn no event,

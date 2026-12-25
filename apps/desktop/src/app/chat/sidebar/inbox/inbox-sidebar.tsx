@@ -239,9 +239,9 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
             loaded={visible}
             onClear={clearProject}
             only={only}
-            onlySettled={scope.onlySettled}
             projects={projects}
             settledCount={scopedSettled.length}
+            settledProjects={scope.settledProjects}
             shown={shown}
           />
         )}

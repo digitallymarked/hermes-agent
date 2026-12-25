@@ -68,6 +68,18 @@ it('honours a choice kept by an earlier start over the config default', async ()
   }
 })
 
+it('shows only in the redesigned sidebar, whatever the setting says', async () => {
+  const { $inboxShowing, setInboxSidebar } = await load()
+  const { setPortalPreferred } = await import('./shell-variant')
+  expect($inboxShowing.get()).toBe(false)
+
+  setInboxSidebar(true)
+  expect($inboxShowing.get()).toBe(true)
+
+  setPortalPreferred(false)
+  expect($inboxShowing.get()).toBe(false)
+})
+
 it('opens the next start as configured, before its config has been read', async () => {
   const first = await load()
   first.setInboxSidebarFromConfig(true)

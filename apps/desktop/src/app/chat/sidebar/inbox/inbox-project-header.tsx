@@ -133,20 +133,23 @@ interface InboxScopeHeaderProps {
   /** The one project shown, when it is one, as each agent that has it lists it: it names itself and carries
    *  its actions, which act for every one of those agents. */
   only: readonly RowProject[] | null
-  onlySettled: boolean
   /** The project each chat on screen is filed in. */
   projects: ReadonlyMap<string, RowProject>
   /** The scope's settled chats on the shelf: all a settled project has to count. */
   settledCount: number
+  /** The projects that are settled, each agent's copy by itself. */
+  settledProjects: ReadonlySet<string>
   shown: NonNullable<ReturnType<typeof useShownProjects>>
 }
 
 /** Says which projects the list is narrowed to. */
 export function InboxScopeHeader(props: InboxScopeHeaderProps) {
-  const { agents, loaded, onClear, only, onlySettled, projects, shown } = props
+  const { agents, loaded, onClear, only, projects, settledProjects, shown } = props
   const { t } = useI18n()
   const settleCopy = usePortalSettleCopy()
   const settlingOwners = useStore($settlingOwners)
+  const isSettled = (copy: RowProject) => settledProjects.has(rowProjectKey(copy))
+  const onlySettled = Boolean(only?.every(isSettled))
   const listed = loaded.filter(row => !row.provisional).length || (onlySettled ? props.settledCount : 0)
   const count = `${shown.total ? Math.max(shown.total, listed) : listed}`
 
@@ -164,7 +167,7 @@ export function InboxScopeHeader(props: InboxScopeHeaderProps) {
   // Settled, the project has nothing left in the list: go back to all chats, as it would by itself.
   const settle = async () =>
     (await settleProject(
-      only.map(copy => ({ ...copy, loaded: filedIn(copy, loaded, projects) })),
+      only.map(copy => ({ ...copy, loaded: filedIn(copy, loaded, projects), settled: isSettled(copy) })),
       settleCopy,
       error => notifyError(error, t.errors.genericFailure)
     )) && onClear()

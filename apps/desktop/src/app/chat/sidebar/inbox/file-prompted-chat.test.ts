@@ -5,6 +5,7 @@ import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, $portalProjectBackendSupport } from '@/store/portal-projects'
 import { $sessions } from '@/store/session'
+import { $shellChoice, setPortalPreferred } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { filePromptedChat } from './file-prompted-chat'
@@ -36,7 +37,10 @@ beforeEach(() => {
   setProjects(hitmark)
 })
 
-afterEach(() => $inboxSidebarChoice.set(null))
+afterEach(() => {
+  $inboxSidebarChoice.set(null)
+  $shellChoice.set(null)
+})
 
 it('files the chat where the prompt asks, changing membership alone, and offers Undo', async () => {
   await filePromptedChat('s1', owner, ask)
@@ -48,7 +52,7 @@ it('files the chat where the prompt asks, changing membership alone, and offers 
   expect(restore).toHaveBeenCalledWith(owner, 's1', expect.objectContaining({ storedProjectId: null }))
 })
 
-it('leaves the chat alone when it is there already, the prompt does not ask, or the Inbox is off', async () => {
+it('leaves the chat alone when it is there already, the prompt does not ask, or the Inbox does not show', async () => {
   await filePromptedChat('s1', owner, 'Compare with the Hitmark project')
 
   $sessions.set([makeSessionInfo({ connection_id: 'local', id: 's1', profile: 'default', project_id: 'hit' })])
@@ -56,6 +60,11 @@ it('leaves the chat alone when it is there already, the prompt does not ask, or 
 
   $sessions.set([makeSessionInfo({ connection_id: 'local', id: 's1', profile: 'default', project_id: null })])
   setInboxSidebar(false)
+  await filePromptedChat('s1', owner, ask)
+
+  // The setting stays on through a return to the classic sidebar.
+  setInboxSidebar(true)
+  setPortalPreferred(false)
   await filePromptedChat('s1', owner, ask)
 
   expect(move).not.toHaveBeenCalled()

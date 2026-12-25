@@ -42,7 +42,7 @@ import {
   SIMPLE_CHAT_CHIP_HOST_SLOT,
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
-import { $inboxSidebar } from '@/store/chat-inbox'
+import { $inboxShowing } from '@/store/chat-inbox'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
@@ -222,7 +222,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const panelMenuItems = usePortalPanelMoreItems(options.shown)
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
-  const inbox = useStore($inboxSidebar)
+  const inbox = useStore($inboxShowing)
   const compact = useStore($widthClass) === 'compact'
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)

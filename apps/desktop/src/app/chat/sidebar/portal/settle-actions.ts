@@ -4,23 +4,33 @@ import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $pinnedSessionIds } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import {
+  $portalAgentProjects,
   $portalLocalProjectSessions,
+  $portalOptimisticSessionProject,
   $portalProjectSessions,
+  agentPortalProjectsFor,
+  ownerSupportsProjectMembership,
+  portalOptimisticKey,
   type PortalProject,
-  portalProjectCacheKey
+  portalProjectCacheKey,
+  resolvePortalProjectForSession
 } from '@/store/portal-projects'
 import { fetchLocalPortalProjectSessions, portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { setPortalProjectSettledSynced } from '@/store/portal-projects-settle'
 import {
   fetchPortalProjectSessions,
   listPortalProjectChats,
+  sessionRowMatchesPortalOwner,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
-import { sessionPinId } from '@/store/session'
+import { $messagingSessions, $sessions, sessionPinId } from '@/store/session'
 import {
   $lastSettleUndo,
+  $settledSessionKeys,
   holdOwners,
   isSettledRow,
+  listOpenMessagingChats,
+  settledKey,
   type SettleOutcome,
   settleSessions,
   unsettleSessions
@@ -155,10 +165,35 @@ export async function settleChats(rows: readonly SessionInfo[], copy: PortalSett
   return outcome
 }
 
+/** A project as one agent has it. Settling is per agent, so a project its host shares between agents is
+ *  settled, and brought back, through the copy of each. */
+export interface ProjectCopy {
+  owner: AgentSidebarOwner
+  project: PortalProject
+}
+
+/** The chats among `rows` filed in this agent's copy of the project, by the sidebar's rules. */
+function filedIn({ owner, project }: ProjectCopy, rows: readonly SessionInfo[]): SessionInfo[] {
+  const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+  const theirs = rows.filter(row => sessionRowMatchesPortalOwner(row, owner))
+  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, theirs)
+  const moving = $portalOptimisticSessionProject.get()
+
+  return theirs.filter(row => {
+    const optimistic = moving[portalOptimisticKey(owner, row.id)]
+
+    return (
+      resolvePortalProjectForSession(entry, row, undefined, { backendSupportsProjectId, optimistic }) === project.id
+    )
+  })
+}
+
 /** The project's open chats: the ones its own read lists, past the page the sidebar has loaded, and the ones
- *  the sidebar files under it (`loaded`). The backend's read leaves messaging chats out, and a project that
- *  settled without them would take them out of sight still open. */
-async function openProjectChats(owner: AgentSidebarOwner, project: PortalProject, loaded: readonly SessionInfo[]) {
+ *  the sidebar files under it, on screen (`loaded`) or hidden by a search or a filter. The backend's read leaves
+ *  messaging chats out, so those come from `known`: settled without them, the project would take them out of
+ *  sight still open. */
+async function openProjectChats(copy: ProjectCopy, loaded: readonly SessionInfo[], known: readonly SessionInfo[]) {
+  const { owner, project } = copy
   let listed: readonly SessionInfo[]
 
   if (project.backend) {
@@ -168,14 +203,7 @@ async function openProjectChats(owner: AgentSidebarOwner, project: PortalProject
     listed = portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get())?.sessions ?? []
   }
 
-  return [...new Map([...listed, ...loaded].map(row => [row.id, row])).values()]
-}
-
-/** A project as one agent has it. Settling is per agent, so a project its host shares between agents is
- *  settled, and brought back, through the copy of each. */
-export interface ProjectCopy {
-  owner: AgentSidebarOwner
-  project: PortalProject
+  return [...new Map([...listed, ...filedIn(copy, known), ...loaded].map(row => [row.id, row])).values()]
 }
 
 /** Mark each copy settled or open. One that cannot be marked settled leaves none of them marked. */
@@ -209,21 +237,28 @@ export async function reopenProject(
 
 /** Settle a project: its idle, unpinned chats and then the project itself, for each agent it is given for
  *  with that agent's chats on screen. A chat that is running, waiting on the user, or could not be saved
- *  keeps the project in the list for all of them. Says what was settled and what was not, and resolves to
- *  whether the project itself is settled now. */
+ *  keeps the project in the list for all of them. An agent that `settled` its copy before is left as it is,
+ *  whatever comes of this. Says what was settled and what was not, and resolves to whether the project
+ *  itself is settled now. */
 export async function settleProject(
-  copies: readonly (ProjectCopy & { loaded: readonly SessionInfo[] })[],
+  shared: readonly (ProjectCopy & { loaded: readonly SessionInfo[]; settled?: boolean })[],
   copy: PortalSettleCopy,
   onError: (error: unknown) => void
 ): Promise<boolean> {
   const held = holdOwners()
   const pins = new Set($pinnedSessionIds.get())
-  const { name } = copies[0].project
-  const open = await Promise.all(copies.map(({ loaded, owner, project }) => openProjectChats(owner, project, loaded)))
+  const { name } = shared[0].project
+  const copies = shared.filter(item => !item.settled)
+  const messaging = await listOpenMessagingChats().catch(() => null)
+  const known = [...$messagingSessions.get(), ...$sessions.get(), ...(messaging?.rows ?? [])]
+  const open = await Promise.all(copies.map(item => openProjectChats(item, item.loaded, known)))
+  const before = $settledSessionKeys.get()
   // A chat settled before keeps its own settle time, so it is not part of this batch or of its Undo.
   const rows = open
     .flat()
-    .filter(row => !row.provisional && !row.archived && !row.hidden && !isSettledRow(row))
+    .filter(
+      row => !row.provisional && !row.archived && !row.hidden && !isSettledRow(row) && !before.has(settledKey(row))
+    )
     .map(row => (pins.has(sessionPinId(row)) ? { ...row, pinned: true } : row))
 
   // Marked first: the chats that go with the project then carry a later settle time than it does, which
@@ -242,11 +277,12 @@ export async function settleProject(
       ? copy.settledMany(settled.length, name)
       : copy.nothingSettled(name)
   const left = [
-    !stays && copies.length > 1 && copy.settledForAgents(copies.length),
+    !stays && shared.length > 1 && copy.settledForAgents(shared.length),
     live.length > 0 && copy.leftLive(live.length),
     failed.length > 0 && copy.leftFailed(failed.length),
     stays && copy.projectStays(name),
-    pinned.length > 0 && copy.leftPinned(pinned.length)
+    pinned.length > 0 && copy.leftPinned(pinned.length),
+    !stays && !copies.every(({ owner }) => messaging?.covers(owner)) && copy.messagingUnchecked
   ].filter(Boolean)
   const undo = () => void reopenProject(copies, held(settled), copy).catch(onError)
 

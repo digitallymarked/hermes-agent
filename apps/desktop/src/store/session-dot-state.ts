@@ -44,6 +44,7 @@ import { $sessionSubagentSummaryById } from './session-subagent-summary'
 import { ownerUnreadId } from './session-unread'
 import { $unreadWriteGuard, guardedUnread } from './session-unread-remote'
 import { $subagentsBySession, activeSubagentCount } from './subagents'
+import { $unansweredWorkIds } from './unanswered-turns'
 
 // Sessions parked in async delegation: the parent turn has ended (busy=false —
 // delegate_task(background=true) returns its handle the moment the children
@@ -234,7 +235,8 @@ export const $sessionDotStateById = computed(
     $messagingSessions,
     $cronSessions,
     $unreadWriteGuard,
-    $pausedQueueSessionIds
+    $pausedQueueSessionIds,
+    $unansweredWorkIds
   ],
   (
     attention,
@@ -248,7 +250,8 @@ export const $sessionDotStateById = computed(
     messaging,
     cron,
     unreadWriteGuard,
-    paused
+    paused,
+    unanswered
   ) => {
     const next: Record<string, SessionDotState> = Object.create(null)
 
@@ -286,11 +289,15 @@ export const $sessionDotStateById = computed(
 
     claim(persistedUnread, 'unread')
 
-    claim(background, 'background')
+    // Work a gateway went silent about claims nothing in the Inbox, which lets such a chat go.
+    const vouchedFor = (id: string) =>
+      unanswered.size === 0 || !lineageAliases(id, sessions).some(alias => unanswered.has(alias))
+
+    claim(background.filter(vouchedFor), 'background')
     // Async delegation (HADESK-249): the parent turn has ended while background
     // subagents are still running — gets its own distinct pulsing violet state
     // (outranking passive shell background processes and yielding to `working`).
-    claim(delegating, 'delegating')
+    claim(delegating.filter(vouchedFor), 'delegating')
     // never finished must not read as finished-unread. A turn actually running speaks over it.
     claim(paused, 'needs-input')
     claim(working, 'working')

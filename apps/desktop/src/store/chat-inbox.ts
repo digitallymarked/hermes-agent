@@ -9,6 +9,7 @@ import { atom, computed } from 'nanostores'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
 import type { AgentSidebarOwner } from './agent-sidebar-preferences'
+import { $portalShell } from './shell-variant'
 
 /** What Settings was last told on this machine; null until someone chooses. */
 export const $inboxSidebarChoice = persistentAtom<boolean | null>('hermes.desktop.inboxSidebar.v1', null, {
@@ -24,6 +25,10 @@ export const $inboxSidebar = computed(
   [$inboxSidebarChoice, $inboxSidebarDefault],
   (choice, configured) => choice ?? configured
 )
+
+/** Whether the Inbox is what this window shows. The setting is the redesigned sidebar's and outlives a return to
+ *  the classic one, so whatever the Inbox alone may change asks this and not the setting. */
+export const $inboxShowing = computed([$inboxSidebar, $portalShell], (inbox, portal) => inbox && portal)
 
 export function setInboxSidebar(on: boolean): void {
   $inboxSidebarChoice.set(on)
