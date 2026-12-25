@@ -14,6 +14,8 @@ export interface PortalSettleCopy {
   settledMany: (count: number, project: string) => string
   /** Chats picked together, whatever projects they are in. */
   settledChats: (count: number) => string
+  /** The same for ones brought back, and for one brought back from its own row in the Inbox. */
+  reopenedChats: (count: number) => string
   /** The whole project was settled, with the chats that went with it. */
   settledProject: (count: number, project: string) => string
   /** Follows `settledProject` for a project shared between agents: it was settled for each of them. */
@@ -47,6 +49,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `Settled “${title}”.`,
     settledMany: (count, project) => `Settled ${count} ${count === 1 ? 'chat' : 'chats'} in ${project}.`,
     settledChats: count => `Settled ${count} ${count === 1 ? 'chat' : 'chats'}.`,
+    reopenedChats: count => `Reopened ${count} ${count === 1 ? 'chat' : 'chats'}.`,
     settledProject: (count, project) =>
       count === 0 ? `Settled ${project}.` : `Settled ${project} with ${count} ${count === 1 ? 'chat' : 'chats'}.`,
     settledForAgents: count => `Settled for all ${count} agents that share it.`,
@@ -75,6 +78,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `„${title}“ abgeschlossen.`,
     settledMany: (count, project) => `Abgeschlossene Chats in ${project}: ${count}.`,
     settledChats: count => `Abgeschlossene Chats: ${count}.`,
+    reopenedChats: count => `Wieder geöffnete Chats: ${count}.`,
     settledProject: (count, project) =>
       count === 0 ? `${project} abgeschlossen.` : `${project} abgeschlossen, Chats: ${count}.`,
     settledForAgents: count => `Für alle ${count} Agenten abgeschlossen, die es teilen.`,
@@ -104,6 +108,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `« ${title} » classé.`,
     settledMany: (count, project) => `Chats classés dans ${project} : ${count}.`,
     settledChats: count => `Chats classés : ${count}.`,
+    reopenedChats: count => `Chats rouverts : ${count}.`,
     settledProject: (count, project) => (count === 0 ? `${project} classé.` : `${project} classé, chats : ${count}.`),
     settledForAgents: count => `Classé pour les ${count} agents qui le partagent.`,
     projectStays: project => `${project} reste dans la liste d’ici là.`,
@@ -132,6 +137,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `«${title}» terminado.`,
     settledMany: (count, project) => `Chats terminados en ${project}: ${count}.`,
     settledChats: count => `Chats terminados: ${count}.`,
+    reopenedChats: count => `Chats reabiertos: ${count}.`,
     settledProject: (count, project) =>
       count === 0 ? `${project} terminado.` : `${project} terminado, chats: ${count}.`,
     settledForAgents: count => `Terminado para los ${count} agentes que lo comparten.`,
@@ -160,6 +166,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `「${title}」を完了にしました。`,
     settledMany: (count, project) => `${project} のチャット ${count} 件を完了にしました。`,
     settledChats: count => `チャット ${count} 件を完了にしました。`,
+    reopenedChats: count => `チャット ${count} 件を再開しました。`,
     settledProject: (count, project) =>
       count === 0 ? `${project} を完了にしました。` : `${project} とチャット ${count} 件を完了にしました。`,
     settledForAgents: count => `共有している ${count} 個のエージェントすべてで完了にしました。`,
@@ -188,6 +195,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `已完结“${title}”。`,
     settledMany: (count, project) => `已完结 ${project} 中的 ${count} 个对话。`,
     settledChats: count => `已完结 ${count} 个对话。`,
+    reopenedChats: count => `已重新打开 ${count} 个对话。`,
     settledProject: (count, project) =>
       count === 0 ? `已完结 ${project}。` : `已完结 ${project} 及其 ${count} 个对话。`,
     settledForAgents: count => `已为共享它的全部 ${count} 个智能体完结。`,
@@ -216,6 +224,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `已完結「${title}」。`,
     settledMany: (count, project) => `已完結 ${project} 中的 ${count} 個對話。`,
     settledChats: count => `已完結 ${count} 個對話。`,
+    reopenedChats: count => `已重新開啟 ${count} 個對話。`,
     settledProject: (count, project) =>
       count === 0 ? `已完結 ${project}。` : `已完結 ${project} 及其 ${count} 個對話。`,
     settledForAgents: count => `已為共用它的全部 ${count} 個代理完結。`,
@@ -244,6 +253,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `Чат «${title}» завершён.`,
     settledMany: (count, project) => `Завершено чатов в ${project}: ${count}.`,
     settledChats: count => `Завершено чатов: ${count}.`,
+    reopenedChats: count => `Открыто снова чатов: ${count}.`,
     settledProject: (count, project) =>
       count === 0 ? `Проект ${project} завершён.` : `Проект ${project} завершён, чатов: ${count}.`,
     settledForAgents: count => `Завершён для всех агентов, которым он доступен: ${count}.`,
@@ -272,6 +282,7 @@ const COPY: Record<BundledLocale, PortalSettleCopy> = {
     settledOne: title => `تم إنهاء «${title}».`,
     settledMany: (count, project) => `المحادثات المنتهية في ${project}: ${count}.`,
     settledChats: count => `المحادثات المنتهية: ${count}.`,
+    reopenedChats: count => `المحادثات المُعاد فتحها: ${count}.`,
     settledProject: (count, project) =>
       count === 0 ? `تم إنهاء ${project}.` : `تم إنهاء ${project}، المحادثات: ${count}.`,
     settledForAgents: count => `تم الإنهاء لجميع الوكلاء المشتركين فيه: ${count}.`,

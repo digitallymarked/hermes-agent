@@ -139,6 +139,21 @@ it('a settled chat stays with the connection it was read from when another one i
   expect(patchedOn).toEqual(['laptop', 'laptop'])
 })
 
+it.each([
+  { listed: () => $settledSessions.get(), run: settleSessions, what: 'settle' },
+  { listed: () => $sessions.get(), run: unsettleSessions, what: 'reopen' }
+])('a batch to $what stays with the connection it began on, though another is picked while it runs', async test => {
+  setApiRequestConnection('laptop')
+  // More than are written at a time: the last ones wait for their turn.
+  const batch = Array.from({ length: 9 }, (_, n) => row(`chat-${n}`))
+  const saved = test.run(batch)
+  setApiRequestConnection('studio')
+  await saved
+
+  expect(patchedOn).toEqual(batch.map(() => 'laptop'))
+  expect(test.listed().map(chat => chat.connection_id)).toEqual(batch.map(() => 'laptop'))
+})
+
 it('drops a shelf read that a connection change overtook', async () => {
   setApiRequestConnection('laptop')
   shelf = [row('theirs', { settled_at: NOW - 10 })]

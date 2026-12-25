@@ -10,6 +10,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { wipeSessionListsForGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $sessionsChangeTick } from '@/store/live-sync'
@@ -108,6 +109,8 @@ const shelf = () => within(screen.getByRole('region', { name: 'Settled' }))
 
 beforeEach(() => {
   setPortalPreferred(true)
+  // The sidebar by agent is what a window shows with the Inbox off.
+  setInboxSidebar(false)
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
   settledOnServer = new Set()
   shelfReads = 0
@@ -129,6 +132,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   setApiRequestConnection(null)
+  $inboxSidebarChoice.set(null)
   setPortalPreferred(false)
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
@@ -301,6 +305,8 @@ it('opening a settled chat reads it without reopening it; Reopen is its own acti
 
   fireEvent.click(shelf().getByRole('button', { name: 'Reopen: Fix the header' }))
   await waitFor(() => expect(agents().getByText('Fix the header')).toBeTruthy())
+  // The row back under its agent says it; only the Inbox adds a message with Undo.
+  expect($notifications.get()).toEqual([])
 })
 
 it('a running chat says why it cannot be settled', () => {

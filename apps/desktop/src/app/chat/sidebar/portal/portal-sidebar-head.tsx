@@ -29,8 +29,8 @@ interface PortalSidebarSearch {
 
 /** Search lives behind the header's button (16292:15507): the button, the session-search shortcut
  *  and the command palette all bring the field out with focus in it; putting it away ends the search
- *  so the list returns whole. */
-export function usePortalSidebarSearch(setQuery: (query: string) => void): PortalSidebarSearch {
+ *  so the list returns whole. `before` runs first either way. */
+export function usePortalSidebarSearch(setQuery: (query: string) => void, before?: () => void): PortalSidebarSearch {
   const inputRef = useRef<HTMLInputElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
   const id = useId()
@@ -38,9 +38,10 @@ export function usePortalSidebarSearch(setQuery: (query: string) => void): Porta
   const [focusRequest, setFocusRequest] = useState(0)
 
   const reveal = useCallback(() => {
+    before?.()
     setOpen(true)
     setFocusRequest(request => request + 1)
-  }, [])
+  }, [before])
 
   useEffect(() => {
     if (focusRequest) {
@@ -55,6 +56,7 @@ export function usePortalSidebarSearch(setQuery: (query: string) => void): Porta
   }, [reveal])
 
   const close = () => {
+    before?.()
     setOpen(false)
     setQuery('')
   }

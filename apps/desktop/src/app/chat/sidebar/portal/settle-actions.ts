@@ -96,15 +96,58 @@ export function undoLastSettle(): boolean {
   return undo !== null
 }
 
-/** Reopen chats; returns the ones that stayed settled. */
-export async function reopenChats(rows: readonly SessionInfo[], copy: PortalSettleCopy): Promise<SessionInfo[]> {
+/** Reopen chats; returns the ones that stayed settled. `silent` leaves saying so to the caller. */
+export async function reopenChats(
+  rows: readonly SessionInfo[],
+  copy: PortalSettleCopy,
+  { silent = false }: { silent?: boolean } = {}
+): Promise<SessionInfo[]> {
   const failed = await unsettleSessions(rows)
 
-  if (failed.length > 0) {
+  if (failed.length > 0 && !silent) {
     notify({ kind: 'error', message: copy.reopenFailed(failed.length) })
   }
 
   refreshProjectsOf(rows)
+
+  return failed
+}
+
+/** Settle again what a reopen brought back. It says only what it had to leave open. */
+async function undoReopen(rows: readonly SessionInfo[], copy: PortalSettleCopy): Promise<void> {
+  const { failed, live } = await settleSessions(rows)
+  const left = [
+    live.length > 0 && copy.leftLive(live.length),
+    failed.length > 0 && copy.leftFailed(failed.length)
+  ].filter(Boolean)
+
+  refreshProjectsOf(rows)
+
+  if (left.length > 0) {
+    notify({ kind: failed.length > 0 ? 'warning' : 'info', message: left.join(' ') })
+  }
+}
+
+/** Reopen the chats the user picked together, or one from its own row in the Inbox; returns the ones that
+ *  stayed settled. One message says how many came back and how many did not, and its Undo settles the ones
+ *  this reopened and no other. It is not for `undoLastSettle`: that takes back a settle. */
+export async function reopenPicked(rows: readonly SessionInfo[], copy: PortalSettleCopy): Promise<SessionInfo[]> {
+  const held = holdOwners()
+  const failed = await reopenChats(rows, copy, { silent: true })
+  const reopened = rows.filter(row => !failed.includes(row))
+  const parts = [
+    reopened.length > 0 && copy.reopenedChats(reopened.length),
+    failed.length > 0 && copy.reopenFailed(failed.length)
+  ].filter(Boolean)
+
+  notify({
+    ...(reopened.length > 0
+      ? { action: { label: copy.undo, onClick: () => void undoReopen(held(reopened), copy) } }
+      : {}),
+    ...(failed.length > 0 ? {} : { durationMs: UNDO_MS }),
+    kind: failed.length > 0 ? 'warning' : 'success',
+    message: parts.join(' ')
+  })
 
   return failed
 }

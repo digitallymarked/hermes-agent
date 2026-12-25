@@ -335,6 +335,8 @@ export async function settleSessions(
   { keepPinned = false }: { keepPinned?: boolean } = {}
 ): Promise<SettleOutcome> {
   const results = new Map<SessionInfo, keyof SettleOutcome>()
+  // A write waits for its turn, and another connection can be the active one by then.
+  const held = holdOwners()
   writes += 1
 
   await forEachLimited(rows, async row => {
@@ -351,7 +353,7 @@ export async function settleSessions(
     }
 
     try {
-      await setSessionSettledRemote(row.id, true, ownerOf(row))
+      await setSessionSettledRemote(row.id, true, ownerOf(held([row])[0]))
       results.set(row, 'settled')
     } catch (error) {
       results.set(row, refusedAsLive(error) ? 'live' : 'failed')
@@ -361,12 +363,13 @@ export async function settleSessions(
   writes += 1
   const pick = (kind: keyof SettleOutcome) => rows.filter(row => results.get(row) === kind)
   const settled = pick('settled')
-  const keys = new Set(settled.map(settledKey))
+  const theirs = held(settled)
+  const keys = new Set(theirs.map(settledKey))
   const now = Date.now() / 1000
 
   $settledSessions.set(
     [
-      ...settled.map(row => ({ ...row, pinned: false, settled_at: Math.max(now, activityOf(row)) })),
+      ...theirs.map(row => ({ ...row, pinned: false, settled_at: Math.max(now, activityOf(row)) })),
       ...$settledSessions.get().filter(row => !keys.has(settledKey(row)))
     ].sort(bySettledAt)
   )
@@ -378,19 +381,21 @@ export async function settleSessions(
 /** Reopen chats; returns the ones the backend did not save, which stay settled. */
 export async function unsettleSessions(rows: readonly SessionInfo[]): Promise<SessionInfo[]> {
   const failed: SessionInfo[] = []
-  const reopened: SessionInfo[] = []
+  const saved: SessionInfo[] = []
+  const held = holdOwners()
   writes += 1
 
   await forEachLimited(rows, async row => {
     try {
-      await setSessionSettledRemote(row.id, false, ownerOf(row))
-      reopened.push({ ...row, settled_at: null })
+      await setSessionSettledRemote(row.id, false, ownerOf(held([row])[0]))
+      saved.push({ ...row, settled_at: null })
     } catch {
       failed.push(row)
     }
   })
 
   writes += 1
+  const reopened = held(saved)
   const keys = new Set(reopened.map(settledKey))
   $settledSessions.set($settledSessions.get().filter(row => !keys.has(settledKey(row))))
   setSessions(sessions => [

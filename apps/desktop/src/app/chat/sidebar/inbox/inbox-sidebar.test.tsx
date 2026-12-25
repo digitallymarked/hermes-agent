@@ -12,15 +12,20 @@ import { allKeybindActions } from '@/lib/keybinds/actions'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $inboxAgentsOpen, $inboxProjects, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $inboxOutcomes, noteTurnEnded } from '@/store/inbox-outcomes'
-import { $pinnedSessionIds, setSidebarOrdering } from '@/store/layout'
+import { $pinnedSessionIds, $sidebarStatusFilter, SESSION_SEARCH_FOCUS_EVENT, setSidebarOrdering } from '@/store/layout'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { $freshSessionRequest, $newChatProfile, $profiles } from '@/store/profile'
 import { $projects } from '@/store/projects'
-import { $gatewayState, $messagingSessions, $sessions, $sessionsLoading } from '@/store/session'
+import { $freshDraftReady, $gatewayState, $messagingSessions, $sessions, $sessionsLoading } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
-import { $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
-import { clearAllSessionStates, publishSessionState, reconcileBusyStatesOnReconnect } from '@/store/session-states'
+import { $lastSettleUndo, $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
+import {
+  $sessionTiles,
+  clearAllSessionStates,
+  publishSessionState,
+  reconcileBusyStatesOnReconnect
+} from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
@@ -75,6 +80,8 @@ let history: Record<string, object[]> = {}
 let searches: URLSearchParams[] = []
 /** Chats whose settle or reopen the backend fails to save. */
 let refused = new Set<string>()
+/** What the backend waits for before it answers a settle or a reopen. */
+let saving: () => Promise<unknown> = async () => {}
 
 const shelve = (...rows: ReturnType<typeof chat>[]) => {
   shelfRows = rows
@@ -88,6 +95,7 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
 
   if (method === 'PATCH') {
     settled(id, body?.settled)
+    await saving()
 
     if (refused.has(id)) {
       throw new Error('could not be saved')
@@ -185,9 +193,11 @@ beforeEach(() => {
   history = {}
   searches = []
   refused = new Set()
+  saving = async () => {}
   onArchiveSession.mockClear()
   $portalProjectSessions.set({})
   $settledShelfOpen.set(false)
+  $lastSettleUndo.set(null)
   $inboxAgentsOpen.set(false)
   $inboxProjects.set([])
   $inboxOutcomes.set({})
@@ -209,6 +219,9 @@ afterEach(() => {
   cleanup()
   gateway.request = null
   clearInboxSelection()
+  $freshDraftReady.set(false)
+  $sessionTiles.set([])
+  $sidebarStatusFilter.set([])
   $projects.set([])
   $sessionColorOverrides.set({})
   $inboxSidebarChoice.set(null)
@@ -833,59 +846,227 @@ it("Select in a row's menu starts picking by plain click, and Escape lets go bef
   expect(openButton('Fix the header').hasAttribute('aria-pressed')).toBe(false)
 })
 
-it('Settle on a selection leaves out pinned, running and waiting chats, says so once, and Undo reopens exactly what it settled', async () => {
+/** Two chats on the Settled shelf, open. */
+function shelveTwo() {
+  shelve(done(chat('old', 'Old fix', 60), 900), done(chat('older', 'Older fix', 50), 800))
+  $settledShelfOpen.set(true)
+}
+
+it('pinned, running, waiting and unsent chats are not picked, so the count is what Settle settles and what Undo brings back', async () => {
   $sessions.set([...chats, chat('spare', 'Spare idea', 350)])
   $pinnedSessionIds.set(['header'])
+  $freshDraftReady.set(true)
   mount()
   run('notes', { needsInput: true })
   run('research', { busy: true })
+  const unpicked = ['Fix the header', 'Write the notes', 'Compare engines']
+  const draft = document.querySelector<HTMLElement>('.portal-session-row[data-provisional] .portal-session-open')!
 
-  for (const title of titlesIn(document)) {
-    click(title!)
+  for (const title of unpicked) {
+    click(title)
   }
 
-  expect(said().textContent).toBe('5 selected')
-  expect(within(bar()!).queryByRole('button', { name: 'Reopen' })).toBeNull()
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
+  fireEvent.click(draft, { metaKey: true })
+  expect(picked()).toEqual([])
+  expect(said().textContent).toBe('')
 
+  // A range starts on none of them, but may end on any and steps over the others.
+  click('Fix the header', { shiftKey: true })
+  expect(picked()).toEqual([])
+  click('Plan the trip')
+  click('Fix the header', { shiftKey: true })
+  click('Compare engines', { shiftKey: true })
+  fireEvent.click(draft, { shiftKey: true })
+  expect(picked().sort()).toEqual(['Plan the trip', 'Spare idea'])
+  expect(said().textContent).toBe('2 selected')
+
+  // Nor does the menu offer it, where the row's own Settle still takes a pinned chat.
+  fireEvent.contextMenu(openButton('Fix the header'))
+  expect(await screen.findByRole('menuitem', { name: 'Settle' })).toBeTruthy()
+  expect(screen.queryByRole('menuitem', { name: 'Select' })).toBeNull()
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+
+  // None of those clicks went on to what they do in a list without picking: open, pin, or a new tab.
+  expect(onResumeSession).not.toHaveBeenCalled()
+  expect($sessionTiles.get()).toEqual([])
+  expect($pinnedSessionIds.get()).toEqual(['header'])
+
+  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
   await waitFor(() => expect($notifications.get()).toHaveLength(1))
   expect(settledCalls(true)).toEqual(['spare', 'trip'])
-  expect($notifications.get()[0].message).toBe(
-    'Settled 2 chats. 2 still running or waiting for you. 1 pinned, left as is.'
-  )
+  expect($notifications.get()[0].message).toBe('Settled 2 chats.')
   expect(picked()).toEqual([])
-  expect($pinnedSessionIds.get()).toEqual(['header'])
-  expect(onResumeSession).not.toHaveBeenCalled()
 
   act(() => $notifications.get()[0].action!.onClick())
   await waitFor(() => expect(settledCalls(false)).toEqual(['spare', 'trip']))
   expect(settled).toHaveBeenCalledTimes(4)
 })
 
-it('a mixed selection offers both verbs, each for its own chats, and a chat that fails stays picked under one message', async () => {
-  shelve(done(chat('old', 'Old fix', 60), 900), done(chat('older', 'Older fix', 50), 800))
-  $settledShelfOpen.set(true)
-  refused = new Set(['header', 'older'])
+it('while plain clicks pick, one on a chat that cannot be picked opens nothing and keeps the picks', async () => {
+  $pinnedSessionIds.set(['header'])
+  mount()
+  fireEvent.contextMenu(openButton('Plan the trip'))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }))
+
+  click('Fix the header', {})
+  expect(picked()).toEqual(['Plan the trip'])
+  expect(openButton('Fix the header').hasAttribute('aria-pressed')).toBe(false)
+  expect(onResumeSession).not.toHaveBeenCalled()
+})
+
+it('a selection is of one side of Settled: a pick on the other starts over there, with the one verb it has', () => {
+  shelveTwo()
+  mount()
+  const verbs = () =>
+    within(bar()!)
+      .getAllByRole('button')
+      .map(button => button.textContent)
+
+  click('Plan the trip')
+  click('Write the notes')
+  expect(verbs()).toEqual(['Settle', ''])
+
+  click('Old fix')
+  expect(picked()).toEqual(['Old fix'])
+  expect(said().textContent).toBe('1 selected')
+  expect(verbs()).toEqual(['Reopen', ''])
+
+  click('Older fix', { shiftKey: true })
+  expect(picked()).toEqual(['Old fix', 'Older fix'])
+
+  // A range from the shelf does not reach back over the open chats: it starts with the one clicked.
+  click('Fix the header', { shiftKey: true })
+  expect(picked()).toEqual(['Fix the header'])
+  expect(verbs()).toEqual(['Settle', ''])
+  expect(document.querySelector('[role="checkbox"], input[type="checkbox"]')).toBeNull()
+})
+
+it.each([
+  {
+    all: 'Settled 1 chat.',
+    failing: { id: 'header', title: 'Fix the header' },
+    going: { id: 'trip', title: 'Plan the trip' },
+    none: '1 could not be settled. Try again.',
+    settles: true,
+    some: 'Settled 1 chat. 1 could not be settled. Try again.',
+    verb: 'Settle'
+  },
+  {
+    all: 'Reopened 1 chat.',
+    failing: { id: 'older', title: 'Older fix' },
+    going: { id: 'old', title: 'Old fix' },
+    none: '1 could not be reopened. Try again.',
+    settles: false,
+    some: 'Reopened 1 chat. 1 could not be reopened. Try again.',
+    verb: 'Reopen'
+  }
+])(
+  '$verb: a chat that fails stays picked for another try, under one message whose Undo is for the one that went',
+  async ({ all, failing, going, none, settles, some, verb }) => {
+    const press = () => fireEvent.click(within(bar()!).getByRole('button', { name: verb }))
+    shelveTwo()
+    refused = new Set([failing.id])
+    mount()
+    click(going.title)
+    click(failing.title)
+
+    press()
+    await waitFor(() => expect($notifications.get()).toHaveLength(1))
+    const [partly] = $notifications.get()
+    expect(partly.message).toBe(some)
+    await waitFor(() => expect(picked()).toEqual([failing.title]))
+
+    // Undo moves back what this moved, picks nothing again, and has no Undo of its own.
+    settled.mockClear()
+    act(() => partly.action!.onClick())
+    await waitFor(() => expect(titlesIn(settles ? list() : region('Settled')!)).toContain(going.title))
+    expect(settled.mock.calls).toEqual([[going.id, !settles]])
+    expect(picked()).toEqual([failing.title])
+    expect($notifications.get()).toHaveLength(1)
+
+    clearNotifications()
+    press()
+    await waitFor(() => expect($notifications.get()).toHaveLength(1))
+    expect($notifications.get()[0].message).toBe(none)
+    expect($notifications.get()[0].action).toBeUndefined()
+    expect(picked()).toEqual([failing.title])
+
+    refused.clear()
+    clearNotifications()
+    await waitFor(() => expect(bar()!.hasAttribute('aria-busy')).toBe(false))
+    press()
+    await waitFor(() => expect($notifications.get()).toHaveLength(1))
+    expect($notifications.get()[0].message).toBe(all)
+    expect(picked()).toEqual([])
+    expect(bar()).toBeNull()
+  }
+)
+
+it('in a search, chats reopened together lose the Settled tag and Undo brings it back', async () => {
+  history.default = [found(1, { settled_at: 900 }), found(2, { settled_at: 800 })]
+  mount()
+  searchFor('comet')
+  await waitFor(() => expect(screen.getByText('Comet 2')).toBeTruthy())
+  const tagged = () => ['Comet 1', 'Comet 2'].map(title => Boolean(within(rowOf(title)).queryByText('Settled')))
+  expect(tagged()).toEqual([true, true])
+
+  click('Comet 1')
+  click('Comet 2')
+  fireEvent.click(within(bar()!).getByRole('button', { name: 'Reopen' }))
+  await waitFor(() => expect($notifications.get()[0]?.message).toBe('Reopened 2 chats.'))
+  await waitFor(() => expect(tagged()).toEqual([false, false]))
+
+  act(() => $notifications.get()[0].action!.onClick())
+  await waitFor(() => expect(tagged()).toEqual([true, true]))
+  expect(picked()).toEqual([])
+  expect($notifications.get()).toHaveLength(1)
+})
+
+it('the row’s own Reopen offers Undo as well, and leaves Undo settle to settles', async () => {
+  shelveTwo()
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'Reopen: Old fix' }))
+  await waitFor(() => expect($notifications.get()[0]?.message).toBe('Reopened 1 chat.'))
+  expect(titlesIn(list())).toContain('Old fix')
+  expect(runInboxShortcut('undoSettle')).toBe(false)
+
+  act(() => $notifications.get()[0].action!.onClick())
+  await waitFor(() => expect(titlesIn(region('Settled')!)).toEqual(['Old fix', 'Older fix']))
+  expect(settled.mock.calls).toEqual([
+    ['old', false],
+    ['old', true]
+  ])
+})
+
+it('a picked chat that starts running, is pinned, or is folded away is let go; a new order lets go of none', () => {
+  shelveTwo()
   mount()
 
-  for (const title of ['Plan the trip', 'Fix the header', 'Old fix', 'Older fix']) {
+  for (const title of ['Plan the trip', 'Fix the header', 'Write the notes']) {
     click(title)
   }
 
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-  expect($notifications.get()[0].message).toBe('Settled 1 chat. 1 could not be settled. Try again.')
-  expect(settledCalls(false)).toEqual([])
-  await waitFor(() => expect(picked()).toEqual(['Fix the header', 'Old fix', 'Older fix']))
-  expect(titlesIn(region('Settled')!)).toContain('Plan the trip')
+  act(() => setSidebarOrdering('created'))
+  expect(said().textContent).toBe('3 selected')
 
-  clearNotifications()
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Reopen' }))
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-  expect($notifications.get()[0].message).toBe('1 could not be reopened. Try again.')
-  expect(settledCalls(false)).toEqual(['old', 'older'])
-  await waitFor(() => expect(picked()).toEqual(['Fix the header', 'Older fix']))
-  expect(titlesIn(list())).toContain('Old fix')
+  run('header', { busy: true })
+  expect(said().textContent).toBe('2 selected')
+  expect(picked()).toEqual(['Plan the trip', 'Write the notes'])
+
+  act(() => $pinnedSessionIds.set(['trip']))
+  expect(picked()).toEqual(['Write the notes'])
+
+  act(() => $sidebarStatusFilter.set(['needs-input']))
+  expect(said().textContent).toBe('')
+  act(() => $sidebarStatusFilter.set([]))
+  expect(picked()).toEqual([])
+
+  click('Old fix')
+  act(() => $settledShelfOpen.set(false))
+  expect(bar()).toBeNull()
+  act(() => $settledShelfOpen.set(true))
+  expect(picked()).toEqual([])
 })
 
 it('after a bulk action focus goes to the nearest chat still there, and to the list when none is', async () => {
@@ -918,6 +1099,231 @@ it('a selection lets go of a chat that leaves the list, and of everything when t
   searchFor('the')
   expect(picked()).toEqual([])
   expect(bar()).toBeNull()
+})
+
+// ── The strip, in New chat's place ──────────────────────────────────────────────────────────────
+
+const field = () => screen.queryByLabelText<HTMLInputElement>(/search/i, { selector: 'input' })
+const newChat = () => screen.queryByRole('button', { name: /^New (chat|session)$/ })
+const inStrip = (name: string) => within(bar()!).getByRole<HTMLButtonElement>('button', { name })
+const searchShortcut = () => act(() => void window.dispatchEvent(new CustomEvent(SESSION_SEARCH_FOCUS_EVENT)))
+/** What stands under the header: the strip, the search field or New chat. */
+const onTop = () => [bar() && 'strip', field() && 'search', newChat() && 'new chat'].filter(Boolean)
+
+it('the strip takes the place of New chat, and of a search, which comes back with its text and its hits', async () => {
+  mount()
+  act(() => $inboxProjects.set([web]))
+  expect(onTop()).toEqual(['new chat'])
+
+  click('Fix the header')
+  expect(onTop()).toEqual(['strip'])
+  // Where New chat was: over the project the list is narrowed to, which keeps its place.
+  expect(bar()!.compareDocumentPosition(region('Website')!)).toBe(window.Node.DOCUMENT_POSITION_FOLLOWING)
+  fireEvent.click(inStrip('Clear selection'))
+  expect(onTop()).toEqual(['new chat'])
+
+  searchFor('the')
+  await waitFor(() => expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes']))
+  await waitFor(() => expect(searches.length).toBeGreaterThan(0))
+  const asked = searches.length
+
+  click('Write the notes')
+  expect(onTop()).toEqual(['strip'])
+  expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes'])
+
+  fireEvent.click(inStrip('Clear selection'))
+  expect(onTop()).toEqual(['search'])
+  expect(field()!.value).toBe('the')
+  expect(document.activeElement).not.toBe(field())
+  expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes'])
+  expect(searches).toHaveLength(asked)
+})
+
+it('search, by its button or its shortcut, lets the selection go and then does what it always does', () => {
+  mount()
+  searchFor('the')
+  click('Fix the header')
+  fireEvent.click(screen.getByRole('button', { name: /search/i }))
+  expect(picked()).toEqual([])
+  expect(onTop()).toEqual(['new chat'])
+
+  click('Plan the trip')
+  searchShortcut()
+  expect(picked()).toEqual([])
+  expect(onTop()).toEqual(['search'])
+  expect(field()!.value).toBe('')
+  expect(document.activeElement).toBe(field())
+
+  // With a search behind the strip, the shortcut goes to the field as it was.
+  fireEvent.change(field()!, { target: { value: 'the' } })
+  click('Fix the header')
+  searchShortcut()
+  expect(onTop()).toEqual(['search'])
+  expect(field()!.value).toBe('the')
+  expect(document.activeElement).toBe(field())
+})
+
+it('New chat by its shortcut lets the selection go and starts the chat', () => {
+  mount()
+  click('Plan the trip')
+  const before = $freshSessionRequest.get()
+
+  act(() => void expect(requestSimplifiedNewSession()).toBe(true))
+  expect($freshSessionRequest.get()).not.toBe(before)
+  expect(picked()).toEqual([])
+  expect(onTop()).toEqual(['new chat'])
+})
+
+it.each([
+  { button: 'Settle', takes: 0 },
+  { button: 'Settle', takes: 300 },
+  { button: 'Reopen', takes: 300 },
+  { button: 'Clear selection', takes: 0 }
+])(
+  'a double click on $button starts no new chat when the strip leaves after $takes ms, and New chat works again soon after',
+  async ({ button, takes }) => {
+    vi.useFakeTimers()
+    saving = () => new Promise(resolve => setTimeout(resolve, takes))
+    shelveTwo()
+    mount()
+    click(button === 'Reopen' ? 'Old fix' : 'Plan the trip')
+    const before = $freshSessionRequest.get()
+
+    fireEvent.click(inStrip(button), { detail: 1 })
+    await act(() => vi.advanceTimersByTimeAsync(takes))
+    expect(onTop()).toEqual(['new chat'])
+
+    // The second click of the pair, and a second one slow enough to count as a click of its own.
+    fireEvent.click(newChat()!, { detail: 2 })
+    await act(() => vi.advanceTimersByTimeAsync(450))
+    fireEvent.click(newChat()!, { detail: 1 })
+    expect($freshSessionRequest.get()).toBe(before)
+
+    // The keyboard need not wait.
+    fireEvent.click(newChat()!, { detail: 0 })
+    const byKey = $freshSessionRequest.get()
+    expect(byKey).not.toBe(before)
+
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    fireEvent.click(newChat()!, { detail: 1 })
+    expect($freshSessionRequest.get()).not.toBe(byKey)
+  }
+)
+
+it('a double click on × in a search does not go on to the field’s own Clear', async () => {
+  mount()
+  searchFor('the')
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Clear search' })).toBeTruthy())
+  click('Fix the header')
+
+  fireEvent.click(inStrip('Clear selection'), { detail: 1 })
+  fireEvent.click(await screen.findByRole('button', { name: 'Clear search' }), { detail: 2 })
+  expect(onTop()).toEqual(['search'])
+  expect(field()!.value).toBe('the')
+})
+
+it('the verb and the settle shortcut start one run between them, and what is picked or let go meanwhile stays so', async () => {
+  let save = () => {}
+  const saved = new Promise<void>(resolve => (save = resolve))
+  saving = () => saved
+  mount()
+  click('Plan the trip')
+  click('Fix the header')
+
+  act(() => {
+    fireEvent.click(inStrip('Settle'))
+    // The chord is taken, not handed on, and starts nothing.
+    expect(runInboxShortcut('settle')).toBe(true)
+  })
+  expect(bar()!.getAttribute('aria-busy')).toBe('true')
+  expect(inStrip('Settle').disabled).toBe(true)
+  act(() => void expect(runInboxShortcut('settle')).toBe(true))
+
+  fireEvent.click(inStrip('Clear selection'))
+  expect(picked()).toEqual([])
+  act(() => openButton('Write the notes').focus())
+  act(() => void expect(runInboxShortcut('settle')).toBe(true))
+  click('Compare engines')
+
+  save()
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+  expect(settled.mock.calls.map(([id]) => id).sort()).toEqual(['header', 'trip'])
+  await waitFor(() => expect(bar()!.hasAttribute('aria-busy')).toBe(false))
+  expect(picked()).toEqual(['Compare engines'])
+  expect(inStrip('Settle').disabled).toBe(false)
+})
+
+it('× and Escape leave the focus on the chat picking had come to, and an action that failed leaves it on a chat', async () => {
+  mount()
+  click('Plan the trip')
+  click('Fix the header')
+  act(() => inStrip('Clear selection').focus())
+  fireEvent.click(inStrip('Clear selection'))
+  await waitFor(() => expect(document.activeElement).toBe(openButton('Fix the header')))
+
+  click('Write the notes')
+  act(() => inStrip('Settle').focus())
+  fireEvent.keyDown(inStrip('Settle'), { key: 'Escape' })
+  expect(picked()).toEqual([])
+  await waitFor(() => expect(document.activeElement).toBe(openButton('Write the notes')))
+
+  refused = new Set(['research'])
+  click('Compare engines')
+  act(() => inStrip('Settle').focus())
+  fireEvent.click(inStrip('Settle'))
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+  await waitFor(() => expect(document.activeElement).toBe(openButton('Compare engines')))
+  expect(picked()).toEqual(['Compare engines'])
+})
+
+const nextFrame = () => act(() => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))))
+
+it('Escape with the focus elsewhere lets the selection go and moves no focus', async () => {
+  mount()
+  click('Plan the trip')
+  act(() => openButton('Write the notes').focus())
+  fireEvent.keyDown(openButton('Write the notes'), { key: 'Escape' })
+
+  await nextFrame()
+  expect(picked()).toEqual([])
+  expect(document.activeElement).toBe(openButton('Write the notes'))
+})
+
+it('a strip that leaves because its last chat started running passes on the focus it had, and takes none it had not', async () => {
+  mount()
+  click('Plan the trip')
+  act(() => inStrip('Settle').focus())
+  run('trip', { busy: true })
+  expect(bar()).toBeNull()
+  await waitFor(() => expect(document.activeElement).toBe(openButton('Plan the trip')))
+
+  click('Write the notes')
+  act(() => openButton('Plan the trip').blur())
+  run('notes', { busy: true })
+  await nextFrame()
+  expect(bar()).toBeNull()
+  expect(document.activeElement).toBe(document.body)
+})
+
+it("Select from a row's ⋯ leaves the focus on that chat, from where the keyboard goes on picking", async () => {
+  mount()
+  const more = within(rowOf('Plan the trip')).getByRole('button', { name: /actions: Plan the trip/ })
+  act(() => more.focus())
+  fireEvent.keyDown(more, { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }))
+
+  // Its ⋯ is hidden while it is picked, and could not take the focus back.
+  await waitFor(() => expect(document.activeElement).toBe(openButton('Plan the trip')))
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(openButton('Fix the header'))
+  fireEvent.click(document.activeElement!, { detail: 0 })
+  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+
+  // An open menu takes Escape before the selection does.
+  fireEvent.contextMenu(openButton('Write the notes'))
+  fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
 })
 
 // ── A project shared between agents ─────────────────────────────────────────────────────────────
@@ -1063,6 +1469,56 @@ it('offers no Settle and no picking for the chats of a gateway that cannot settl
   expect(items.filter(label => label === 'Settle' || label === 'Select')).toEqual([])
 })
 
+it('the chats of a gateway that cannot settle keep their own clicks: Cmd opens a tab, a plain one lets the selection go', () => {
+  $sessions.set([...chats.slice(0, 3), fromOldGateway(chats[3])])
+  mount()
+  click('Plan the trip')
+
+  click('Compare engines')
+  expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['research'])
+  expect(picked()).toEqual(['Plan the trip'])
+
+  click('Compare engines', {})
+  expect(onResumeSession).toHaveBeenCalledWith('research', expect.objectContaining({ id: 'research' }))
+  expect(picked()).toEqual([])
+})
+
+it('a chat two owners list under one id is not picked, by click or by range', () => {
+  $sessions.set([
+    chats[0],
+    chat('twin', 'Twin here', 90),
+    chat('twin', 'Twin there', 80, { connection_id: 'studio' }),
+    chat('later', 'Old plan', 50)
+  ])
+  mount()
+
+  click('Twin here')
+  expect(picked()).toEqual([])
+  click('Plan the trip')
+  click('Old plan', { shiftKey: true })
+  expect(titlesIn(list())).toEqual(['Plan the trip', 'Twin here', 'Twin there', 'Old plan'])
+  expect(picked()).toEqual(['Plan the trip', 'Old plan'])
+})
+
+it('an archived chat a search found is not picked, as its own row has no Settle, and a click meant to pick does nothing to it', async () => {
+  history.default = [found(1), found(2, { archived: true })]
+  mount()
+  searchFor('comet')
+  await waitFor(() => expect(screen.getByText('Comet 2')).toBeTruthy())
+
+  click('Comet 2')
+  expect(picked()).toEqual([])
+  click('Comet 1')
+  click('Comet 2', { shiftKey: true })
+  expect(picked()).toEqual(['Comet 1'])
+  expect($pinnedSessionIds.get()).toEqual([])
+  expect($sessionTiles.get()).toEqual([])
+
+  fireEvent.contextMenu(openButton('Comet 2'))
+  const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent)
+  expect(items.filter(label => label === 'Settle' || label === 'Select')).toEqual([])
+})
+
 it('a project of an agent whose gateway cannot settle carries no Settle project action', () => {
   $sessions.set(chats.map(fromOldGateway))
   mount()
@@ -1110,6 +1566,23 @@ it('the settle shortcut acts on the picked chats, else on the focused row, and i
   act(() => void expect(runInboxShortcut('undoSettle')).toBe(true))
   await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'notes']))
   expect(runInboxShortcut('undoSettle')).toBe(false)
+})
+
+it('with nothing picked the settle shortcut goes by the focused row’s own rules: a pinned chat settles, a running one says why not', async () => {
+  $pinnedSessionIds.set(['trip'])
+  mount()
+  run('header', { busy: true })
+
+  act(() => openButton('Plan the trip').focus())
+  act(() => void expect(runInboxShortcut('settle')).toBe(true))
+  await waitFor(() => expect(settledCalls(true)).toEqual(['trip']))
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+
+  act(() => openButton('Fix the header').focus())
+  act(() => void expect(runInboxShortcut('settle')).toBe(true))
+  await waitFor(() => expect($notifications.get()).toHaveLength(2))
+  expect($notifications.get()[0].message).toBe('“Fix the header” is still running or waiting for you.')
+  expect(settledCalls(true)).toEqual(['trip'])
 })
 
 it('the shortcuts stand down while a menu is open, and with no Inbox on screen', async () => {

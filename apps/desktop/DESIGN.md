@@ -395,6 +395,17 @@ In a split chat layout, select a pane before choosing a chat in the sidebar. The
 that pane; choosing an already-open chat focuses its tab instead. Close pane merges its tabs
 into another pane without deleting conversations. The last chat pane stays open.
 
+In the one list of chats (`app/chat/sidebar/inbox/`) several can be picked to settle or reopen together:
+⌘/Ctrl-click, Shift-click for a range, or Select in a row's menu, after which plain clicks and taps pick.
+There are no checkboxes: a picked chat takes the pressed fill inside a 1.5px rule
+(`--portal-sidebar-row-picked-rule`), and the open one keeps its own fill, inside a brand rule. A picked
+row hides its ⋯ and ✓ but not its age, so nothing in it moves under the pointer; on touch every row hides
+them while chats are picked, so a tap can only pick. A chat that Settle would leave alone (running,
+waiting, pinned) cannot be picked, and picks are of one side of Settled, so the strip for them is a count,
+one verb and ×. It stands in the place of New chat, or of the search field, at their height
+(`--portal-row-panel`), and nothing under it moves. In the narrowest sidebars the verb drops its icon and
+the count's words, never its number, end in an ellipsis.
+
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
@@ -1344,6 +1355,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-row-selected-shadow` | `inset 0 0 0 1px var(--portal-sidebar-row-selected-rule)` | ″ | The open chat's inset rule (and, in the dark palette, its lift); a mode or skin replaces the whole shadow, never a piece of it. |
 | `--portal-sidebar-row-hover-rule` | `var(--portal-raw-ink-20)` | ″ |  |
 | `--portal-sidebar-row-hover-rule-width` | `1.5px` | ″ |  |
+| `--portal-sidebar-row-picked-rule` | `color-mix(in srgb, var(--ui-base) 45%, transparent)` | `var(--portal-raw-ink-20)` | A chat picked in the Inbox: the rule around its fill, at the hover rule's width. The dark palette's open chat is grey with a rule of its own, so there a pick's is clearly the brighter one. |
 | `--portal-sidebar-card` | `var(--portal-raw-ink-5)` | ″ |  |
 | `--portal-sidebar-action` | `var(--portal-raw-ink-5)` | `var(--portal-raw-ink-2)` | New chat (16292:15511): 40px, radius 3, light/5 (dark/2 on light), 12px sides, 10px gap, a 16px glyph; rimless light/5 keycaps (16292:15520) in the mono font at 11px, 60% ink. The search button (16292:15507) is a 30px square on the same fill. |
 | `--portal-sidebar-action-key` | `var(--portal-raw-ink-5)` | ″ |  |

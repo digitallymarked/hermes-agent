@@ -1203,8 +1203,13 @@ button.portal-section-title:hover {
   color: var(--ui-text-quaternary);
 }
 
-/* The hover pair takes the space the row's age gives up, plus this. */
-.portal-session-item:has(> .portal-row-settle):is(:hover, :has(:focus-visible), :has(.portal-row-action[data-state='open']))
+/* The hover pair takes the space the row's age gives up, plus this. A picked row (`data-selected`, the
+   Inbox's) shows neither, so it keeps its age and its room. */
+.portal-session-item:where(:not([data-selected])):has(> .portal-row-settle):is(
+    :hover,
+    :has(:focus-visible),
+    :has(.portal-row-action[data-state='open'])
+  )
   > .portal-session-row {
   padding-inline-end: 4.125rem;
 }
@@ -1243,7 +1248,7 @@ button.portal-section-title:hover {
   pointer-events: none;
 }
 
-.portal-session-item[data-actions]:is(
+.portal-session-item[data-actions]:where(:not([data-selected])):is(
     :hover,
     :has(:focus-visible),
     [data-state='open'],

@@ -9,6 +9,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -65,7 +66,7 @@ import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../ses
 
 import { dayHeadings } from './inbox/day-groups'
 import { useInboxCopy } from './inbox/inbox-copy'
-import { $inboxSelection, pickByClick, startInboxPicking } from './inbox/inbox-selection'
+import { $inboxSelection, pickByClick, pickKind, startInboxPicking } from './inbox/inbox-selection'
 import { mergeVisibleReorder } from './order'
 import {
   capAgentChats,
@@ -511,9 +512,13 @@ function useRowSettle(
  *  line, the Settle verb and whether the row is picked. A list without those props gets none of it. */
 function useInboxRow(
   row: SessionInfo,
-  props: Pick<SessionRowProps, 'ambiguousIds' | 'onSettle' | 'renderDetail' | 'selectable' | 'settledKeys'>,
+  props: Pick<
+    SessionRowProps,
+    'ambiguousIds' | 'onSettle' | 'pinnedIds' | 'renderDetail' | 'selectable' | 'settledKeys'
+  >,
   dotState: SessionDotState,
-  surface: ListSurface
+  surface: ListSurface,
+  rowRef: RefObject<HTMLElement | null>
 ) {
   const copy = useInboxCopy()
   const { renderDetail } = props
@@ -524,11 +529,26 @@ function useInboxRow(
   const settle = useRowSettle(row, props, dotState, able)
   const ambiguous = props.ambiguousIds.has(row.id)
   const rowKey = sessionRowKey(row)
-  // Picking is for settling and reopening together: a chat that can do neither is not picked.
-  const selectable = Boolean(props.selectable) && !ambiguous && able
+  // A chat is picked for the verb its own row has: an archived one has none.
+  const kind = props.selectable
+    ? pickKind({
+        ambiguous,
+        dot: dotState,
+        pinned: props.pinnedIds.has(rowKey),
+        provisional: false,
+        settled: Boolean(settle?.settled),
+        settles: Boolean(settle)
+      })
+    : null
   // A button that is picked or not while chats are being picked; at rest it only opens its chat.
-  const picked = useStoreSelector($inboxSelection, ({ keys, picking }) =>
-    !selectable ? undefined : keys.has(rowKey) ? true : picking ? false : undefined
+  const picked = useStoreSelector($inboxSelection, selection =>
+    !kind
+      ? undefined
+      : selection.kind === kind && selection.keys.has(rowKey)
+        ? true
+        : selection.picking
+          ? false
+          : undefined
   )
 
   return {
@@ -542,9 +562,16 @@ function useInboxRow(
     outcome,
     outcomeLabel: outcome && copy[outcome],
     picked,
-    /** Whether the click picked the row instead of opening its chat. */
-    pickedByClick: (event: MouseEvent) => selectable && pickByClick(event, rowKey),
-    select: selectable ? { label: copy.select, onSelect: () => startInboxPicking(rowKey) } : undefined,
+    /** Whether the click was the selection's instead of the row's. */
+    pickedByClick: (event: MouseEvent) =>
+      Boolean(props.selectable) && pickByClick(event, { key: rowKey, kind, picks: able && !ambiguous }),
+    select: kind
+      ? {
+          focus: () => rowRef.current?.querySelector<HTMLElement>('.portal-session-open')?.focus(),
+          label: copy.select,
+          onSelect: () => startInboxPicking({ key: rowKey, kind })
+        }
+      : undefined,
     settle,
     settleButton: ambiguous ? undefined : settle,
     settledTag: surface === 'search' && settle?.settled ? settle.settledLabel : undefined
@@ -873,7 +900,7 @@ function StoredSessionRow({
   const popoverOpenHere = useStoreSelector($subagentPopoverTarget, target => target?.sessionId === row.id)
   const { onTransitionStart, revealing, titleRef, titleStyle } = useTitleRevealMask()
   const liveTurn = hasLiveTurn(dotState)
-  const inboxRow = useInboxRow(row, props, dotState, surface)
+  const inboxRow = useInboxRow(row, props, dotState, surface, rowRef)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
   const stateLabel =
@@ -1152,8 +1179,9 @@ function ProvisionalSessionRow({
   onResumeSession,
   projectColor,
   row,
+  selectable,
   selected
-}: Pick<SimplifiedSessionListProps, 'projectColor'> & {
+}: Pick<SimplifiedSessionListProps, 'projectColor' | 'selectable'> & {
   onDeleteSession: (id: string, row?: SessionInfo) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
   row: SessionInfo
@@ -1179,7 +1207,12 @@ function ProvisionalSessionRow({
           aria-current={selected ? 'page' : undefined}
           className="portal-session-row"
           data-provisional="true"
-          onClick={() => onResumeSession(row.id, row)}
+          onClick={event => {
+            // Never picked, yet a range can end on it, and a click meant to pick must not open it.
+            if (!selectable || !pickByClick(event, { key: sessionRowKey(row), kind: null, picks: true })) {
+              onResumeSession(row.id, row)
+            }
+          }}
         >
           <SessionRowMark projectColor={projectColor} row={row} state="idle" />
           <span className="contents" data-slot="session-row-leading">
@@ -1230,6 +1263,7 @@ const SessionRow = memo(function SessionRow(props: SessionRowProps) {
       onResumeSession={props.onResumeSession}
       projectColor={props.projectColor}
       row={props.row}
+      selectable={props.selectable}
       selected={props.selected}
     />
   ) : (

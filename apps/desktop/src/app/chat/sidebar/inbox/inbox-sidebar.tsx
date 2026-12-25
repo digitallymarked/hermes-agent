@@ -16,7 +16,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
 import { $sessionDotStateById } from '@/store/session-dot-state'
-import { $settledShelfOpen, $settlingOwners, $settlingPossible, settlesFor } from '@/store/session-settled'
+import { $settledShelfOpen, $settlingPossible } from '@/store/session-settled'
 
 import { FocusedSessionList } from '../focused-session-list'
 import type { ChatSidebar } from '../index'
@@ -48,7 +48,8 @@ import { useInboxCopy } from './inbox-copy'
 import { InboxList, type InboxPager } from './inbox-list'
 import { arrangeInbox } from './inbox-model'
 import { InboxScopeHeader } from './inbox-project-header'
-import { InboxSelectionBar } from './inbox-selection-bar'
+import { clearInboxSelection } from './inbox-selection'
+import { InboxSelectionBar, useStripClicks } from './inbox-selection-bar'
 import { useShownProjects } from './use-inbox-projects'
 import { useInboxScope } from './use-inbox-scope'
 import { useInboxSelection } from './use-inbox-selection'
@@ -77,6 +78,12 @@ function useProjectWarmup() {
 }
 
 const clearProject = () => $inboxProjects.set([])
+
+const startOver = () => {
+  clearInboxSelection()
+  clearProject()
+}
+
 const NO_SETTLED_PROJECTS: never[] = []
 const settledDay = (row: SessionInfo) => Number(row.settled_at) * 1000
 
@@ -114,14 +121,13 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const gatewayState = useStore($gatewayState)
   const activeConnection = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
-  const searchBox = usePortalSidebarSearch(setQuery)
+  const searchBox = usePortalSidebarSearch(setQuery, clearInboxSelection)
   const orchestrator = useOrchestrator(agents.owner)
   const hiddenAgents = useStore($hiddenSidebarAgents)
   const pinsOpen = useStore($portalPinnedSectionOpen)
   const shelfOpen = useStore($settledShelfOpen)
   const dots = useStore($sessionDotStateById)
   const turns = useStore($inboxTurns)
-  const settlingOwners = useStore($settlingOwners)
   const settlingPossible = useStore($settlingPossible)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -206,31 +212,31 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
         ...(shelfShown ? scopedSettled : [])
       ]
   const selection = useInboxSelection({
+    ...shared,
     listRef,
     onReopened: row => search.saveHit(row, { settled_at: null }),
-    onSettle: shared.onSettle,
-    pinnedIds: shared.pinnedIds,
-    // What can be picked: a chat whose gateway cannot settle has no verb to be picked for.
-    rows: screenRows.filter(row => !row.provisional && settlesFor(settlingOwners, row)),
-    scope: `${showArchived}\n${scopeKey}`,
-    settledKeys: shared.settledKeys
+    rows: screenRows,
+    scope: `${showArchived}\n${scopeKey}`
   })
   const quiet = !sidebar.loading && !search.pending && !search.failed && !search.hasMore
   const empty = quiet && visible.length + inbox.pinned.length === 0
   const list = { ...shared, flat: true, projectColor, renderDetail, searching, selectable: true }
 
   return (
-    <Sidebar className="portal-sidebar portal-inbox" collapsible="none" data-tour="sessions-sidebar">
+    <Sidebar
+      className="portal-sidebar portal-inbox"
+      collapsible="none"
+      data-selecting={selection.count > 0 ? '' : undefined}
+      data-tour="sessions-sidebar"
+    >
       <SidebarContent className="portal-sidebar-content" onKeyDown={moveRowFocus}>
         <PortalSidebarHead search={searchBox} />
-        {searchBox.open && (
-          <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
-        )}
-        <SimplifiedNewSession
-          hidden={searchBox.open}
+        <InboxTopSlot
           onSplit={props.onNewSessionSplit}
-          orchestrator={{ ...orchestrator, onStart: clearProject }}
-          sessions={all}
+          orchestrator={orchestrator}
+          searchBox={searchBox}
+          selection={selection}
+          sidebar={sidebar}
         />
         <SidebarStorageCorruptNotice />
         <PortalActiveFilterBar />
@@ -251,12 +257,6 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
             shown={shown}
           />
         )}
-        <InboxSelectionBar
-          count={selection.count}
-          onClear={selection.clear}
-          onReopen={selection.reopen}
-          onSettle={selection.settle}
-        />
         <InboxList
           empty={empty}
           inbox={inbox}
@@ -307,6 +307,39 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
       <PortalSidebarLiveRegion sessions={all} />
       <PortalSubagentPopoverHost />
     </Sidebar>
+  )
+}
+
+interface InboxTopSlotProps {
+  onSplit: ComponentProps<typeof SimplifiedNewSession>['onSplit']
+  orchestrator: ReturnType<typeof useOrchestrator>
+  searchBox: ReturnType<typeof usePortalSidebarSearch>
+  selection: ReturnType<typeof useInboxSelection>
+  sidebar: AgentSidebar
+}
+
+/** The one place under the header: the strip while chats are picked, else the search field while it is out,
+ *  else New chat's row. The other two wait behind the strip as they were. */
+function InboxTopSlot({ onSplit, orchestrator, searchBox, selection, sidebar }: InboxTopSlotProps) {
+  const { all, query, search, setQuery } = sidebar
+  const selecting = selection.count > 0
+  const stripClicks = useStripClicks(selecting)
+
+  return (
+    <>
+      <InboxSelectionBar {...selection} />
+      <div className="contents" onClickCapture={stripClicks}>
+        {searchBox.open && !selecting && (
+          <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
+        )}
+        <SimplifiedNewSession
+          hidden={searchBox.open || selecting}
+          onSplit={onSplit}
+          orchestrator={{ ...orchestrator, onStart: startOver }}
+          sessions={all}
+        />
+      </div>
+    </>
   )
 }
 

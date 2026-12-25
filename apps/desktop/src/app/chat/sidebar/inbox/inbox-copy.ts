@@ -14,6 +14,7 @@ export interface InboxCopy {
   project: string
   /** The row menu's way into picking several chats. */
   select: string
+  /** The strip's count. Where the verb beside it is long the number comes first, and only the words are cut. */
   selected: (count: number) => string
   showProject: string
   today: string
@@ -48,7 +49,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     previous7Days: 'Letzte 7 Tage',
     older: 'Älter',
     select: 'Auswählen',
-    selected: count => `Ausgewählt: ${count}`,
+    selected: count => `${count} ausgewählt`,
     clearSelection: 'Auswahl aufheben'
   },
   fr: {
@@ -63,7 +64,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     previous7Days: '7 derniers jours',
     older: 'Plus anciens',
     select: 'Sélectionner',
-    selected: count => `Sélectionnés : ${count}`,
+    selected: count => `${count} ${count < 2 ? 'sélectionné' : 'sélectionnés'}`,
     clearSelection: 'Effacer la sélection'
   },
   es: {
@@ -78,7 +79,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     previous7Days: 'Últimos 7 días',
     older: 'Anteriores',
     select: 'Seleccionar',
-    selected: count => `Seleccionados: ${count}`,
+    selected: count => `${count} ${count === 1 ? 'seleccionado' : 'seleccionados'}`,
     clearSelection: 'Quitar la selección'
   },
   ja: {

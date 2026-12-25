@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const gateway = vi.hoisted(() => ({ request: vi.fn() }))
 
@@ -8,17 +8,18 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: gateway.request
 }))
 
+import { setApiRequestConnection } from '@/api/client'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, type PortalProject } from '@/store/portal-projects'
 import { $messagingSessions, $sessions } from '@/store/session'
-import { resetSettledSessions } from '@/store/session-settled'
+import { $settledSessions, resetSettledSessions } from '@/store/session-settled'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { portalSettleCopy } from './portal-settle-copy'
-import { settleProject } from './settle-actions'
+import { reopenPicked, settleProject, undoLastSettle } from './settle-actions'
 
 const copy = portalSettleCopy('en')
 const project: PortalProject = { agents: ['default', 'scout'], backend: true, createdAt: 1, id: 'web', name: 'Website' }
@@ -33,6 +34,10 @@ const scoutChat = chat('scout-chat', 'desktop', 'scout')
 /** The open messaging chats the gateways list for the sidebar's scope, and whose the answer had to leave out. */
 let listing: { errors?: { error: string; profile: string }[]; sessions: ReturnType<typeof chat>[] } = { sessions: [] }
 const patched: [id: string, settled: unknown][] = []
+/** The connection each of those writes went to. */
+const patchedOn: (string | undefined)[] = []
+/** Chats whose settle or reopen the backend fails to save. */
+let refused: string[] = []
 const sentWith = (settled: boolean) =>
   patched
     .filter(([, value]) => value === settled)
@@ -46,6 +51,8 @@ const marked = (reopen: boolean) =>
 
 beforeEach(() => {
   patched.length = 0
+  patchedOn.length = 0
+  refused = []
   listing = { sessions: [] }
   $sessions.set([])
   $messagingSessions.set([])
@@ -60,7 +67,17 @@ beforeEach(() => {
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: {
-      api: async ({ body, method, path }: { body?: { settled?: boolean }; method?: string; path: string }) => {
+      api: async ({
+        body,
+        connectionId,
+        method,
+        path
+      }: {
+        body?: { settled?: boolean }
+        connectionId?: string
+        method?: string
+        path: string
+      }) => {
         const { pathname } = new URL(path, 'http://backend')
         const id = pathname.split('/')[3] ?? ''
 
@@ -69,7 +86,12 @@ beforeEach(() => {
         }
 
         if (method === 'PATCH') {
+          if (refused.includes(id)) {
+            throw new Error('could not be saved')
+          }
+
           patched.push([id, body?.settled])
+          patchedOn.push(connectionId)
 
           return { ok: true }
         }
@@ -87,8 +109,76 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  setApiRequestConnection(null)
   Reflect.deleteProperty(window, 'hermesDesktop')
   gateway.request.mockReset()
+})
+
+describe('reopening the picked chats', () => {
+  const settled = ['a', 'b', 'c'].map(id => ({ ...chat(id, 'desktop'), settled_at: 200 }))
+
+  it.each([
+    { failing: [], message: 'Reopened 3 chats.', undo: true },
+    { failing: ['b'], message: 'Reopened 2 chats. 1 could not be reopened. Try again.', undo: true },
+    { failing: ['b', 'c'], message: 'Reopened 1 chat. 2 could not be reopened. Try again.', undo: true },
+    { failing: ['a', 'b', 'c'], message: '3 could not be reopened. Try again.', undo: false }
+  ])('with $failing.length of 3 failing, one message says so: $message', async ({ failing, message, undo }) => {
+    vi.useFakeTimers()
+    refused = failing
+
+    expect((await reopenPicked(settled, copy)).map(row => row.id).sort()).toEqual(failing)
+    expect($notifications.get().map(shown => [shown.message, Boolean(shown.action)])).toEqual([[message, undo]])
+
+    // Undo is on offer for eight seconds; what failed stays said until it is closed.
+    vi.advanceTimersByTime(7_900)
+    expect($notifications.get()).toHaveLength(1)
+    vi.advanceTimersByTime(100)
+    expect($notifications.get()).toHaveLength(failing.length > 0 ? 1 : 0)
+  })
+
+  it('Undo settles the chats it reopened and no other, on the connection they are on, and says nothing more', async () => {
+    setApiRequestConnection('laptop')
+    refused = ['b']
+    await reopenPicked(settled, copy)
+    const [{ action }] = $notifications.get()
+    clearNotifications()
+    refused = []
+
+    // The shortcut takes back a settle, and this is none.
+    expect(undoLastSettle()).toBe(false)
+    setApiRequestConnection('studio')
+    action!.onClick()
+    await vi.waitFor(() => expect(sentWith(true)).toEqual(['a', 'c']))
+    await vi.waitFor(() =>
+      expect(
+        $settledSessions
+          .get()
+          .map(row => row.id)
+          .sort()
+      ).toEqual(['a', 'c'])
+    )
+
+    expect(patchedOn).toEqual(['laptop', 'laptop', 'laptop', 'laptop'])
+    expect($notifications.get()).toEqual([])
+    expect(undoLastSettle()).toBe(false)
+  })
+
+  it('an Undo that has to leave a chat open says which and why', async () => {
+    await reopenPicked(settled, copy)
+    const [{ action }] = $notifications.get()
+    clearNotifications()
+    publishSessionState('runtime-a', { ...createClientSessionState('a'), busy: true })
+    refused = ['b']
+
+    action!.onClick()
+    await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+    expect(sentWith(true)).toEqual(['c'])
+    expect($notifications.get()[0].message).toBe(
+      '1 still running or waiting for you. 1 could not be settled. Try again.'
+    )
+    expect($notifications.get()[0].action).toBeUndefined()
+  })
 })
 
 it('settling a backend project settles the messaging chats the sidebar files under it, and Undo reopens the same chats', async () => {

@@ -7,6 +7,7 @@ import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
+import { $inboxShowing } from '@/store/chat-inbox'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { forgetRowOutcome } from '@/store/inbox-outcomes'
@@ -68,7 +69,7 @@ import {
   narrowingStatusFilter
 } from './portal/portal-session-filter'
 import { usePortalSettleCopy } from './portal/portal-settle-copy'
-import { reopenChats, settleChat } from './portal/settle-actions'
+import { reopenChats, reopenPicked, settleChat } from './portal/settle-actions'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
@@ -468,8 +469,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
     }
   }
 
+  // The Inbox says so with an Undo, as for chats reopened together; the sidebar by agent speaks up only when
+  // it fails.
   async function reopenRow(row: SessionInfo) {
-    if ((await reopenChats([row], settleCopy)).length === 0) {
+    const reopen = $inboxShowing.get() ? reopenPicked : reopenChats
+
+    if ((await reopen([row], settleCopy)).length === 0) {
       search.saveHit(row, { settled_at: null })
     }
   }

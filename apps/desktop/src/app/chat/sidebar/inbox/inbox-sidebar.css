@@ -57,20 +57,80 @@
   line-height: 1rem;
 }
 
-/* ── Picked chats: the hover fill inside the hover rule, so a pick reads apart from the open chat's
-   brand fill and from the focus ring. The rule traces the fill, as it does on a dragged row. ──── */
-
-.portal-inbox .portal-session-item[data-selected] > .portal-session-row::before,
-.portal-inbox .portal-session-item[data-selected] > .portal-session-row::after {
-  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-hover-rule);
-}
-
-.portal-inbox .portal-session-item[data-selected] > .portal-session-row:not([aria-current='page'])::before {
-  opacity: 1;
-}
+/* ── Picked chats: the pressed fill inside a rule, so a pick reads apart from a hovered chat, from the
+   open one and from the focus ring. The open chat keeps its fill when picked, inside a brand rule. The
+   rule traces the fill, as it does on a dragged row. ─────────────────────────────────────────────── */
 
 .portal-inbox .portal-session-item[data-selected] > .portal-session-row {
   color: var(--portal-sidebar-row-selected-ink);
+}
+
+.portal-inbox .portal-session-item[data-selected] > .portal-session-row:not([aria-current='page'])::before {
+  background: var(--portal-sidebar-press);
+  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-picked-rule);
+  opacity: 1;
+}
+
+.portal-inbox .portal-session-item[data-selected] > .portal-session-row[aria-current='page']::after {
+  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-text-brand);
+}
+
+/* The strip acts for a picked chat, so its own actions stand aside. The rules that clear room for them
+   under the pointer leave it out, and its title and age stay where they were. */
+.portal-inbox .portal-session-item[data-selected] > .portal-row-action {
+  visibility: hidden;
+}
+
+/* ── The strip for picked chats: in New chat's place and, as the search field there, at New chat's
+   height (`--portal-row-panel`), so nothing under it moves ───────────────────────────────────────── */
+
+.portal-inbox-selection {
+  display: flex;
+  min-height: var(--portal-row-panel);
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.125rem;
+  padding-inline: var(--portal-sidebar-action-pad) 0.375rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-sidebar-press);
+  container-type: inline-size;
+}
+
+.portal-inbox-selection-count {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+}
+
+.portal-inbox-selection-count > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* The number, where words come before it: those give way in its stead. */
+.portal-inbox-selection-count > span + span {
+  flex-shrink: 0;
+}
+
+.portal-inbox-selection-verb {
+  height: 1.75rem;
+  gap: 0.375rem;
+  padding: 0 0.5rem;
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.portal-inbox-selection-verb > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* The narrowest sidebars, 280px among them: the words need the icon's room. */
+@container (max-width: 16rem) {
+  .portal-inbox-selection-verb > :is(svg, .codicon) {
+    display: none;
+  }
 }
 
 /* ── Settled rows start their titles where the active list's do, over their own detail line: the
@@ -160,7 +220,11 @@
 }
 
 .portal-inbox
-  .portal-session-item[data-outcome]:is(:hover, :has(:focus-visible), :has(.portal-row-action[data-state='open']))
+  .portal-session-item[data-outcome]:where(:not([data-selected])):is(
+    :hover,
+    :has(:focus-visible),
+    :has(.portal-row-action[data-state='open'])
+  )
   > .portal-session-row {
   padding-inline-end: 4.125rem;
 }
@@ -234,5 +298,24 @@
 
   .portal-inbox .portal-inbox-project {
     min-height: 1.5rem;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox-selection-verb {
+    min-width: var(--portal-touch-target);
+  }
+
+  /* As tall as New chat and the strip, which take its place: its own Clear is a full target inside its rim. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox .portal-sidebar-search {
+    height: var(--portal-touch-target);
+  }
+
+  /* While chats are picked a tap can only pick: no row's actions are there, and its project label lets the
+     tap through to the row. */
+  .portal-inbox[data-selecting] .portal-row-action {
+    visibility: hidden;
+  }
+
+  .portal-inbox[data-selecting] .portal-inbox-project {
+    pointer-events: none;
   }
 }

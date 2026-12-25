@@ -1,12 +1,15 @@
 import { useStore } from '@nanostores/react'
-import { type RefObject, useEffect, useRef } from 'react'
+import { type RefObject, useEffect, useEffectEvent, useRef, useState } from 'react'
 
 import type { SessionInfo } from '@/hermes'
+import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
-import { settledKey } from '@/store/session-settled'
+import { notifyError } from '@/store/notifications'
+import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $settlingOwners, settledKey, settlesFor } from '@/store/session-settled'
 
 import { usePortalSettleCopy } from '../portal/portal-settle-copy'
-import { reopenChats, settleChats, undoLastSettle } from '../portal/settle-actions'
+import { reopenPicked, settleChats, undoLastSettle } from '../portal/settle-actions'
 import { sessionRowKey } from '../simplified-session-identity'
 
 import {
@@ -14,6 +17,7 @@ import {
   claimInboxShortcuts,
   clearInboxSelection,
   type InboxShortcut,
+  pickKind,
   setInboxSelectable,
   setInboxSelected
 } from './inbox-selection'
@@ -24,7 +28,10 @@ const OVERLAY = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdial
 const overlaid = (list: HTMLElement | null) =>
   [...document.querySelectorAll(OVERLAY)].some(layer => !layer.contains(list))
 
+const keysOf = (rows: readonly SessionInfo[]): ReadonlySet<string> => new Set(rows.map(row => sessionRowKey(row)))
+
 interface InboxSelectionOptions {
+  ambiguousIds: ReadonlySet<string>
   /** The scroller of the list, which takes the focus when no row is left to take it. */
   listRef: RefObject<HTMLElement | null>
   /** A chat reopened from the selection, for a search to stop tagging it. */
@@ -32,7 +39,7 @@ interface InboxSelectionOptions {
   /** Settle or reopen one chat as its own row does. */
   onSettle: (row: SessionInfo, settled: boolean) => unknown
   pinnedIds: ReadonlySet<string>
-  /** Every chat on screen that can be picked, in the order the screen has them. */
+  /** Every chat on screen, in the order the screen has them. */
   rows: readonly SessionInfo[]
   /** What the list is narrowed to: another scope or search starts with nothing picked. */
   scope: string
@@ -40,9 +47,10 @@ interface InboxSelectionOptions {
   settledKeys: ReadonlySet<string>
 }
 
-/** The Inbox's picked chats and what is done with them: Settle and Reopen for the ones each applies to,
+/** The Inbox's picked chats and what is done with them: Settle for open ones or Reopen for settled ones,
  *  Escape to let go, and the settle shortcuts. */
 export function useInboxSelection({
+  ambiguousIds,
   listRef,
   onReopened,
   onSettle,
@@ -51,33 +59,59 @@ export function useInboxSelection({
   scope,
   settledKeys
 }: InboxSelectionOptions) {
+  const { t } = useI18n()
   const copy = usePortalSettleCopy()
-  const { anchor, keys } = useStore($inboxSelection)
-  const order = rows.map(row => sessionRowKey(row))
-  const shown = order.join('\n')
-  const picked = rows.filter(row => keys.has(sessionRowKey(row)))
-  const isSettled = (row: SessionInfo) => settledKeys.has(settledKey(row))
-  const toSettle = picked.filter(row => !isSettled(row))
-  const toReopen = picked.filter(isSettled)
-  const active = keys.size > 0
+  const { anchor, keys, kind } = useStore($inboxSelection)
+  const dots = useStore($sessionDotStateById)
+  const settlingOwners = useStore($settlingOwners)
+  const [busy, setBusy] = useState(false)
+  // Known at once, where `busy` waits for a render: a click and the shortcut can come before it.
+  const running = useRef(false)
+  const focusing = useRef(0)
 
-  // `shown` is `order` by value.
+  const listed = rows.map(row => {
+    const key = sessionRowKey(row)
+
+    return {
+      key,
+      kind: pickKind({
+        ambiguous: ambiguousIds.has(row.id),
+        dot: dots[row.id] ?? 'idle',
+        pinned: pinnedIds.has(key),
+        provisional: Boolean(row.provisional),
+        settled: settledKeys.has(settledKey(row)),
+        // An archived chat's own row has no Settle either: it would stay where it is.
+        settles: !row.archived && settlesFor(settlingOwners, row)
+      })
+    }
+  })
+
+  const order = listed.map(chat => chat.key)
+  const shown = listed.map(chat => `${chat.kind}${chat.key}`).join('\n')
+  const picked = rows.filter((_, index) => listed[index].kind === kind && keys.has(listed[index].key))
+  const active = picked.length > 0
+  /** The chat picking had come to, or one of the picked where that has left the list: the focus goes on from it. */
+  const here = [anchor, ...keys].find(key => key !== null && order.includes(key)) ?? ''
+
+  // `shown` is `listed` by value.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => setInboxSelectable(order), [shown])
+  useEffect(() => setInboxSelectable(listed), [shown])
   useEffect(() => clearInboxSelection, [scope])
 
   // The chats acted on left their place, and the control or row that had the focus may have gone with
-  // them. Focus that fell to the page goes on from the nearest chat still there; one the user has put
-  // elsewhere meanwhile is theirs.
-  const refocus = (gone: ReadonlySet<string>, from: null | string) => {
-    const start = Math.max(0, order.indexOf(from ?? [...gone][0]))
+  // them. Focus that fell to the page, or is in the strip, goes on from the nearest chat still there; one
+  // the user has put elsewhere meanwhile is theirs. The last to ask knows best which chats went.
+  const refocus = (gone: ReadonlySet<string>, from: string) => {
+    const start = Math.max(0, order.indexOf(from))
     const stays = (key: string) => !gone.has(key)
     const near = order.slice(start).find(stays) ?? order.slice(0, start).reverse().find(stays)
 
-    requestAnimationFrame(() => {
+    cancelAnimationFrame(focusing.current)
+    focusing.current = requestAnimationFrame(() => {
       const list = listRef.current
+      const held = document.activeElement
 
-      if (!list || (document.activeElement && document.activeElement !== document.body)) {
+      if (!list || (held && held !== document.body && !held.closest('[data-slot="inbox-selection"]'))) {
         return
       }
 
@@ -89,44 +123,68 @@ export function useInboxSelection({
     })
   }
 
-  const finish = (acted: readonly SessionInfo[], failed: readonly SessionInfo[], gone: readonly SessionInfo[]) => {
-    const done = new Set(acted.filter(row => !failed.includes(row)).map(row => sessionRowKey(row)))
+  const focusHere = () => refocus(new Set(), here)
 
-    setInboxSelected([...$inboxSelection.get().keys].filter(key => !done.has(key)))
+  const clear = () => {
+    clearInboxSelection()
+    focusHere()
+  }
 
-    if (gone.length > 0) {
-      refocus(new Set(gone.map(row => sessionRowKey(row))), anchor)
+  const settle = async (chats: readonly SessionInfo[]) => {
+    const { failed, settled } = await settleChats(chats, copy)
+
+    return { failed, moved: settled }
+  }
+
+  const reopen = async (chats: readonly SessionInfo[]) => {
+    const failed = await reopenPicked(chats, copy)
+    const moved = chats.filter(row => !failed.includes(row))
+
+    moved.forEach(onReopened)
+
+    return { failed, moved }
+  }
+
+  /** The one action there is for the picked chats. A chat that fails stays picked, and so does one picked
+   *  meanwhile. */
+  const act = async () => {
+    if (running.current) {
+      return
+    }
+
+    running.current = true
+    setBusy(true)
+    // A pin just taken off stays on the row until the list is read again.
+    const chats = picked.map(row => ({ ...row, pinned: false }))
+
+    try {
+      const { failed, moved } = await (kind === 'settled' ? reopen(chats) : settle(chats))
+      const done = keysOf(chats.filter(row => !failed.includes(row)))
+
+      setInboxSelected([...$inboxSelection.get().keys].filter(key => !done.has(key)))
+      refocus(keysOf(moved), here)
+    } catch (error) {
+      notifyError(error, t.errors.genericFailure)
+    } finally {
+      running.current = false
+      setBusy(false)
     }
   }
 
-  const settle = async () => {
-    const chats = toSettle.map(row => (pinnedIds.has(sessionRowKey(row)) ? { ...row, pinned: true } : row))
-    const { failed, settled } = await settleChats(chats, copy)
-
-    finish(chats, failed, settled)
-  }
-
-  const reopen = async () => {
-    const failed = await reopenChats(toReopen, copy)
-    const reopened = toReopen.filter(row => !failed.includes(row))
-
-    reopened.forEach(onReopened)
-    finish(toReopen, failed, reopened)
-  }
-
+  // By the row's own rules, not picking's: a pinned chat settles, and a running one says why it stays.
   const settleFocused = () => {
     const item = document.activeElement?.closest<HTMLElement>('[data-session-key]')
     const row = listRef.current?.closest('.portal-inbox')?.contains(item ?? null)
       ? rows.find(candidate => sessionRowKey(candidate) === item?.dataset.sessionKey)
       : undefined
 
-    if (!row) {
+    if (!row || row.provisional || !settlesFor(settlingOwners, row)) {
       return false
     }
 
     const key = sessionRowKey(row)
 
-    void Promise.resolve(onSettle(row, !isSettled(row))).then(() => refocus(new Set([key]), key))
+    void Promise.resolve(onSettle(row, !settledKeys.has(settledKey(row)))).then(() => refocus(new Set([key]), key))
 
     return true
   }
@@ -142,16 +200,19 @@ export function useInboxSelection({
       return undoLastSettle()
     }
 
-    if (!active) {
+    // The chord is the action's until it is through, also where its chats were let go meanwhile.
+    if (!active && !running.current) {
       return settleFocused()
     }
 
-    void (toSettle.length > 0 ? settle() : reopen())
+    void act()
 
     return true
   }
 
   useEffect(() => claimInboxShortcuts(shortcut => run.current(shortcut)), [])
+
+  const letGo = useEffectEvent(clear)
 
   // Escape lets the picked chats go before it does anything else: it reaches no other handler.
   useEffect(() => {
@@ -170,7 +231,7 @@ export function useInboxSelection({
       ) {
         event.preventDefault()
         event.stopImmediatePropagation()
-        clearInboxSelection()
+        letGo()
       }
     }
 
@@ -182,10 +243,6 @@ export function useInboxSelection({
     }
   }, [active, listRef])
 
-  return {
-    clear: clearInboxSelection,
-    count: picked.length,
-    reopen: toReopen.length > 0 ? reopen : undefined,
-    settle: toSettle.length > 0 ? settle : undefined
-  }
+  /** What `InboxSelectionBar` takes. */
+  return { busy, count: picked.length, kind, onAct: () => void act(), onClear: clear, onFocusLost: focusHere }
 }
