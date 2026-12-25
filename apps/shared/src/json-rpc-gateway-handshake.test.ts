@@ -348,7 +348,7 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
         client_activity: true,
         client_activity_connection: true,
         project_sessions_paging: true,
-        session_settling: true
+        settled_sessions: true
       },
       skin_etag: '',
       open_requests: [],
@@ -359,7 +359,7 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     expect(client.clientActivity).toBe(true)
     expect(client.clientActivityConnection).toBe(true)
     expect(client.projectSessionsPaging).toBe(true)
-    expect(client.sessionSettling).toBe(true)
+    expect(client.settledSessions).toBe(true)
     expect(client.backendCapabilitiesForTest()).toEqual({ clarifyBatch: true })
     client.close()
   })

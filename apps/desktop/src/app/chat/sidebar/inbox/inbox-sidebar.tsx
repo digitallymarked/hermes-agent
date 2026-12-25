@@ -26,7 +26,6 @@ import { PortalCreateProjectDialog } from '../portal/portal-create-project-dialo
 import { PortalActiveFilterBar } from '../portal/portal-filter-menu'
 import { PortalSectionHeader } from '../portal/portal-section-header'
 import { sortPortalSessions } from '../portal/portal-session-filter'
-import { PortalSettledShelf } from '../portal/portal-settled-shelf'
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from '../portal/portal-sidebar-head'
 import { PortalSidebarLiveRegion } from '../portal/portal-sidebar-live-region'
 import { PortalSubagentPopoverHost } from '../portal/portal-subagent-popover'
@@ -38,7 +37,6 @@ import { moveRowFocus } from '../row-focus'
 import { SidebarStorageCorruptNotice } from '../section-states'
 import { SimplifiedNewSession } from '../simplified-new-session'
 import { sessionRowKey } from '../simplified-session-identity'
-import { useAgentSidebar } from '../use-agent-sidebar'
 import { useFleetRoster } from '../use-fleet-roster'
 import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, sessionAgentKey } from '../use-simplified-agents'
@@ -50,9 +48,11 @@ import { arrangeInbox } from './inbox-model'
 import { InboxScopeHeader } from './inbox-project-header'
 import { clearInboxSelection } from './inbox-selection'
 import { InboxSelectionBar, useStripClicks } from './inbox-selection-bar'
+import { InboxSettledShelf } from './inbox-settled-shelf'
 import { useShownProjects } from './use-inbox-projects'
 import { useInboxScope } from './use-inbox-scope'
 import { useInboxSelection } from './use-inbox-selection'
+import { type InboxSidebarLists, useInboxSidebar } from './use-inbox-sidebar'
 import { useOrchestrator } from './use-orchestrator'
 import { useSearchPages } from './use-search-pages'
 
@@ -84,14 +84,11 @@ const startOver = () => {
   clearProject()
 }
 
-const NO_SETTLED_PROJECTS: never[] = []
 const settledDay = (row: SessionInfo) => Number(row.settled_at) * 1000
-
-type AgentSidebar = ReturnType<typeof useAgentSidebar>
 
 /** The paging of whatever the list shows: a search's hits, the shown projects' chats, or every agent's. */
 function inboxPager(
-  sidebar: AgentSidebar,
+  sidebar: InboxSidebarLists,
   shown: ReturnType<typeof useShownProjects>,
   searchPages: ReturnType<typeof useSearchPages>,
   searching: boolean
@@ -115,7 +112,10 @@ function inboxPager(
  *  activity; running chats dock at the bottom, over the folded Settled and Agents drawers. */
 export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const shown = useShownProjects(useStore($inboxProjects))
-  const sidebar = useAgentSidebar(props, { owners: shown?.items.map(item => item.owner) })
+  const sidebar = useInboxSidebar(
+    props,
+    shown?.items.map(item => item.owner)
+  )
   const { agents, all, ordering, pinned, query, search, setQuery, settled, shared, showArchived, t } = sidebar
   const copy = useInboxCopy()
   const gatewayState = useStore($gatewayState)
@@ -284,13 +284,12 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
           </section>
         )}
         <div className="portal-inbox-drawers">
-          <PortalSettledShelf
+          <InboxSettledShelf
             {...shared}
             dayOf={settledDay}
             flat
             hidden={searching || showArchived}
             projectColor={projectColor}
-            projects={NO_SETTLED_PROJECTS}
             renderDetail={renderDetail}
             selectable
             sessions={scopedSettled}
@@ -315,7 +314,7 @@ interface InboxTopSlotProps {
   orchestrator: ReturnType<typeof useOrchestrator>
   searchBox: ReturnType<typeof usePortalSidebarSearch>
   selection: ReturnType<typeof useInboxSelection>
-  sidebar: AgentSidebar
+  sidebar: InboxSidebarLists
 }
 
 /** The one place under the header: the strip while chats are picked, else the search field while it is out,
@@ -343,7 +342,7 @@ function InboxTopSlot({ onSplit, orchestrator, searchBox, selection, sidebar }: 
   )
 }
 
-function useAgentLabels(agents: AgentSidebar['agents']['agents']) {
+function useAgentLabels(agents: InboxSidebarLists['agents']['agents']) {
   return useMemo(() => {
     const machines = new Set(agents.map(agent => agent.gateway)).size
 

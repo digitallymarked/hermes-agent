@@ -43,18 +43,6 @@ def test_a_settled_chat_leaves_the_sidebar_page_and_is_listed_as_settled(client)
     assert shelf["sessions"][0]["settled_at"] > 0
 
 
-@pytest.mark.parametrize("settled", ["include", "exclude", "only"])
-def test_the_sidebar_s_count_of_a_profile_s_chats_is_the_list_s_own(client, settled):
-    """An agent's card shows this count above its list, so the two have to leave out the same chats."""
-    _add_chat("also-open")
-    _settle(client, "done", True)
-
-    recents = client.get("/api/profiles/sessions/sidebar", params={"settled": settled}).json()["recents"]
-
-    [usage] = recents["profiles_usage"].values()
-    assert usage["sessions"] == len(recents["sessions"]) == {"include": 3, "exclude": 2, "only": 1}[settled]
-
-
 def test_clients_that_do_not_ask_keep_seeing_settled_chats(client):
     _settle(client, "done", True)
 
@@ -118,8 +106,8 @@ def test_one_profile_s_list_and_the_list_of_all_profiles_filter_settled_chats_al
 
 
 def test_a_page_that_leaves_settled_chats_out_reads_one_page_of_each_profile(client, monkeypatch):
-    """The stock sidebar asks for this view on every refresh: the store is asked for the page and for a count,
-    never for every chat a profile has."""
+    """The Inbox asks for this view on every refresh: the store is asked for the page and for a count, never for
+    every chat a profile has."""
     from hermes_cli.web_routers import profiles as profiles_routes
 
     for sid in ("also-open", "third-open"):

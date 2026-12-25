@@ -2262,7 +2262,7 @@ export interface ClientCapabilitiesResult {
   client_activity?: boolean
   client_activity_connection?: boolean
   project_sessions_paging?: boolean
-  session_settling?: boolean
+  settled_sessions?: boolean
   device_bridge?: boolean
   device_bridge_profiles?: boolean
   device_bridge_connections?: boolean
@@ -2274,7 +2274,6 @@ export interface ClientActivityParams {
   basis: 'system' | 'page'
   can_alert?: boolean | null
   away?: boolean
-  reading?: string | null
 }
 export type EmptyResult = Record<string, never>
 /** Client→server method params / server→client request params. Unknown keys are rejected. */

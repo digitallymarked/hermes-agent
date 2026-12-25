@@ -12,19 +12,27 @@ import {
   $portalProjectSessions,
   agentPortalProjectsFor,
   backendProjectOwnerMapForAgent,
+  mergePortalProjectView,
   ownerSupportsProjectMembership,
   type PortalProject,
   portalProjectCacheKey
 } from '@/store/portal-projects'
 import { fetchLocalPortalProjectSessions, portalProjectSessionsEntry } from '@/store/portal-projects-local'
-import { fetchPortalProjectSessions, loadMorePortalProjectSessions } from '@/store/portal-projects-sync'
+import {
+  fetchPortalProjectSessions,
+  loadMorePortalProjectSessions,
+  sessionRowMatchesPortalOwner
+} from '@/store/portal-projects-sync'
+import { isProjectSettled } from '@/store/project-settled'
 import { $removedSessionIds } from '@/store/session-removal'
+import { $archivedSessions } from '@/store/sidebar-archive'
 
-import { resolveAgentProjectSessions } from '../portal/portal-sidebar'
+import { isOwnerSessionPinned, resolveAgentProjectSessions } from '../portal/portal-sidebar'
 import { sessionRowKey } from '../simplified-session-identity'
-import { agentOwner, sessionAgentKey, type SimplifiedAgent } from '../use-simplified-agents'
+import { agentKey, agentOwner, sessionAgentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { listedProjectKey, projectCopies } from './project-choices'
+import type { InboxSidebarLists } from './use-inbox-sidebar'
 
 export interface RowProject {
   owner: AgentSidebarOwner
@@ -103,6 +111,77 @@ export function useRowProjects(
     () => resolveRowProjects(rows, agents, ambientOwner, all, cache, optimisticMap, support),
     [agents, all, ambientOwner, cache, optimisticMap, rows, support]
   )
+}
+
+/** The chats among `rows` that are filed in this agent's copy of a project. */
+export const filedIn = (copy: RowProject, rows: readonly SessionInfo[], projects: ReadonlyMap<string, RowProject>) =>
+  rows.filter(row => {
+    const found = projects.get(sessionRowKey(row))
+
+    return found !== undefined && rowProjectKey(found) === rowProjectKey(copy)
+  })
+
+/** The projects that are settled, by `rowProjectKey`, each agent's copy of a shared one by itself. How many chats
+ *  of one are open is counted as the sidebar by agent counts a folder's, with the settled ones put away. */
+export function useSettledProjects(
+  { agents, settled, shared }: InboxSidebarLists,
+  projects: ReadonlyMap<string, RowProject>
+): ReadonlySet<string> {
+  const all = useStore($portalAgentProjects)
+  const archived = useStore($archivedSessions)
+  const cache = useStore($portalProjectSessions)
+  const localCache = useStore($portalLocalProjectSessions)
+  const optimisticMap = useStore($portalOptimisticSessionProject)
+  const removedIds = useStore($removedSessionIds)
+  const support = useStore($portalProjectBackendSupport)
+  const { pinnedIds } = shared
+
+  return useMemo(() => {
+    const keys = new Set<string>()
+
+    for (const agent of agents.agents) {
+      const owner = agentOwner(agent)
+      const agentProjects = agentPortalProjectsFor(all, owner)
+      const active = agentProjects.projects.filter(project => !project.archived)
+      const marked = active.filter(project => project.settledAt !== undefined)
+
+      if (marked.length === 0) {
+        continue
+      }
+
+      const rows = (agents.sessionsByAgent.get(agentKey(agent)) ?? []).filter(row => !row.provisional)
+      const unpinned = rows.filter(row => !pinnedIds.has(sessionRowKey(row)))
+      const putAway = settled.filter(row => sessionRowMatchesPortalOwner(row, owner))
+      const agentView = {
+        agentProjects,
+        allAgentSessionsById: new Map(rows.map(row => [row.id, row])),
+        archivedIds: new Set([...archived, ...putAway].map(row => row.id)),
+        backendOwnerMap: backendProjectOwnerMapForAgent(cache, owner, new Set(active.map(project => project.id))),
+        backendSupportsProjectId: ownerSupportsProjectMembership(owner, rows, support),
+        optimisticMap,
+        owner,
+        removedIds,
+        searching: false
+      }
+
+      for (const project of marked) {
+        const copy = { owner, project }
+        const { count } = mergePortalProjectView({
+          ...agentView,
+          backendEntry: portalProjectSessionsEntry(project, owner, cache, localCache),
+          isPinned: (id, row) => isOwnerSessionPinned(pinnedIds, owner, id, row),
+          loadedProjectSessions: filedIn(copy, unpinned, projects),
+          project
+        })
+
+        if (isProjectSettled(project, { openChats: count, settledChats: filedIn(copy, putAway, projects) })) {
+          keys.add(rowProjectKey(copy))
+        }
+      }
+    }
+
+    return keys
+  }, [agents, all, archived, cache, localCache, optimisticMap, pinnedIds, projects, removedIds, settled, support])
 }
 
 /** The projects the list is narrowed to: their older chats load here, a page at a time. Null when none. */

@@ -2217,8 +2217,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "auto_archive": False,
         # Idle days before auto-archive hides a session (only when auto_archive is true).
         "auto_archive_days": 3,
-        # Settle (set aside, never hide or delete) chats idle this many days (0 = never), counting only activity after it was set.
-        "auto_settle_days": 0,  # Exempt: pinned, busy, or last reply not seen in the app (dashboard.sessions: legacy never notes it).
         # List delegate_task subagent runs in session lists (desktop sidebar, dashboard, session.list),
         # nested under their parent. Off by default: they are machinery, not conversations.
         "show_subagents": False,
@@ -2227,7 +2225,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "vacuum_after_prune": True,
         # Minimum days between VACUUM rewrites; pruning keeps its normal cadence.
         "min_vacuum_interval_days": 30,
-        # Minimum hours between auto-maintenance runs (tracked in state.db state_meta, shared across processes).
+        # Minimum hours between auto-maintenance runs (tracked in state.db state_meta, shared across
+        # processes).
         "min_interval_hours": 24,
 
         # Notice about the compact FTS layout (reclaims ~60%+ of state.db). OPT-IN: legacy indexes
@@ -2236,11 +2235,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # legacy index is detected (a later layout change gets a rebuild notice without a size estimate);
         # require = the same notices worded as REQUIRED (tooling may gate on it); off = none.
         "fts_optimize_notice": "advise",
-        # Slow session-search threshold (ms): searches at/above it log one INFO line with the routing
-        # path (fts5 / trigram / like_scan). 0 logs every search. Bridged to HERMES_SEARCH_SLOW_MS.
+        # Slow session-search threshold (ms): searches at/above it log one INFO line with the
+        # routing path (fts5 / trigram / like_scan). 0 logs every search. Bridged to
+        # HERMES_SEARCH_SLOW_MS.
         "search_slow_ms": 1000,
-        # Transcript guards (a runaway 100k+ row session can exhaust memory when materialized at once;
-        # 0 disables). Max active messages (across the compression lineage) for interactive resume.
+        # Transcript guards (a runaway 100k+ row session can exhaust memory when materialized at
+        # once; 0 disables). Max active messages (across the compression lineage) for interactive
+        # resume.
         "max_resume_messages": 20000,
         # Max active messages per session for in-memory export (`hermes sessions export`); checked
         # per session, so full-DB backups of small sessions work.
@@ -2547,8 +2548,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # of the active theme's own sans stack so missing glyphs still fall through. Empty = the
         # theme's face. The terminal pane is terminal.font_family.
         "font_family": "",
-        # The redesigned sidebar starts as one list of chats; false starts it as a list per agent.
-        "inbox_sidebar": True,  # A machine's own choice in Settings > Appearance outranks it, in both directions.
+        "inbox_sidebar": True,  # One list of chats in the redesigned sidebar; false = a list per agent. A choice in Settings outranks it.
         # Git repo discovery for the Projects sidebar. Empty roots are a safe no-op; users must explicitly
         # configure roots for filesystem scanning. Session-derived projects remain available.
         "repo_scan_enabled": True,

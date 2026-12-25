@@ -11,6 +11,8 @@ vi.mock('@/store/gateway', async importOriginal => ({
 import { setApiRequestConnection } from '@/api/client'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
+import { wipeSessionListsForGatewaySwitch } from '@/store/gateway-switch'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, type PortalProject } from '@/store/portal-projects'
 import { $messagingSessions, $sessions } from '@/store/session'
@@ -18,10 +20,10 @@ import { $settledSessions, resetSettledSessions } from '@/store/session-settled'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { portalSettleCopy } from './portal-settle-copy'
-import { reopenPicked, settleProject, undoLastSettle } from './settle-actions'
+import { reopenPicked, settleChat, settleProject, undoLastSettle } from './settle-actions'
+import { resolveSettleCopy } from './settle-copy'
 
-const copy = portalSettleCopy('en')
+const copy = resolveSettleCopy('en')
 const project: PortalProject = { agents: ['default', 'scout'], backend: true, createdAt: 1, id: 'web', name: 'Website' }
 const mine = { connectionId: 'local', profile: 'default' }
 const scouts = { connectionId: 'local', profile: 'scout' }
@@ -111,8 +113,58 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   setApiRequestConnection(null)
+  $inboxSidebarChoice.set(null)
   Reflect.deleteProperty(window, 'hermesDesktop')
   gateway.request.mockReset()
+})
+
+it('Undo goes to the connection the chat was settled on, whichever is active by then', async () => {
+  setApiRequestConnection('laptop')
+  await settleChat(desktopChat, copy)
+
+  setApiRequestConnection('studio')
+  $notifications.get()[0].action!.onClick()
+  await vi.waitFor(() => expect(sentWith(false)).toEqual(['desktop-chat']))
+  expect(patchedOn).toEqual(['laptop', 'laptop'])
+})
+
+it('switching the gateway in Settings drops the shelf and the last Undo with the rest of its chats', async () => {
+  await settleChat(desktopChat, copy)
+  wipeSessionListsForGatewaySwitch()
+
+  expect($settledSessions.get()).toEqual([])
+  expect(undoLastSettle()).toBe(false)
+  expect(patched).toHaveLength(1)
+})
+
+describe('with the Inbox off', () => {
+  it('nothing on screen or by shortcut still takes a settle or a reopen back, and turning it on brings none of it again', async () => {
+    await settleChat(desktopChat, copy)
+    await reopenPicked([{ ...telegramChat, settled_at: 200 }], copy)
+    expect($notifications.get().map(shown => shown.action?.label)).toEqual(['Undo', 'Undo'])
+    patched.length = 0
+
+    for (const on of [false, true]) {
+      setInboxSidebar(on)
+      expect($notifications.get()).toEqual([])
+      expect(undoLastSettle()).toBe(false)
+      expect($settledSessions.get()).toEqual([])
+    }
+
+    expect(patched).toEqual([])
+  })
+
+  it('a settle that was under way says how it went, with no way to take it back', async () => {
+    const settling = settleChat(desktopChat, copy)
+    setInboxSidebar(false)
+    await settling
+    expect($notifications.get().map(shown => [shown.message, shown.action])).toEqual([
+      ['Settled “desktop-chat”.', undefined]
+    ])
+
+    setInboxSidebar(true)
+    expect(undoLastSettle()).toBe(false)
+  })
 })
 
 describe('reopening the picked chats', () => {

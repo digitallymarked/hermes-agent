@@ -64,7 +64,9 @@ use that space, and returning to Chats preserves your sidebar visibility prefere
 The chat sidebar starts as one list of every agent's chats, labelled with their projects: pinned chats,
 chats that need your input, the others by recent activity, running ones, then what you settled and
 your agents. One chat is open at a time. For a list per agent, with chat tabs, turn off **Settings →
-Appearance → One list of chats**; what follows about Pinned and agents describes that list.
+Appearance → One list of chats**; what follows about Pinned and agents describes that list. It has no
+Settle, and what you settled is listed there like any other chat or project until you turn the one list on
+again.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats

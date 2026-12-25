@@ -49,11 +49,11 @@ from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
 
-def _checkpoint_path(home: Optional[Path] = None) -> Path:
-    """Active profile's (or *home*'s) crash-recovery checkpoint file, resolved per call: the multiplexed
-    gateway serves every profile from one process, so an import-time path would pin every profile's
+def _checkpoint_path() -> Path:
+    """Active profile's crash-recovery checkpoint file, resolved per call: the multiplexed gateway
+    serves every profile from one process, so an import-time path would pin every profile's
     process checkpoint to the launch home."""
-    return (home or get_hermes_home()) / "processes.json"
+    return get_hermes_home() / "processes.json"
 
 MAX_OUTPUT_CHARS = 200_000      # rolling output buffer
 # Tail of the output a completion notification carries. Right for a build log; a spawner whose

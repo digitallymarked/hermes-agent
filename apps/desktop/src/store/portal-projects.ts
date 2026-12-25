@@ -6,7 +6,6 @@ import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-p
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { matchActiveFolderPortalProject } from '@/store/portal-project-folder-match'
 import {
-  computePagedPortalProjectCount,
   countUnfetchedLocalProjectIds,
   countUnhydratedPortalProjectIds,
   dropPortalCarriedSessions,
@@ -15,7 +14,8 @@ import {
   localFiledSessionIdsForProject,
   pruneRemovedPortalCarriedConnections,
   rekeyPortalCarriedSessions,
-  seedMergedLiveRows
+  seedMergedLiveRows,
+  tagOwnedNoProjectRow as tagOwnedSession
 } from '@/store/portal-projects-carried'
 import {
   $removedSessionIds,
@@ -731,17 +731,6 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
-function tagOwnedSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
-}
-
 function dedupeSessionsById(rows: readonly SessionInfo[]): SessionInfo[] {
   const seen = new Set<string>()
   const out: SessionInfo[] = []
@@ -1172,6 +1161,85 @@ function sessionTimestamp(row: Pick<SessionInfo, 'last_active' | 'started_at'>):
   return Number(row.last_active || row.started_at || 0)
 }
 
+function computePagedPortalProjectCount(params: {
+  allAgentSessionsById: ReadonlyMap<string, SessionInfo>
+  backendEntry: PortalProjectBackendSessions
+  backendOwnerMap?: ReadonlyMap<string, string>
+  backendRows: readonly SessionInfo[]
+  excludedByState: (
+    id: string,
+    row?: Pick<SessionInfo, 'archived' | 'connection_id' | 'cwd' | 'id' | 'profile' | 'project_id'>
+  ) => boolean
+  loadedProjectSessions: readonly SessionInfo[]
+  mergedById: ReadonlyMap<string, SessionInfo>
+  projectId: string
+  visibleCount: number
+}): number {
+  const {
+    allAgentSessionsById,
+    backendEntry,
+    backendOwnerMap,
+    backendRows,
+    excludedByState,
+    loadedProjectSessions,
+    mergedById,
+    projectId,
+    visibleCount
+  } = params
+  const knownBackendRows = new Map<string, SessionInfo | undefined>()
+
+  for (const id of backendEntry.sessionIds) {
+    if (id) {
+      knownBackendRows.set(id, undefined)
+    }
+  }
+
+  for (const row of backendRows) {
+    if (row.id) {
+      knownBackendRows.set(row.id, row)
+    }
+  }
+
+  const excludedBackendIds = new Set<string>()
+
+  for (const [id, row] of knownBackendRows) {
+    if (excludedByState(id, row)) {
+      excludedBackendIds.add(id)
+    }
+  }
+
+  for (const [id, liveRow] of allAgentSessionsById) {
+    if (excludedBackendIds.has(id) || knownBackendRows.has(id)) {
+      continue
+    }
+
+    const ownedHere =
+      liveRow.project_id === projectId || (backendOwnerMap?.get(id) === projectId && liveRow.project_id !== '')
+
+    if (ownedHere && excludedByState(id, liveRow)) {
+      excludedBackendIds.add(id)
+    }
+  }
+
+  // On the final page (`hasMore === false`), the backend's `sessionCount` can already include
+  // mid-scroll live arrivals that weren't walked in earlier pages — adding `liveAddedCount`
+  // would double-count them. Use the greater of authoritative backend total minus exclusions
+  // and `visibleCount` instead.
+  if (!backendEntry.hasMore) {
+    return Math.max(visibleCount, backendEntry.sessionCount - excludedBackendIds.size)
+  }
+
+  let liveAddedCount = 0
+
+  for (const row of loadedProjectSessions) {
+    if (mergedById.has(row.id) && !knownBackendRows.has(row.id)) {
+      liveAddedCount += 1
+    }
+  }
+
+  return Math.max(visibleCount, backendEntry.sessionCount - excludedBackendIds.size + liveAddedCount)
+}
+
 function buildHydratedPortalProjectView(params: {
   allAgentSessionsById: ReadonlyMap<string, SessionInfo>
   backendEntry: PortalProjectBackendSessions
@@ -1184,7 +1252,6 @@ function buildHydratedPortalProjectView(params: {
   filterSession?: (row: SessionInfo) => boolean
   loadedProjectSessions: readonly SessionInfo[]
   mergedById: Map<string, SessionInfo>
-  optimisticFor: (id: string) => string | null | undefined
   projectId: string
 }): MergedPortalProjectView {
   const {
@@ -1196,7 +1263,6 @@ function buildHydratedPortalProjectView(params: {
     filterSession,
     loadedProjectSessions,
     mergedById,
-    optimisticFor,
     projectId
   } = params
   const extra: SessionInfo[] = []
@@ -1228,7 +1294,6 @@ function buildHydratedPortalProjectView(params: {
           excludedByState,
           loadedProjectSessions,
           mergedById,
-          optimisticFor,
           projectId,
           visibleCount: sessions.length
         })
@@ -1346,7 +1411,6 @@ export function mergePortalProjectView(params: {
       filterSession,
       loadedProjectSessions: projectSessions,
       mergedById,
-      optimisticFor,
       projectId: project.id
     })
 

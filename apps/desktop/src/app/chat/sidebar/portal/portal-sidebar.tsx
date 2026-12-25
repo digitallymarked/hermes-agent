@@ -45,14 +45,10 @@ import {
   ownerSupportsProjectMembership,
   pendingProjectClaimCandidate,
   portalOptimisticKey,
-  type PortalProject,
-  portalProjectCacheKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
-import { sessionRowMatchesPortalOwner } from '@/store/portal-projects-sync'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { isProjectSettled, type SettledProject } from '@/store/project-settled'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
@@ -94,7 +90,6 @@ import {
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
-import { PortalSettledShelf } from './portal-settled-shelf'
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { PortalSubagentPopoverHost } from './portal-subagent-popover'
@@ -202,7 +197,7 @@ function PortalPinnedShelf() {
   )
 }
 
-function isOwnerSessionPinned(
+export function isOwnerSessionPinned(
   pinnedKeys: ReadonlySet<string>,
   owner: AgentSidebarOwner,
   id: string,
@@ -329,7 +324,7 @@ function countExpandedProjectRows(
 
 /** What every agent's cap is measured from: its resolved projects and the rows its open card
  *  spends. Selection-independent, so it is memoized on these inputs alone. */
-export function measureAgentChats(params: {
+function measureAgentChats(params: {
   agents: ReturnType<typeof useAgentSidebar>['agents']
   allProjects: ReturnType<typeof $portalAgentProjects.get>
   backendSupport: Readonly<Record<string, boolean>>
@@ -344,16 +339,11 @@ export function measureAgentChats(params: {
   activeProfile: string | null
   /** Chats the Pinned section owns: an agent's resting list, and its cap, leaves them out. */
   pinnedKeys: ReadonlySet<string>
-  /** The Settled shelf's chats, which this files under the settled projects they belong to. */
-  settledChats: readonly SessionInfo[]
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
   const openAgents: { key: string; count: number; showAll: boolean; active: boolean }[] = []
   const resolvedProjectsByAgent = new Map<string, Map<string, string | null>>()
   const backendOwnersByAgent = new Map<string, Map<string, string>>()
-  const putAwayIdsByAgent = new Map<string, ReadonlySet<string>>()
-  const settledProjects: SettledProject[] = []
-  const settledProjectKeys = new Set<string>()
   let collapsedAgentCount = 0
   let projectRowsOverhead = 0
   let provisionalRowsOverhead = 0
@@ -381,52 +371,6 @@ export function measureAgentChats(params: {
     })
     resolvedProjectsByAgent.set(agentKey(agent), resolved.map)
 
-    // This agent's own settled chats stay out of its projects' rows and counts, as archived ones do.
-    const ownerSettledChats = params.settledChats.filter(row => sessionRowMatchesPortalOwner(row, owner))
-    const putAwayIds = ownerSettledChats.length
-      ? new Set([...params.archivedIds, ...ownerSettledChats.map(row => row.id)])
-      : params.archivedIds
-    putAwayIdsByAgent.set(agentKey(agent), putAwayIds)
-
-    const viewOf = (project: PortalProject) =>
-      mergePortalProjectView({
-        agentProjects,
-        allAgentSessionsById,
-        archivedIds: putAwayIds,
-        backendEntry: portalProjectSessionsEntry(
-          project,
-          owner,
-          params.projectSessionsCache,
-          params.localProjectSessions
-        ),
-        backendOwnerMap,
-        backendSupportsProjectId,
-        isPinned: (id, row) => isOwnerSessionPinned(params.pinnedKeys, owner, id, row),
-        loadedProjectSessions: agentSessions.filter(row => resolved.map.get(row.id) === project.id),
-        optimisticMap: params.optimisticMap,
-        owner,
-        project,
-        removedIds: params.removedIds,
-        searching: false
-      })
-
-    const marked = agentProjects.projects.filter(project => project.settledAt !== undefined)
-    const settledChatProjects = resolveAgentProjectSessions(
-      agentProjects,
-      marked.length ? ownerSettledChats : [],
-      backendOwnerMap,
-      { backendSupportsProjectId, optimisticMap: params.optimisticMap, owner }
-    ).map
-
-    for (const project of marked) {
-      const sessions = ownerSettledChats.filter(row => settledChatProjects.get(row.id) === project.id)
-
-      if (isProjectSettled(project, { openChats: viewOf(project).count, settledChats: sessions })) {
-        settledProjects.push({ owner, project, sessions })
-        settledProjectKeys.add(portalProjectCacheKey(owner, project.id))
-      }
-    }
-
     if (!isOpen) {
       collapsedAgentCount += 1
       continue
@@ -437,14 +381,32 @@ export function measureAgentChats(params: {
     const projectCounts = new Map<string, number>()
 
     for (const project of agentProjects.projects) {
-      const view = viewOf(project)
+      const loaded = agentSessions.filter(row => !row.provisional && resolved.map.get(row.id) === project.id)
+      const view = mergePortalProjectView({
+        agentProjects,
+        allAgentSessionsById,
+        archivedIds: params.archivedIds,
+        backendEntry: portalProjectSessionsEntry(
+          project,
+          owner,
+          params.projectSessionsCache,
+          params.localProjectSessions
+        ),
+        backendOwnerMap,
+        backendSupportsProjectId,
+        isPinned: (id, row) => isOwnerSessionPinned(params.pinnedKeys, owner, id, row),
+        loadedProjectSessions: loaded,
+        optimisticMap: params.optimisticMap,
+        owner,
+        project,
+        removedIds: params.removedIds,
+        searching: false
+      })
       projectCounts.set(project.id, view.hasMore ? view.sessions.length + 1 : view.count)
     }
 
     projectRowsOverhead += countExpandedProjectRows(
-      activePortalProjects(agentProjects.projects).filter(
-        project => !settledProjectKeys.has(portalProjectCacheKey(owner, project.id))
-      ),
+      activePortalProjects(agentProjects.projects),
       params.expandedProjects,
       resolved.map,
       projectCounts
@@ -464,10 +426,7 @@ export function measureAgentChats(params: {
     openAgents,
     projectRowsOverhead,
     provisionalRowsOverhead,
-    putAwayIdsByAgent,
-    resolvedProjectsByAgent,
-    settledProjectKeys,
-    settledProjects: settledProjects.sort((a, b) => Number(b.project.settledAt) - Number(a.project.settledAt))
+    resolvedProjectsByAgent
   }
 }
 
@@ -543,7 +502,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     filtering,
     statusOrArchivedFiltering,
     pinned,
-    settled: settledChats,
     agentHasMore
   } = useAgentSidebar(props)
   useSidebarMessagingViewMetric()
@@ -584,8 +542,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         optimisticMap,
         pinnedKeys: shared.pinnedIds,
         projectSessionsCache,
-        removedIds: removedSessionIds,
-        settledChats
+        removedIds: removedSessionIds
       }),
     [
       activeConnection,
@@ -600,16 +557,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       optimisticMap,
       shared.pinnedIds,
       projectSessionsCache,
-      removedSessionIds,
-      settledChats
+      removedSessionIds
     ]
   )
-  const { settledProjectKeys, settledProjects } = agentChats
-  const looseSettledChats = useMemo(() => {
-    const filed = new Set(settledProjects.flatMap(({ sessions }) => sessions))
-
-    return settledChats.filter(row => !filed.has(row))
-  }, [settledChats, settledProjects])
   // Grouping every session by owner once per list beats rescanning `all` inside each agent card.
   const allSessionIdsByOwner = useMemo(() => {
     const byOwner = new Map<string, string[]>()
@@ -764,7 +714,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     // so the first one is still a click away (HADESK-132).
     const noGroupChats = !searching && groups && groups.rooms.length + groups.names.length === 0
 
-    const { backendOwnersByAgent, putAwayIdsByAgent, resolvedProjectsByAgent } = agentChats
+    const { backendOwnersByAgent, resolvedProjectsByAgent } = agentChats
     const dynamicLimits = buildAgentChatLimits(agentChats, {
       agentsViewportHeight: layoutMetrics.agentsViewportHeight,
       compact: compactDensity,
@@ -864,7 +814,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   const view = mergePortalProjectView({
                     agentProjects,
                     allAgentSessionsById,
-                    archivedIds: putAwayIdsByAgent.get(agentKey(agent)) ?? archivedSessionIds,
+                    archivedIds: archivedSessionIds,
                     backendEntry: portalProjectSessionsEntry(
                       project,
                       owner,
@@ -917,14 +867,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       projectHydrated={projectHydrated}
                       projectLoading={projectLoading}
                       projectLoadingMore={projectLoadingMore}
-                      // A search or filter looks through settled projects too.
-                      projects={
-                        searching || statusOrArchivedFiltering
-                          ? agentProjects.projects
-                          : agentProjects.projects.filter(
-                              project => !settledProjectKeys.has(portalProjectCacheKey(owner, project.id))
-                            )
-                      }
+                      projects={agentProjects.projects}
                       renderChats={(projectChats, worktreeTags) => (
                         <FocusedSessionList
                           {...shared}
@@ -935,7 +878,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       )}
                       searching={searching || statusOrArchivedFiltering}
                       sessionsByProject={sessionsByProject}
-                      settledProjects={settledProjectKeys}
                     />
                   )}
                   <FocusedSessionList
@@ -989,7 +931,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               )
             }}
             revealSession={revealSession}
-            settledProjects={settledProjectKeys}
           />
         </div>
       </>
@@ -1030,12 +971,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           </p>
         )}
         {botModeLoaded ? <BotModeGroupChats query={query}>{sections}</BotModeGroupChats> : sections()}
-        <PortalSettledShelf
-          {...shared}
-          hidden={searching || showArchived}
-          projects={settledProjects}
-          sessions={looseSettledChats}
-        />
         <PortalSidebarListStates
           empty={!searching && settled}
           error={Boolean(error)}

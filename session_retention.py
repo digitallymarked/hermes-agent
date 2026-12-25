@@ -1,4 +1,4 @@
-"""Post-commit work of the session delete, prune and archive verbs, and the automatic archive, settle and prune passes, over the persistence contracts.
+"""Post-commit work of the session delete, prune and archive verbs, and the automatic archive and prune passes, over the persistence contracts.
 
 A delete or prune verb returns the ids it removed; its caller runs ``after_sessions_removed`` right after the verb commits: the ``on_session_delete`` plugin hook, then retired-media collection, then transcript-file removal. An archive that hid rows runs ``emit_session_deleted`` with ``reason="archive"``. The plugin dispatch, the media release and the spillover reference scan are application services, imported where they run.
 """
@@ -10,17 +10,13 @@ import os
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
 from persistence.core.admin import AdminUnsupported, StoreAdmin
 from persistence.core.artifacts import SessionArtifacts
 from persistence.core.identity import SessionId
-from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES, SessionOrder, SessionQuery, SessionWindow
-from persistence.housekeeping.maintenance import (
-    AUTO_PRUNE_STALE_OPEN_SOURCES, AUTO_SETTLE_CONFIG_KEY, AUTO_SETTLE_FAILED_PREFIX, AUTO_SETTLE_SEEN_PREFIX,
-    AUTO_SETTLE_SINCE_KEY, PruneCriteria,
-)
+from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, PruneCriteria
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
@@ -178,157 +174,6 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
             )
     except Exception as exc:  # health: allow BLE001 -- the automatic archive never raises; the error rides in the result
         logger.warning("state.db auto-archive failed: %s", exc)
-        result["error"] = str(exc)
-    return result
-
-
-#: Sources the idle settle sweep never touches: scheduled and delegated runs and the internal listings are not chats.
-_NEVER_SETTLED_SOURCES = ("cron", "subagent", *INTERNAL_LISTING_SOURCES)
-
-
-#: ``_auto_settle_seen`` of a store home swept with the idle settle off, so its start is known to be cleared.
-_SWEPT_OFF = ""
-
-#: What this process last saw of each store home's idle settle: the config version it was on under, or ``_SWEPT_OFF``.
-_auto_settle_seen: dict[str, str] = {}
-
-
-def auto_settle_days(config) -> Optional[float]:
-    """``sessions.auto_settle_days`` of a loaded config as a period in days; 0 (off) for anything but a positive number.
-    None when the config could not be read: the loader then serves its last good values, which say nothing of the
-    switch as it stands, and neither the sweep nor its start acts on a switch nobody can read."""
-    from hermes_cli.config_read_errors import FailedConfigRead
-    if isinstance(config, FailedConfigRead):
-        return None
-    try:
-        value = (config.get("sessions") or {}).get("auto_settle_days") or 0
-        days = 0.0 if isinstance(value, bool) else float(value)
-    except (AttributeError, TypeError, ValueError):
-        return 0.0
-    return days if days > 0 else 0.0
-
-
-def _config_version(store_home) -> str:
-    """The version of the config a home's idle settle is read from: every rewrite of the profile's user layer changes it."""
-    from hermes_cli.config_store import ConfigStore
-    return repr(ConfigStore.for_home(store_home).cas_version())
-
-
-def auto_settle_due(store_home, config, *, between_sweeps: bool = False) -> bool:
-    """Whether ``run_auto_settle`` has work on this home's store under the loaded *config*; never while that config could not be read. At a sweep: every time while it is on, and once after it is off, to clear its start, so an owner with the sweep off skips opening the store. ``between_sweeps``, the owner's look on every tick: only once the switch has moved under this process's eyes, that is on under a config it has not looked at (one ``stat``), or off after it saw it on. Seeing it off also drops what the process had seen, so no start is carried across the off even when another process owns the store and this one cannot clear it."""
-    home = os.path.realpath(store_home)
-    seen = _auto_settle_seen.get(home)
-    days = auto_settle_days(config)
-    if days is None:
-        return False
-    if days > 0:
-        if between_sweeps:
-            return seen != _config_version(store_home)
-        # Another process may own the store and record the start, so that this one cleared it no longer holds.
-        if seen == _SWEPT_OFF:
-            del _auto_settle_seen[home]
-        return True
-    if between_sweeps:
-        if not seen:
-            return False
-        del _auto_settle_seen[home]
-    from persistence_assembly import profile_scope, store_exists
-    # No store, no start to clear: opening one here would create it.
-    return seen != _SWEPT_OFF and store_exists(profile_scope(home=Path(store_home)))
-
-
-def auto_settle_on(store_home) -> bool:
-    """Whether this process's last look at this home's idle settle saw it on. False before it has looked: an
-    in-memory answer, for a caller that must cost nothing while the sweep is off."""
-    return bool(_auto_settle_seen.get(os.path.realpath(store_home)))
-
-
-def forget_auto_settle_switch(store_home) -> None:
-    """A save by this process just switched this home's idle settle off. What the process saw of the switch no
-    longer vouches for the start: the owner's next look clears it, or starts afresh if the sweep is on again by
-    then. Nothing is opened or written here: the store may be another process's to write."""
-    _auto_settle_seen.pop(os.path.realpath(store_home), None)
-
-
-def note_chat_seen(store, session_id: SessionId, *, still_seen: Callable[[], bool] = lambda: True) -> None:
-    """A client shows its user the chat whose newest segment is *session_id*: keep, for the idle settle, the newest activity they can have seen in it (``AUTO_SETTLE_SEEN_PREFIX``), and that its failed turns so far were seen (``AUTO_SETTLE_FAILED_PREFIX``). ``still_seen`` is asked between the reads and the writes: a user who has left by then may have left before the newest of it came. Blocking; writes only what is new."""
-    chat = store.lineage.lineage(session_id) or (session_id,)
-    shown = max((at for at in map(store.sessions.last_active, chat) if at is not None), default=None)
-    key = AUTO_SETTLE_SEEN_PREFIX + session_id
-    known = store.state_meta.get(key)
-    new = shown is not None and (known is None or float(known) < shown)
-    marks = [AUTO_SETTLE_FAILED_PREFIX + sid for sid in dict.fromkeys([*chat, *store.bindings.conversation_ids(session_id)])]
-    failures = [(mark, at) for mark in marks if (at := store.state_meta.get(mark))]
-    if not (new or failures) or not still_seen():
-        return
-    if new:
-        store.state_meta.set(key, str(shown))
-    for mark, at in failures:
-        store.state_meta.replace(mark, at, "")  # a turn that failed since this was read keeps its mark
-
-
-def run_auto_settle(store, idle_days: Optional[float], *, now: Optional[float] = None) -> dict[str, Any]:
-    """Settle the chats left idle for ``idle_days``; ``0`` is off, and None (``auto_settle_days`` of a config that could not be read) leaves the chats and the start as they are. Never raises.
-
-    Only activity after the sweep was switched on counts, so switching it on settles nothing. That start is the ``AUTO_SETTLE_SINCE_KEY`` state key: a period change keeps it, and it is cleared while off so the next switch-on starts afresh. The store's owner looks at the switch on every tick (``auto_settle_due(between_sweeps=True)``), so the start holds under the config version it was last seen on under (``AUTO_SETTLE_CONFIG_KEY``): a rewrite this process saw the sweep on at both ends of (a period change, any other setting saved) carries it over, and a config rewritten while no owner looked may have been off and on again in between, so that starts afresh. Candidates are the rows the sidebar lists as active chats; ``auto_settle_lineage`` decides each one inside its own write, so a chat that changed after this read is left alone.
-    """
-    result: dict[str, Any] = {"settled": 0}
-    if idle_days is None:
-        return result
-    try:
-        now = time.time() if now is None else now
-        try:
-            since = float(store.state_meta.get(AUTO_SETTLE_SINCE_KEY) or 0.0)
-        except ValueError:
-            since = 0.0  # corrupt meta; start afresh
-        home = os.path.realpath(store.scope.profile_dir)
-        seen = _auto_settle_seen.get(home)
-        if idle_days <= 0:
-            if since:
-                store.state_meta.set(AUTO_SETTLE_SINCE_KEY, "")
-            _auto_settle_seen[home] = _SWEPT_OFF
-            return result
-        version = _config_version(store.scope.profile_dir)
-        held_under = store.state_meta.get(AUTO_SETTLE_CONFIG_KEY)
-        if since and held_under != version:
-            if seen and held_under == seen:
-                store.state_meta.set(AUTO_SETTLE_CONFIG_KEY, version)
-            else:
-                logger.info("state.db auto-settle: the config was rewritten while nobody watched the switch; starting afresh")
-                since = 0.0
-        _auto_settle_seen[home] = version
-        if not since:
-            # A clock running behind would date the start before chats that are already here: start after the newest.
-            newest = store.sessions.list_sessions(
-                SessionQuery(order=SessionOrder.LAST_ACTIVE, include_archived=True, include_hidden=True),
-                SessionWindow(limit=1), compact_rows=True)
-            since = max([now, *(entry.last_active for entry in newest if entry.last_active is not None)])
-            store.state_meta.set(AUTO_SETTLE_SINCE_KEY, str(since))
-            store.state_meta.set(AUTO_SETTLE_CONFIG_KEY, version)
-            return result
-        period = float(idle_days) * 86400.0
-        idle_before = now - period
-        # Startup-watchdog lease, as for the archive sweep: the listing read is I/O-bound.
-        report_startup_progress(900.0, phase="state_db_auto_settle")
-        # Drafts and the rows the sidebar does not file as chats are left out here, as is anything unread.
-        query = SessionQuery(order=SessionOrder.LAST_ACTIVE, settled="exclude", min_message_count=1,
-                             exclude_sources=_NEVER_SETTLED_SOURCES)
-        idle = [entry for entry in store.sessions.list_sessions(query, SessionWindow(limit=None), compact_rows=True)
-                if not entry.unread and entry.last_active is not None and since < entry.last_active <= idle_before]
-        busy: frozenset[str] = frozenset()
-        if idle:
-            # A background terminal process leaves no row in the store: the registry that runs them, and the profile's
-            # checkpoint of what other interpreters left running, name the chats to keep. Unreadable: settle nothing.
-            from terminal_backends.process_registry import process_registry
-            busy = process_registry.busy_conversation_ids(store.scope.profile_dir)
-        for entry in idle:
-            if store.maintenance.auto_settle_lineage(
-                    entry.session.session_id, active_after=since, idle_before=idle_before, period=period, busy=busy):
-                result["settled"] += 1
-        if result["settled"]:
-            logger.info("state.db auto-settle: settled %d chat(s) idle >= %s days", result["settled"], idle_days)
-    except Exception as exc:  # health: allow BLE001 -- the automatic settle never raises; the error rides in the result
-        logger.warning("state.db auto-settle failed: %s", exc)
         result["error"] = str(exc)
     return result
 

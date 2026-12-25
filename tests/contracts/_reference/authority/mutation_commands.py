@@ -17,7 +17,7 @@ from persistence.core.canonical import canonical_json
 from persistence.core.conventions import RowVisibility
 from persistence.core.errors import AuthorityRefusal, CapabilityUnsupported
 from persistence.core.identity import SessionId
-from persistence.housekeeping.maintenance import AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SINCE_KEY, IMPORT_MAX_SESSIONS
+from persistence.housekeeping.maintenance import IMPORT_MAX_SESSIONS
 from session_rules.imports import validate_import_payload
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
@@ -26,7 +26,6 @@ from .._authority import session_runtime
 from ..conversation import _turn_policy as policy
 from ..conversation.lineage import compression_tip
 from ..conversation.transcript_store import _messages_namespace, _replay_dict, advance_conversation_generation, insert_rows
-from ..housekeeping.state_meta import state_meta_table
 from . import admissions_rows as rows
 from . import mutation_guards as guards
 from .bindings import binding_text
@@ -82,14 +81,7 @@ def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[s
             if value:
                 _require_settleable(repo, session_id)
             stamp = {"settled_at": time.time(), "pinned": False} if value else {"settled_at": None}
-            meta = state_meta_table(store, store.scope)
-            table = repo._tables()["sessions"]
-            was_settled = any(table[sid]["settled_at"] is not None for sid in store.sessions._lineage_ids(table, session_id))
-            reopened = not value and was_settled and meta.get(AUTO_SETTLE_SINCE_KEY)
-            written = store.sessions._set_lineage_flag(store.scope, SessionId(session_id), stamp)
-            affected.update(written)
-            if reopened:
-                meta.update({AUTO_SETTLE_REOPENED_PREFIX + sid: str(time.time()) for sid in written})
+            affected.update(store.sessions._set_lineage_flag(store.scope, SessionId(session_id), stamp))
             result[key] = value
             continue
         column = "last_read_at" if key == "unread" else key

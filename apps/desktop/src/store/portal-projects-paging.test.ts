@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { filterPortalSessions } from '@/app/chat/sidebar/portal/portal-session-filter'
 import type { DesktopConnectionsRegistry } from '@/global'
+import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $connection, $sessions } from '@/store/session'
@@ -14,7 +15,7 @@ const gatewayMock = vi.hoisted(() => ({
   activeGateway: vi.fn(),
   activeGatewayConnectionId: vi.fn<() => null | string>(() => 'local'),
   ensureActiveGatewayOpen: vi.fn(),
-  gatewayRouteState: vi.fn<() => { gateway: { projectSessionsPaging?: boolean; sessionSettling?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
+  gatewayRouteState: vi.fn<() => { gateway: { projectSessionsPaging?: boolean; settledSessions?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
     gateway: null,
     open: false
   })),
@@ -58,6 +59,7 @@ import {
 } from '@/store/portal-projects'
 import {
   fetchPortalProjectSessions,
+  forgetPortalProjectReads,
   listPortalProjectChats,
   loadMorePortalProjectSessions,
   syncPortalAgentProjects
@@ -143,7 +145,7 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
   describe('settled chats', () => {
     const settlingGateway = () =>
       gatewayMock.gatewayRouteState.mockReturnValue({
-        gateway: { projectSessionsPaging: true, sessionSettling: true, waitForCapabilities: async () => undefined },
+        gateway: { projectSessionsPaging: true, settledSessions: true, waitForCapabilities: async () => undefined },
         open: true
       })
     const page = (rows: SessionInfo[], nextCursor: null | string, shelfSessions: SessionInfo[] = []) => ({
@@ -155,6 +157,8 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
         shelfSessions
       }
     })
+
+    afterEach(() => $inboxSidebarChoice.set(null))
 
     it('lists every open chat of a project across its pages', async () => {
       settlingGateway()
@@ -172,7 +176,7 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       ])
     })
 
-    it('leaves settled chats out of the project reads, but never sends the key to a backend that refuses it', async () => {
+    it('are left out of the project reads of the Inbox, but the key never goes to a backend that refuses it', async () => {
       gatewayMock.requestGatewayForAgent.mockResolvedValue({ project: null, projects: [] })
       await syncPortalAgentProjects(owner)
       await fetchPortalProjectSessions(owner, 'p_big', { force: true })
@@ -188,34 +192,88 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
         ['projects.project_sessions', 'exclude']
       ])
     })
-  })
 
-  it('counts a loaded chat older than the first page once: the backend total already has it', () => {
-    const chats = Array.from({ length: 31 }, (_, i) => makeSession(`s-${i}`, 1_700_000_000 - i * 10))
-    const page = chats.slice(0, 25)
-    const count = (loaded: SessionInfo[]) => {
-      applyBackendProjectTreeCounts(owner, [
-        { hasMore: true, id: 'p_big', nextCursor: 'c', previewSessions: page, sessionCount: 31, sessionIds: page.map(s => s.id) }
+    it('are asked for like any other by every other sidebar', async () => {
+      settlingGateway()
+      setInboxSidebar(false)
+      gatewayMock.requestGatewayForAgent.mockResolvedValue({ project: null, projects: [] })
+      setPortalProjectSessionsLoaded(owner, 'p_big', [makeSession('s-1', 10)], ['s-1'], 2, {
+        hasMore: true,
+        nextCursor: 'cur-1',
+        shelfSessions: []
+      })
+
+      await loadMorePortalProjectSessions(owner, 'p_big')
+      await fetchPortalProjectSessions(owner, 'p_big', { force: true })
+      await syncPortalAgentProjects(owner)
+
+      const chatsOf = { limit: 25, profile: 'default', project_id: 'p_big' }
+      expect(gatewayMock.requestGatewayForAgent.mock.calls.map(call => [call[2], call[3]])).toEqual([
+        ['projects.project_sessions', { ...chatsOf, cursor: 'cur-1' }],
+        ['projects.project_sessions', chatsOf],
+        ['projects.list', { profile: 'default' }],
+        ['projects.tree', { per_project_limit: 25, profile: 'default' }]
       ])
+    })
 
-      return mergePortalProjectView({
-        agentProjects: $portalAgentProjects.get()[agentSidebarKey(owner)],
-        allAgentSessionsById: new Map(loaded.map(row => [row.id, row])),
-        archivedIds: new Set(),
-        backendEntry: $portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')],
-        backendSupportsProjectId: true,
-        isPinned: () => false,
-        loadedProjectSessions: loaded,
-        owner,
-        project,
-        removedIds: new Set(),
-        searching: false
-      }).count
-    }
+    it('what the Inbox had asked for is no answer for the sidebar that takes its place', async () => {
+      settlingGateway()
+      const open = makeSession('open', 20)
+      const asked = deferred<ReturnType<typeof page>>()
+      gatewayMock.requestGatewayForAgent
+        .mockReturnValueOnce(asked.promise)
+        .mockResolvedValue(page([open, makeSession('settled', 10, { settled_at: 90 })], null))
 
-    expect(count(chats)).toBe(31)
-    expect(count(chats.map(row => ({ ...row, is_active: true })))).toBe(31)
-    expect(count([makeSession('just-started', 1_700_000_500), ...chats])).toBe(32)
+      const before = fetchPortalProjectSessions(owner, 'p_big')
+      await vi.waitFor(() => expect(gatewayMock.requestGatewayForAgent).toHaveBeenCalledTimes(1))
+      setInboxSidebar(false)
+      await fetchPortalProjectSessions(owner, 'p_big')
+      asked.resolve(page([open], null))
+      await before
+
+      const { sessions } = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')]
+      expect(sessions?.map(row => row.id)).toEqual(['open', 'settled'])
+    })
+
+    it('stand in their place among the older pages too, once what the Inbox had paged in is forgotten', async () => {
+      settlingGateway()
+      const chats = Array.from({ length: 60 }, (_, i) =>
+        makeSession(`s-${i}`, 1_000 - i, i === 30 ? { settled_at: 2_000 } : {})
+      )
+      // The backend's pages: a cursor is how far the listing it belongs to was read.
+      gatewayMock.requestGatewayForAgent.mockImplementation(
+        async (_connection: unknown, _profile: unknown, method: string, params: Record<string, unknown>) => {
+          if (method === 'projects.list') {
+            return { projects: [{ id: 'p_big', name: 'Big' }] }
+          }
+
+          const rows = params.settled === 'exclude' ? chats.filter(row => !row.settled_at) : chats
+          const start = Number(params.cursor ?? 0)
+          const end = start + 25
+          const read = rows.slice(start, end)
+          const node = {
+            ...page(read, end < rows.length ? `${end}` : null).project,
+            previewSessions: read,
+            sessionCount: rows.length,
+            sessionIds: read.map(row => row.id)
+          }
+
+          return method === 'projects.tree' ? { projects: [node] } : { project: node }
+        }
+      )
+      const loaded = () => $portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')]
+      await syncPortalAgentProjects(owner)
+      await loadMorePortalProjectSessions(owner, 'p_big')
+      expect(loaded().sessions?.map(row => row.id)).not.toContain('s-30')
+
+      setInboxSidebar(false)
+      forgetPortalProjectReads()
+      await syncPortalAgentProjects(owner)
+      await loadMorePortalProjectSessions(owner, 'p_big')
+
+      expect(loaded().sessions?.map(row => row.id)).toEqual(chats.slice(0, 50).map(row => row.id))
+      expect(loaded().sessionCount).toBe(60)
+    })
   })
 
   it('keeps exact total count (80) on an expanded paged project with 25 loaded rows and surfaces running shelf items when filtering', () => {

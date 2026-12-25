@@ -6,8 +6,6 @@ export interface InboxCopy {
   clearSelection: string
   failed: string
   finished: string
-  /** Undo's toast after a prompt asked for a project. */
-  movedTo: (project: string) => string
   /** With `previous7Days`, `today` and `yesterday`: the day headings, keyed by `DayGroup`. */
   older: string
   previous7Days: string
@@ -26,7 +24,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: 'Show all chats',
     failed: 'Failed',
     finished: 'Finished',
-    movedTo: name => `Moved to ${name}.`,
     project: 'Project',
     showProject: 'Show project',
     today: 'Today',
@@ -41,7 +38,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: 'Alle Chats anzeigen',
     failed: 'Fehlgeschlagen',
     finished: 'Fertig',
-    movedTo: name => `Nach ${name} verschoben.`,
     project: 'Projekt',
     showProject: 'Projekt anzeigen',
     today: 'Heute',
@@ -56,7 +52,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: 'Afficher tous les chats',
     failed: 'Échec',
     finished: 'Terminé',
-    movedTo: name => `Déplacé vers ${name}.`,
     project: 'Projet',
     showProject: 'Afficher le projet',
     today: 'Aujourd’hui',
@@ -71,7 +66,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: 'Mostrar todos los chats',
     failed: 'Error',
     finished: 'Terminado',
-    movedTo: name => `Movido a ${name}.`,
     project: 'Proyecto',
     showProject: 'Mostrar proyecto',
     today: 'Hoy',
@@ -86,7 +80,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: 'すべてのチャットを表示',
     failed: '失敗',
     finished: '完了',
-    movedTo: name => `${name} に移動しました。`,
     project: 'プロジェクト',
     showProject: 'プロジェクトを表示',
     today: '今日',
@@ -101,7 +94,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: '显示所有聊天',
     failed: '失败',
     finished: '已完成',
-    movedTo: name => `已移至 ${name}。`,
     project: '项目',
     showProject: '显示项目',
     today: '今天',
@@ -116,7 +108,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: '顯示所有聊天',
     failed: '失敗',
     finished: '已完成',
-    movedTo: name => `已移至 ${name}。`,
     project: '專案',
     showProject: '顯示專案',
     today: '今天',
@@ -131,7 +122,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: 'عرض كل المحادثات',
     failed: 'فشل',
     finished: 'اكتمل',
-    movedTo: name => `نُقلت إلى ${name}.`,
     project: 'المشروع',
     showProject: 'عرض المشروع',
     today: 'اليوم',
@@ -146,7 +136,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     allChats: 'Показать все чаты',
     failed: 'Ошибка',
     finished: 'Готово',
-    movedTo: name => `Перемещено в ${name}.`,
     project: 'Проект',
     showProject: 'Показать проект',
     today: 'Сегодня',

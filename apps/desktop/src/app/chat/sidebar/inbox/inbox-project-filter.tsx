@@ -9,11 +9,11 @@ import {
 import { $inboxProjects, $inboxSettledProjects, $inboxShowing, type InboxProject } from '@/store/chat-inbox'
 import { $portalAgentProjects } from '@/store/portal-projects'
 
-import { usePortalSettleCopy } from '../portal/portal-settle-copy'
 import { useSimplifiedAgents } from '../use-simplified-agents'
 
 import { useInboxCopy } from './inbox-copy'
 import { listedProjectKey, projectChoices, projectCopies } from './project-choices'
+import { useSettleCopy } from './settle-copy'
 
 const NO_ROWS: never[] = []
 
@@ -21,7 +21,7 @@ const NO_ROWS: never[] = []
  *  are too old, or too settled, to be on screen. */
 export function InboxProjectFilter() {
   const copy = useInboxCopy()
-  const settleCopy = usePortalSettleCopy()
+  const settleCopy = useSettleCopy()
   const showing = useStore($inboxShowing)
   const shown = useStore($inboxProjects)
   const settled = useStore($inboxSettledProjects)

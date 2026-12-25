@@ -12,7 +12,6 @@ from persistence.authority.admissions import (
     TurnBoundary, check_batch, check_return_batch, merged_wait, raise_gate, steer_replayed, wait_values, wait_view)
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
-from persistence.housekeeping.maintenance import AUTO_SETTLE_FAILED_PREFIX, AUTO_SETTLE_SINCE_KEY
 
 from .._authority import session_runtime
 from . import admissions_rows as rows
@@ -117,17 +116,9 @@ class AdmissionWritesMixin:
                     self._store_result(authority, member, result)
                 member.update(status="terminal", outcome=str(outcome))
             rows.drop_wait(authority, *(member["admission_id"] for member in members))
-            self._note_if_failed(staged.scope, target, outcome)
             rows.settle_transfers(authority, epoch=epoch, generation=generation, transfers=transfers, outcome=outcome)
             rows.bump_revision(authority, target)
             return rows.record(row)
-
-    @staticmethod
-    def _note_if_failed(tables: dict[str, Any], target: str, outcome: str) -> None:
-        """A failed turn, noted for the idle settle sweep while it is on."""
-        meta = tables.get("state_meta", {})
-        if outcome == "failed" and meta.get(AUTO_SETTLE_SINCE_KEY):
-            meta[AUTO_SETTLE_FAILED_PREFIX + target] = str(rows.now())
 
     def record_wait(self, *, epoch: int, admission_id: str, generation: int, first_observed_at: float,
                     deadline_at: float) -> AdmissionWait:
@@ -335,7 +326,6 @@ class AdmissionWritesMixin:
             for member in members:
                 member.update(status="terminal", outcome=outcome)
             rows.drop_wait(authority, *(member["admission_id"] for member in members))
-            self._note_if_failed(staged.scope, target, outcome)
             rows.bump_revision(authority, target)
             return rows.record(row)
 

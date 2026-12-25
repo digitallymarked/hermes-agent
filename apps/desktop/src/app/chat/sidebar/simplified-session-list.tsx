@@ -67,6 +67,7 @@ import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../ses
 import { dayHeadings } from './inbox/day-groups'
 import { useInboxCopy } from './inbox/inbox-copy'
 import { $inboxSelection, pickByClick, pickKind, startInboxPicking } from './inbox/inbox-selection'
+import { useSettleCopy } from './inbox/settle-copy'
 import { mergeVisibleReorder } from './order'
 import {
   capAgentChats,
@@ -85,7 +86,6 @@ import {
 import { PortalRowMark } from './portal/portal-live-mark'
 import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
-import { usePortalSettleCopy } from './portal/portal-settle-copy'
 import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
@@ -489,7 +489,7 @@ function useRowSettle(
   dotState: SessionDotState,
   able: boolean
 ) {
-  const copy = usePortalSettleCopy()
+  const copy = useSettleCopy()
 
   if (!onSettle || row.archived || !able) {
     return undefined
@@ -525,7 +525,7 @@ function useInboxRow(
   const ended = useStoreSelector($inboxOutcomes, outcomes => (renderDetail ? rowOutcome(outcomes, row) : undefined))
   const outcome = hasLiveTurn(dotState) ? undefined : ended
   const detail = renderDetail?.(row)
-  const able = useStoreSelector($settlingOwners, owners => settlesFor(owners, row))
+  const able = useStoreSelector($settlingOwners, owners => Boolean(props.onSettle) && settlesFor(owners, row))
   const settle = useRowSettle(row, props, dotState, able)
   const ambiguous = props.ambiguousIds.has(row.id)
   const rowKey = sessionRowKey(row)
@@ -555,6 +555,8 @@ function useInboxRow(
     detail,
     /** The row element's attributes. */
     mark: {
+      // A picked row's own actions stand aside for the strip's, and its age stays under the pointer.
+      actions: ambiguous || picked ? undefined : '',
       detail: detail ? '' : undefined,
       outcome: settle?.settled ? undefined : outcome,
       selected: picked ? '' : undefined
@@ -1120,7 +1122,7 @@ function StoredSessionRow({
   const item = (
     <div
       className="portal-session-item"
-      data-actions={ambiguous ? undefined : ''}
+      data-actions={inboxRow.mark.actions}
       data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
       data-detail={inboxRow.mark.detail}

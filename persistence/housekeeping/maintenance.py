@@ -1,6 +1,6 @@
 """Session maintenance contract: prune, orphan and ghost sweeps, idle archive, logical export and import, foreign import, backend heartbeats and the worktree retention reads.
 
-Every verb is one transaction (the worktree and change-watcher probes are read-only). Composite chores are not verbs: ``session_retention``'s ``run_auto_prune_and_vacuum``, ``run_auto_archive``, ``run_auto_settle`` and ``archive_sessions``, ``hermes_cli.session_export.assert_exports_safe`` and lineage adoption are helpers outside the store that call these verbs; the plugin hook, retired-media collection and transcript-file removal after a delete run in ``after_sessions_removed`` over the ids a verb returns.
+Every verb is one transaction (the worktree and change-watcher probes are read-only). Composite chores are not verbs: ``session_retention``'s ``run_auto_prune_and_vacuum``, ``run_auto_archive`` and ``archive_sessions``, ``hermes_cli.session_export.assert_exports_safe`` and lineage adoption are helpers outside the store that call these verbs; the plugin hook, retired-media collection and transcript-file removal after a delete run in ``after_sessions_removed`` over the ids a verb returns.
 
 Prune selection: ``older_than_days`` becomes ``last_active_before = now - days * 86400`` unless the criteria set ``last_active_before`` or ``started_before``; a negative value is a ``ValueError``. Only ended rows match unless ``include_open``. Recency (``last_active``) is the freshest of ``last_activity_at`` and the newest stored message timestamp, and ``started_at`` only when the row has neither. ``last_active_before`` also requires an orphan-swept row (``end_reason == ORPHAN_REAP_END_REASON``) to have ended before the cutoff. ``*_like`` filters are case-insensitive substrings, ``provider`` is compared lower-cased, ``cwd_prefix`` is the exact cwd or a path below it, the message bounds read the stored ``message_count``, the token bounds input plus output tokens, the cost bounds the actual cost else the estimate else 0, the tool-call bounds the stored ``tool_call_count``; numeric bounds are inclusive and an empty text filter is unset. ``archived`` is tri-state. Pinned rows, and the unpinned continuations of a pinned segment, are excluded unless ``include_pinned``. ``lineage_tips_only`` drops compression-ended rows and rows titled :data:`~persistence.conversation.sessions.CANONICAL_BOT_CHAT_TITLE`.
 """
@@ -17,12 +17,6 @@ from ..core.identity import JsonValue, SessionId
 
 __all__ = [
     "AUTO_PRUNE_STALE_OPEN_SOURCES",
-    "AUTO_SETTLE_CHAT_PREFIXES",
-    "AUTO_SETTLE_CONFIG_KEY",
-    "AUTO_SETTLE_FAILED_PREFIX",
-    "AUTO_SETTLE_REOPENED_PREFIX",
-    "AUTO_SETTLE_SEEN_PREFIX",
-    "AUTO_SETTLE_SINCE_KEY",
     "GHOST_SESSION_MIN_AGE",
     "GHOST_SESSION_SOURCE",
     "IMPORT_MAX_MESSAGES_PER_SESSION",
@@ -81,28 +75,6 @@ STALE_OPEN_EMPTY_SOURCES: tuple[str, ...] = ("cron", "kanban", "subagent", "tool
 
 #: Sources whose stale open rows the automatic prune reaps.
 AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp", "api_server", "subagent", "tool", "recovered")
-
-#: ``state_meta`` key of when the idle settle sweep was switched on; empty while it is off.
-AUTO_SETTLE_SINCE_KEY = "auto_settle.since"
-
-#: ``state_meta`` key of the config version that start holds under: a config rewritten since may have had the sweep off.
-AUTO_SETTLE_CONFIG_KEY = "auto_settle.config"
-
-#: ``state_meta`` key prefix (then a session id) of when a settled chat was reopened by hand while the sweep was on.
-AUTO_SETTLE_REOPENED_PREFIX = "auto_settle.reopened."
-
-#: ``state_meta`` key prefix (then a session id) of the newest activity a client showed the chat's user, kept by the store's
-#: owner while the sweep is on. The activity and not the hour of the reading, which a clock running ahead would put past
-#: answers still to come. The unread flag's ``last_read_at`` is not stamped for it: a read chat would turn unread with its
-#: next answer, for every client.
-AUTO_SETTLE_SEEN_PREFIX = "auto_settle.seen."
-
-#: ``state_meta`` key prefix (then the id a turn was queued under) of when a turn of the chat failed while the sweep was on;
-#: empty once a client showed the chat to its user since. A failed turn may write no row, so no activity tells of it.
-AUTO_SETTLE_FAILED_PREFIX = "auto_settle.failed."
-
-#: What the sweep keeps about one chat, which goes once the chat is settled by it or gone.
-AUTO_SETTLE_CHAT_PREFIXES = (AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SEEN_PREFIX, AUTO_SETTLE_FAILED_PREFIX)
 
 #: Keyword names the prune filters accept.
 PRUNE_FILTER_NAMES = frozenset({
@@ -470,11 +442,6 @@ class SessionMaintenance(Protocol):
 
     def auto_archive_lineage(self, session_id: SessionId) -> bool:
         """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. True when the lineage exists."""
-        ...
-
-    def auto_settle_lineage(self, session_id: SessionId, *, active_after: float, idle_before: float, period: float,
-                            busy: frozenset[str] = frozenset()) -> bool:
-        """The idle sweep's settle of one match: stamp ``settled_at`` across the session's compression lineage, in the write that checks the chat still qualifies, so a change made since the sweep selected it wins. The stamp is the chat's newest lineage activity plus ``period`` seconds, the moment it came due: never the caller's clock, which may run ahead of the messages still to come. It qualifies while that activity is after ``active_after`` and after its last reopen by hand (the ``AUTO_SETTLE_REOPENED_PREFIX`` keys, dropped here) and not after ``idle_before``; no segment is pinned, archived or hidden; it is known to have been read since: its ``last_read_at`` is not older than that activity, nor than its last failed turn (the ``AUTO_SETTLE_FAILED_PREFIX`` keys, dropped here), or it was never tracked as read and a sighting (the ``AUTO_SETTLE_SEEN_PREFIX`` keys, dropped here) is not; it is not settled already; and neither the chat nor a subagent it delegated to has a queued, running or unknown admission, a live worker, a live turn lease or compression lock, its id among ``busy`` (work the caller knows of that the store does not record), or (the subagents) activity after ``idle_before``. False without a write otherwise."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:

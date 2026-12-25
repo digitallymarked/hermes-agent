@@ -14059,20 +14059,6 @@
             "default": false,
             "title": "Away",
             "type": "boolean"
-          },
-          "reading": {
-            "anyOf": [
-              {
-                "maxLength": 256,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Reading"
           }
         },
         "required": [
@@ -14161,9 +14147,9 @@
             "title": "Project Sessions Paging",
             "type": "boolean"
           },
-          "session_settling": {
+          "settled_sessions": {
             "default": false,
-            "title": "Session Settling",
+            "title": "Settled Sessions",
             "type": "boolean"
           },
           "device_bridge": {

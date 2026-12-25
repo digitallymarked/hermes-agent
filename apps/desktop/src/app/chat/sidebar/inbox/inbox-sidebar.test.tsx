@@ -651,6 +651,33 @@ it('a new message brings back that chat and its project, not the chats settled w
   expect(pick(/^Website/).textContent).not.toContain('Settled')
 })
 
+it('a pinned chat keeps no project from being settled, and an open one that no list has read does', () => {
+  settleWebsite(600)
+  $sessions.set([chats[0], chats[1], chats[3]])
+  $pinnedSessionIds.set(['header'])
+  shelve(done(chats[2], 900))
+  mount()
+  openFilter()
+  expect(titlesIn(region('Pinned')!)).toEqual(['Fix the header'])
+  expect(pick(/^Website/).textContent).toContain('Settled')
+
+  /** What the project's gateway counts as its open chats. */
+  const counts = (...sessionIds: string[]) =>
+    act(() => {
+      const { projects, sessionProject } = $portalAgentProjects.get()[defaultKey]
+      const entry = { failed: false, loading: false, sessionCount: sessionIds.length, sessionIds, sessions: null }
+      $portalProjectSessions.set({ [portalProjectCacheKey(web.owner, 'web')]: entry })
+      $portalAgentProjects.set({
+        [defaultKey]: { projects: projects.map(project => ({ ...project, backend: true })), sessionProject }
+      })
+    })
+
+  counts('header')
+  expect(pick(/^Website/).textContent).toContain('Settled')
+  counts('header', 'deep')
+  expect(pick(/^Website/).textContent).not.toContain('Settled')
+})
+
 it('settling a project leaves alone a chat settled before it, and Undo does not reopen that chat', async () => {
   const earlier = done(chat('earlier', 'Settled long before', 60), 300)
   const projects = $portalAgentProjects.get()
@@ -793,6 +820,9 @@ it('Cmd or Ctrl click picks chats without opening them, Shift click takes the ra
   click('Plan the trip')
   expect(picked()).toEqual(['Plan the trip'])
   expect(openButton('Plan the trip').getAttribute('aria-pressed')).toBe('true')
+  // A row marked so gives its age up to its actions under the pointer; a picked one has none to show.
+  expect(rowOf('Plan the trip').hasAttribute('data-actions')).toBe(false)
+  expect(rowOf('Fix the header').hasAttribute('data-actions')).toBe(true)
   expect(within(bar()!).getByText('1 selected')).toBeTruthy()
 
   click('Write the notes', { shiftKey: true })

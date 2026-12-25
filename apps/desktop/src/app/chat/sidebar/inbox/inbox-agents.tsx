@@ -20,7 +20,7 @@ export function InboxAgents({ agents }: { agents: readonly SimplifiedAgent[] }) 
   }
 
   return (
-    <section aria-label={t.simplifiedAgents.agents} className="portal-settled-shelf" data-slot="inbox-agents">
+    <section aria-label={t.simplifiedAgents.agents} className="portal-inbox-drawer" data-slot="inbox-agents">
       <RowButton
         aria-expanded={open}
         aria-label={t.simplifiedAgents.agents}

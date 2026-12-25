@@ -4006,8 +4006,9 @@ def _profile_sessions_dir(launch: Optional[tuple[Path, Path]]) -> Path:
 
 
 def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None) -> None:
-    """Auto-archive, idle settle and auto-prune/VACUUM for ONE profile's state.db, on its own handle;
-    archive and prune are gated by sessions.min_interval_hours (VACUUM also by its own throttles).
+    """Stale-session auto-archive plus auto-prune/VACUUM for ONE profile's state.db; both are gated
+    by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own handle
+    on the profile's store and closes it when done.
 
     Profile-scoped by its caller: ``profile_scope()``, ``get_hermes_home()`` and ``load_config()`` all
     resolve through the active scope, so an unscoped run swept only the LAUNCH profile's store with
@@ -4016,12 +4017,12 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
     gateway owns (``web_server_sessions``). *launch* carries the launch home's configured transcript
     dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
     from hermes_cli.config import load_config as _load_full_config
-    from session_retention import auto_settle_days, auto_settle_due, run_auto_archive, run_auto_prune_and_vacuum, run_auto_settle
-    _sess_cfg = ((_cfg := _load_full_config()).get("sessions") or {})
-    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False) or auto_settle_due(get_hermes_home(), _cfg)):
+    _sess_cfg = (_load_full_config().get("sessions") or {})
+    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
         return
     from gateway.session_ingress_media import native_inputs_root
     from persistence_assembly import open_persistence, open_store_admin, profile_scope
+    from session_retention import run_auto_archive, run_auto_prune_and_vacuum
     scope = profile_scope()
     store = open_persistence(scope, eager=True)
     try:
@@ -4029,7 +4030,6 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
             run_auto_archive(
                 store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
                 min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)))
-        run_auto_settle(store, auto_settle_days(_cfg))
         if _sess_cfg.get("auto_prune", False):
             run_auto_prune_and_vacuum(
                 store, open_store_admin(scope, read_only=False), store_home=scope.profile_dir,
@@ -4102,7 +4102,7 @@ def _start_gateway_housekeeping(
     so chores run under any ``CronScheduler`` provider (external scale-to-zero has no 60s loop).
     Cadences are ticks of ``interval``; inner gates own the real cadence."""
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
-    from gateway.run_profile_reconcile import _mcp_config_reconciler, idle_settle_switch_look, profile_scoped_chore
+    from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (
         housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
         housekeeping_scratch_prune, maybe_post_auto_prune_prompt, tend_reserve)
@@ -4144,7 +4144,7 @@ def _start_gateway_housekeeping(
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
         (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
-        (1, "MCP config reconcile", _mcp_config_reconciler(runner)), (1, "Idle settle switch", profile_scoped_chore(runner, idle_settle_switch_look)),
+        (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
         # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
         # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
         (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),

@@ -21,10 +21,10 @@ import { agentCapabilityCopy } from '@/app/capabilities/ui/agent-capability-copy
 import { chatItemsCopy } from '@/app/chat/items/chat-items-copy'
 import { hiddenAgentCopy } from '@/app/chat/sidebar/hidden-agent-copy'
 import { resolveInboxCopy } from '@/app/chat/sidebar/inbox/inbox-copy'
+import { resolveSettleCopy } from '@/app/chat/sidebar/inbox/settle-copy'
 import { portalBranchCopyFor } from '@/app/chat/sidebar/portal/portal-branch-copy'
 import { pinnedEmptyCopy } from '@/app/chat/sidebar/portal/portal-pinned-empty'
 import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
-import { portalSettleCopy } from '@/app/chat/sidebar/portal/portal-settle-copy'
 import { newSessionCopy } from '@/app/chat/sidebar/simplified-new-session-copy'
 import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
@@ -77,11 +77,11 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   pinnedEmptyCopy,
   portalBranchCopyFor,
   portalProjectsCopy,
-  portalSettleCopy,
-  resolveInboxCopy,
   portalStatusBarCopy,
   readingWidthLabels,
   redesignNavigationCopy,
+  resolveInboxCopy,
+  resolveSettleCopy,
   routinesCopy,
   settingsHomeCopy,
   settingsPagesCopy,

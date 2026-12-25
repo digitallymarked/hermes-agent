@@ -1,8 +1,9 @@
 import type { SessionInfo } from '@/hermes'
 import { sessionTitle } from '@/lib/chat-runtime'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { $inboxShowing } from '@/store/chat-inbox'
 import { $pinnedSessionIds } from '@/store/layout'
-import { notify } from '@/store/notifications'
+import { dismissNotification, type NotificationInput, notify } from '@/store/notifications'
 import {
   $portalAgentProjects,
   $portalLocalProjectSessions,
@@ -36,9 +37,29 @@ import {
   unsettleSessions
 } from '@/store/session-settled'
 
-import type { PortalSettleCopy } from './portal-settle-copy'
+import type { SettleCopy } from './settle-copy'
 
 const UNDO_MS = 8_000
+
+/** The notices that offer to take a settle or a reopen back. */
+const offers = new Set<string>()
+
+/** Say what came of it. The way to take it back is on offer in the Inbox alone, and goes when that does: no other
+ *  sidebar settles anything. */
+function tell({ action, ...notice }: NotificationInput): void {
+  if (action && $inboxShowing.get()) {
+    offers.add(notify({ ...notice, action }))
+  } else {
+    notify(notice)
+  }
+}
+
+$inboxShowing.listen(showing => {
+  if (!showing) {
+    offers.forEach(id => dismissNotification(id))
+    offers.clear()
+  }
+})
 
 /** Project counts and pages are read per agent; bring the ones a settle or reopen moved up to date. */
 function refreshProjects(owner: AgentSidebarOwner, projectIds: Iterable<string>): void {
@@ -73,7 +94,7 @@ function refreshProjectsOf(rows: readonly SessionInfo[]): void {
   }
 }
 
-function undoAction(copy: PortalSettleCopy, undo: () => unknown) {
+function undoAction(copy: SettleCopy, undo: () => unknown) {
   const once = () => {
     if ($lastSettleUndo.get() === once) {
       $lastSettleUndo.set(null)
@@ -97,9 +118,9 @@ export function undoLastSettle(): boolean {
 }
 
 /** Reopen chats; returns the ones that stayed settled. `silent` leaves saying so to the caller. */
-export async function reopenChats(
+async function reopenChats(
   rows: readonly SessionInfo[],
-  copy: PortalSettleCopy,
+  copy: SettleCopy,
   { silent = false }: { silent?: boolean } = {}
 ): Promise<SessionInfo[]> {
   const failed = await unsettleSessions(rows)
@@ -114,7 +135,7 @@ export async function reopenChats(
 }
 
 /** Settle again what a reopen brought back. It says only what it had to leave open. */
-async function undoReopen(rows: readonly SessionInfo[], copy: PortalSettleCopy): Promise<void> {
+async function undoReopen(rows: readonly SessionInfo[], copy: SettleCopy): Promise<void> {
   const { failed, live } = await settleSessions(rows)
   const left = [
     live.length > 0 && copy.leftLive(live.length),
@@ -128,10 +149,10 @@ async function undoReopen(rows: readonly SessionInfo[], copy: PortalSettleCopy):
   }
 }
 
-/** Reopen the chats the user picked together, or one from its own row in the Inbox; returns the ones that
- *  stayed settled. One message says how many came back and how many did not, and its Undo settles the ones
- *  this reopened and no other. It is not for `undoLastSettle`: that takes back a settle. */
-export async function reopenPicked(rows: readonly SessionInfo[], copy: PortalSettleCopy): Promise<SessionInfo[]> {
+/** Reopen the chats the user picked together, or one from its own row; returns the ones that stayed settled.
+ *  One message says how many came back and how many did not, and its Undo settles the ones this reopened and
+ *  no other. It is not for `undoLastSettle`: that takes back a settle. */
+export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SessionInfo[]> {
   const held = holdOwners()
   const failed = await reopenChats(rows, copy, { silent: true })
   const reopened = rows.filter(row => !failed.includes(row))
@@ -140,7 +161,7 @@ export async function reopenPicked(rows: readonly SessionInfo[], copy: PortalSet
     failed.length > 0 && copy.reopenFailed(failed.length)
   ].filter(Boolean)
 
-  notify({
+  tell({
     ...(reopened.length > 0
       ? { action: { label: copy.undo, onClick: () => void undoReopen(held(reopened), copy) } }
       : {}),
@@ -155,7 +176,7 @@ export async function reopenPicked(rows: readonly SessionInfo[], copy: PortalSet
 /** Settle one chat the user picked. `undo` also restores what settling dropped, such as its pin. */
 export async function settleChat(
   row: SessionInfo,
-  copy: PortalSettleCopy,
+  copy: SettleCopy,
   undo: (chat: SessionInfo) => Promise<unknown> = chat => reopenChats([chat], copy)
 ): Promise<boolean> {
   const held = holdOwners()
@@ -170,7 +191,7 @@ export async function settleChat(
   }
 
   refreshProjects(ownerOf(row), projectIdsOf([row]))
-  notify({
+  tell({
     action: undoAction(copy, () => undo(held([row])[0])),
     durationMs: UNDO_MS,
     kind: 'success',
@@ -183,7 +204,7 @@ export async function settleChat(
 /** Settle the chats the user picked together. A pinned one (`pinned` set on its row), and one that is
  *  running or waiting on the user, is left alone. One message says how many were settled and how many
  *  were not, and its Undo reopens the ones this settled and no other. */
-export async function settleChats(rows: readonly SessionInfo[], copy: PortalSettleCopy): Promise<SettleOutcome> {
+export async function settleChats(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SettleOutcome> {
   const held = holdOwners()
   const outcome = await settleSessions(rows, { keepPinned: true })
   const { failed, live, pinned, settled } = outcome
@@ -197,7 +218,7 @@ export async function settleChats(rows: readonly SessionInfo[], copy: PortalSett
   refreshProjectsOf(settled)
 
   if (parts.length > 0) {
-    notify({
+    tell({
       ...(settled.length > 0 ? { action: undoAction(copy, () => reopenChats(held(settled), copy)) } : {}),
       ...(failed.length > 0 ? {} : { durationMs: UNDO_MS }),
       kind: failed.length > 0 ? 'warning' : settled.length > 0 ? 'success' : 'info',
@@ -271,7 +292,7 @@ async function markProject(copies: readonly ProjectCopy[], settled: boolean): Pr
 export async function reopenProject(
   copies: readonly ProjectCopy[],
   chats: readonly SessionInfo[],
-  copy: PortalSettleCopy
+  copy: SettleCopy
 ): Promise<void> {
   await markProject(copies, false)
   await reopenChats(chats, copy)
@@ -285,7 +306,7 @@ export async function reopenProject(
  *  itself is settled now. */
 export async function settleProject(
   shared: readonly (ProjectCopy & { loaded: readonly SessionInfo[]; settled?: boolean })[],
-  copy: PortalSettleCopy,
+  copy: SettleCopy,
   onError: (error: unknown) => void
 ): Promise<boolean> {
   const held = holdOwners()
@@ -330,7 +351,7 @@ export async function settleProject(
   const undo = () => void reopenProject(copies, held(settled), copy).catch(onError)
 
   copies.forEach(({ owner, project }) => refreshProjects(owner, [project.id]))
-  notify({
+  tell({
     ...(!stays || settled.length > 0 ? { action: undoAction(copy, undo) } : {}),
     ...(failed.length > 0 ? {} : { durationMs: UNDO_MS }),
     kind: failed.length > 0 ? 'warning' : !stays || settled.length > 0 ? 'success' : 'info',

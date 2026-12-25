@@ -34,7 +34,6 @@ hermes config set cron.output_retention 100
 | `compression.abort_on_summary_failure` | `false` | 摘要失败时保留现有上下文，不采用有损回退。 |
 | `compression.max_attempts` | `3` | 一个周期内最多尝试压缩的次数，范围 1 到 10。 |
 | `sessions.auto_archive_days` | `3` | 启用 `sessions.auto_archive` 后，闲置多少天隐藏聊天。不会删除聊天。 |
-| `sessions.auto_settle_days` | `0` | 闲置多少天后，Hermes 桌面应用将聊天移入“已完结”。0 表示从不。只计算开启之后的活动，有新活动时聊天会重新出现。应用须已向你显示过最后一条回复，或你已将聊天标记为已读，因此只在别处读过的聊天会保留。在 `dashboard.sessions: legacy`（Hermes Cloud 上的默认值）下不会记录应用显示过的内容，除标记为已读的聊天外，此设置不起作用。 |
 | `sessions.fts_optimize_notice` | `"advise"` | 全文索引维护的提示方式：`advise`、`require` 或 `off`。 |
 | `sessions.show_subagents` | `false` | 在支持的会话列表中显示委派任务，便于查看子智能体的记录。 |
 

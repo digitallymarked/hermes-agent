@@ -1,7 +1,6 @@
 import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
-import { filePromptedRuntime } from '@/app/chat/sidebar/inbox/file-prompted-chat'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -542,17 +541,6 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
   noteDesktopChatSession(receiptSessionId)
   const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === receiptSessionId)
   noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
-}
-
-/** Tell the caller which session took the prompt, then file that chat in the project the prompt asks for. */
-function reportAccepted(
-  options: SubmitTextOptions | undefined,
-  runtimeSessionId: string,
-  storedSessionId: null | string,
-  text: string
-): void {
-  options?.onAccepted?.({ runtimeSessionId, storedSessionId })
-  filePromptedRuntime(runtimeSessionId, text)
 }
 
 /** The first large-paste preview among the attachments (titler input only). */
@@ -1716,7 +1704,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // Quick Entry bridge — never guesses the foreground session. Fires
         // before the local cleanup below: acceptance is already true even if a
         // later local step throws.
-        reportAccepted(options, acceptedRuntimeSessionId, recoverStoredSessionId ?? null, visibleText)
+        options?.onAccepted?.({
+          runtimeSessionId: acceptedRuntimeSessionId,
+          storedSessionId: recoverStoredSessionId ?? null
+        })
 
         if (usingComposerAttachments) {
           // A submit owns only the occurrences that actually reached the

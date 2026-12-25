@@ -8,8 +8,6 @@ import { notifyError } from '@/store/notifications'
 import { $sessionDotStateById } from '@/store/session-dot-state'
 import { $settlingOwners, settledKey, settlesFor } from '@/store/session-settled'
 
-import { usePortalSettleCopy } from '../portal/portal-settle-copy'
-import { reopenPicked, settleChats, undoLastSettle } from '../portal/settle-actions'
 import { sessionRowKey } from '../simplified-session-identity'
 
 import {
@@ -21,6 +19,8 @@ import {
   setInboxSelectable,
   setInboxSelected
 } from './inbox-selection'
+import { reopenPicked, settleChats, undoLastSettle } from './settle-actions'
+import { useSettleCopy } from './settle-copy'
 
 const OVERLAY = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]'
 
@@ -60,7 +60,7 @@ export function useInboxSelection({
   settledKeys
 }: InboxSelectionOptions) {
   const { t } = useI18n()
-  const copy = usePortalSettleCopy()
+  const copy = useSettleCopy()
   const { anchor, keys, kind } = useStore($inboxSelection)
   const dots = useStore($sessionDotStateById)
   const settlingOwners = useStore($settlingOwners)

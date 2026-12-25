@@ -7,17 +7,14 @@ import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { forgetRowOutcome } from '@/store/inbox-outcomes'
 import {
   $pinnedSessionIds,
   $sessionsLimit,
   $sidebarOrdering,
   $sidebarShowArchived,
-  $sidebarStatusFilter,
-  setPinnedSessionOrder
+  $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
@@ -45,14 +42,7 @@ import {
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
-import {
-  $settledSessionKeys,
-  $shelvedSessions,
-  forgetSettledSession,
-  isLiveChat,
-  isSettledRow,
-  settledKey
-} from '@/store/session-settled'
+import { settledKey } from '@/store/session-settled'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { markSessionUnread } from '@/store/session-unread-remote'
 import { $sessionWindows } from '@/store/session-windows'
@@ -68,8 +58,6 @@ import {
   hasPortalSessionFilter,
   narrowingStatusFilter
 } from './portal/portal-session-filter'
-import { usePortalSettleCopy } from './portal/portal-settle-copy'
-import { reopenChats, reopenPicked, settleChat } from './portal/settle-actions'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
@@ -90,10 +78,17 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
     : row
 }
 
+/** What the Inbox asks of these lists (inbox/use-inbox-sidebar.ts); the sidebar by agent asks for none of it. */
+interface InboxLists {
+  searchPaging: SearchPaging
+  /** By `settledKey`: chats on the Settled shelf, which the lists of open ones leave out. */
+  settledKeys: ReadonlySet<string>
+}
+
 /** Session ownership and writes for the normal agent sidebar. */
 const NO_DOT_STATES: Readonly<Record<string, SessionDotState>> = Object.freeze({})
 
-export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searchPaging?: SearchPaging) {
+export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox?: InboxLists) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
   // The twin guard and the merged search rows read the ambient owner at render; subscribing
@@ -125,9 +120,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const archivedSessions = useStore($archivedSessions)
-  const settledKeys = useStore($settledSessionKeys)
-  const shelvedSessions = useStore($shelvedSessions)
-  const settleCopy = usePortalSettleCopy()
   // Each row paints its own dot. Up here live status is read by the status sort and a narrowing
   // status filter alone, so only they subscribe: otherwise every turn starting or ending anywhere
   // would re-render the whole sidebar.
@@ -251,14 +243,10 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
     pinWrites.rows
   ])
 
+  const settledKeys = inbox?.settledKeys
   const all = useMemo(
-    () => allCandidates.filter(row => !row.archived && !settledKeys.has(settledKey(row))),
+    () => allCandidates.filter(row => !row.archived && !settledKeys?.has(settledKey(row))),
     [allCandidates, settledKeys]
-  )
-
-  const settled = useMemo(
-    () => shelvedSessions.filter(row => !removed.has(row.id) && !removed.has(sessionRowKey(row))),
-    [removed, shelvedSessions]
   )
 
   const archivedCandidates = useMemo(
@@ -277,7 +265,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
     [trimmedQuery]
   )
 
-  const search = useSimplifiedSessionSearch(trimmedQuery, searchPaging)
+  const search = useSimplifiedSessionSearch(trimmedQuery, inbox?.searchPaging)
   const restingPool = showArchived ? archivedCandidates : all
   const searchRows = useMemo(
     () =>
@@ -304,19 +292,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
       search.rows,
       showArchived
     ]
-  )
-
-  // A paged search finds settled chats older than the ones the shelf has read.
-  const searchPaged = Boolean(searchPaging)
-  const shownSettledKeys = useMemo(
-    () =>
-      isSearching && searchPaged
-        ? new Set([
-            ...settledKeys,
-            ...searchRows.filter(row => isSettledRow(row) && !isLiveChat(row.id)).map(settledKey)
-          ])
-        : settledKeys,
-    [isSearching, searchPaged, searchRows, settledKeys]
   )
 
   // Archived chats stay out of the resting list unless the Archived filter or search is active;
@@ -409,8 +384,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
     onArchiveSession: props.onArchiveSession,
     onBranchSession: props.onBranchSession,
     ambiguousIds,
-    onSettle: (row: SessionInfo, value: boolean) => (value ? settleRow(row) : reopenRow(row)),
-    settledKeys: shownSettledKeys,
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
       void updateRow(row, field, value)
     }
@@ -421,61 +394,14 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
       if (field === 'pinned') {
         await pinWrites.setPinned(row, value)
 
-        if (value) {
-          forgetSettledSession(row)
-        }
-
         return
       }
 
-      if (!value) {
-        forgetRowOutcome(row)
-      }
-
       await markSessionUnread(row, value)
-      search.saveHit(row, { unread: value })
+      search.saveUnread(row, value)
       await props.onRetrySessions()
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
-    }
-  }
-
-  // A pin says "keep in view", so settling drops it through the sidebar's own pin write; a settle that
-  // is refused, or undone, puts it back where it was.
-  async function settleRow(row: SessionInfo) {
-    const order = $pinnedSessionIds.get()
-
-    const repin = async (chat = row) => {
-      await updateRow(chat, 'pinned', true)
-      setPinnedSessionOrder(order)
-    }
-
-    if (!pinnedIds.has(sessionRowKey(row))) {
-      await settleChat(row, settleCopy)
-
-      return
-    }
-
-    try {
-      await pinWrites.setPinned(row, false)
-    } catch (error) {
-      notifyError(error, t.errors.genericFailure)
-
-      return
-    }
-
-    if (!(await settleChat({ ...row, pinned: false }, settleCopy, repin))) {
-      await repin()
-    }
-  }
-
-  // The Inbox says so with an Undo, as for chats reopened together; the sidebar by agent speaks up only when
-  // it fails.
-  async function reopenRow(row: SessionInfo) {
-    const reopen = $inboxShowing.get() ? reopenPicked : reopenChats
-
-    if ((await reopen([row], settleCopy)).length === 0) {
-      search.saveHit(row, { settled_at: null })
     }
   }
 
@@ -623,6 +549,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
     loadingMore,
     loadMore,
     resumePinned,
+    setPinned: pinWrites.setPinned,
     ordering,
     turnActivity,
     statusFilter,
@@ -633,7 +560,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, searc
     filtering,
     statusOrArchivedFiltering,
     pinned,
-    settled,
     agentHasMore
   }
 }

@@ -317,8 +317,8 @@ export class JsonRpcRequestChannel {
   private backendClientActivityConnection = false
   /** The bound generation's backend supports cursor-paged project trees/sessions (`client.capabilities`). */
   private backendProjectSessionsPaging = false
-  /** The bound generation's backend can settle chats and leave them out of project reads (`session_settling`). */
-  private backendSessionSettling = false
+  /** The bound generation's backend can settle chats and leave them out of project reads (`settled_sessions`). */
+  private backendSettledSessions = false
   /** The bound generation's backend accepts a user device declaration (`client.capabilities` `device_bridge`). */
   private backendDeviceBridge = false
   /** ...and reads its per-agent `off_profiles` (`device_bridge_profiles`); an older one refuses the key. */
@@ -409,8 +409,8 @@ export class JsonRpcRequestChannel {
   }
 
   /** Whether the bound generation's backend can settle chats. */
-  get sessionSettling(): boolean {
-    return this.backendSessionSettling
+  get settledSessions(): boolean {
+    return this.backendSettledSessions
   }
 
   /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
@@ -442,7 +442,7 @@ export class JsonRpcRequestChannel {
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
-    this.backendSessionSettling = false
+    this.backendSettledSessions = false
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
@@ -465,7 +465,7 @@ export class JsonRpcRequestChannel {
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
-    this.backendSessionSettling = false
+    this.backendSettledSessions = false
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
@@ -864,7 +864,7 @@ export class JsonRpcRequestChannel {
     this.backendClientActivity = result?.client_activity === true
     this.backendClientActivityConnection = result?.client_activity_connection === true
     this.backendProjectSessionsPaging = result?.project_sessions_paging === true
-    this.backendSessionSettling = result?.session_settling === true
+    this.backendSettledSessions = result?.settled_sessions === true
     this.backendDeviceBridge = result?.device_bridge === true
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
     this.backendDeviceConnections = result?.device_bridge_connections === true

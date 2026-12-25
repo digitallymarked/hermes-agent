@@ -38,8 +38,6 @@ interface SimplifiedAgentListProps {
   query: string
   filtering?: boolean
   hideMessaging?: boolean
-  /** `portalProjectCacheKey` of each settled project: listed on the Settled shelf, not under its agent. */
-  settledProjects?: ReadonlySet<string>
   revealSession?: { key: string } | null
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]

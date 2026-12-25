@@ -1,9 +1,10 @@
 /**
- * Settled chats: ones the user is done with for now. They leave the sidebar's active lists for its
- * Settled shelf, keep their history, and come back on new activity, on a pin, or when reopened.
+ * Settled chats: ones the user is done with for now. They leave the Inbox's active lists for its Settled
+ * shelf, keep their history, and come back on new activity, on a pin, or when reopened. Without the Inbox
+ * they are listed like any other chat, and nothing here is read or written.
  *
  * The backend stores one watermark (`sessions.settled_at`) and leaves settled chats out of the pages
- * the sidebar reads. This store holds the shelf and hides a chat at once, before those pages catch up.
+ * the Inbox reads. This store holds the shelf and hides a chat at once, before those pages catch up.
  */
 import { atom, computed, onMount } from 'nanostores'
 
@@ -16,6 +17,7 @@ import { isMessagingSource, LOCAL_SESSION_SOURCE_IDS } from '@/lib/session-sourc
 import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
 import type { AgentSidebarOwner } from './agent-sidebar-preferences'
+import { $inboxShowing } from './chat-inbox'
 import { gatewayRouteState } from './gateway'
 import { $sessionListProfileScope, sidebarProfileForScope } from './profile'
 import { $messagingSessions, $sessions, setSessions } from './session'
@@ -138,7 +140,7 @@ export function settlesFor(
 
   return (
     owners.has(ownerKey(owner)) ||
-    gatewayRouteState(connectionId?.trim() || null, profile?.trim() || 'default').gateway?.sessionSettling === true
+    gatewayRouteState(connectionId?.trim() || null, profile?.trim() || 'default').gateway?.settledSessions === true
   )
 }
 
@@ -259,8 +261,8 @@ export async function loadSettledSessions(): Promise<void> {
 /** What takes back the last settle, for its toast and for the shortcut: whichever runs first is the only one. */
 export const $lastSettleUndo = atom<(() => void) | null>(null)
 
-/** The gateway itself changed (gateway-switch.ts): its chats, a read still on its way, and an Undo that would
- *  now reach the next gateway all go. */
+/** The gateway itself changed (gateway-switch.ts), or the Inbox came or went: the shelf, a read still on its way,
+ *  and an Undo that would now reach the next gateway all go. */
 export function resetSettledSessions(): void {
   loads += 1
   wanted = SHELF_LIMIT
@@ -269,6 +271,8 @@ export function resetSettledSessions(): void {
   $settledHasMore.set(false)
   $lastSettleUndo.set(null)
 }
+
+$inboxShowing.listen(() => resetSettledSessions())
 
 export function loadMoreSettledSessions(): Promise<void> {
   wanted += SHELF_LIMIT

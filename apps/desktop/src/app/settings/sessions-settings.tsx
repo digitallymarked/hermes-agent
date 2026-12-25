@@ -1,7 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useId, useState } from 'react'
 
-import { portalSettleCopy } from '@/app/chat/sidebar/portal/portal-settle-copy'
 import { restoreListedSession } from '@/app/session/hooks/use-session-actions/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -30,7 +29,6 @@ import { listEveryArchivedSession } from '@/store/sidebar-archive'
 import type { SessionInfo } from '@/types/hermes'
 
 import { AUTO_ARCHIVE_PERIODS, useAutoArchiveConfig } from './auto-archive'
-import { AUTO_SETTLE_PERIODS, useAutoSettleConfig } from './auto-settle'
 import { EmptyState, ListRow, SectionHeading, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import {
   SettingsCard,
@@ -263,7 +261,6 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
             <>
               <SettingsCard>
                 <AutoArchivePeriodRow />
-                <AutoSettlePeriodRow />
                 <ListRow
                   action={
                     <Button
@@ -404,42 +401,6 @@ function AutoArchivePeriodRow() {
       description={s.autoArchiveDesc}
       id={settingElementId(SETTING_IDS.sessions.autoArchive)}
       title={s.autoArchiveTitle}
-    />
-  )
-}
-
-/** How long a chat may sit idle before it is settled, "Never" by default. Absent on a backend without the sweep. */
-function AutoSettlePeriodRow() {
-  const { locale } = useI18n()
-  const copy = portalSettleCopy(locale)
-  const periodCopy = settingsPagesCopy(locale).archiveChats
-  const settle = useAutoSettleConfig(copy.autoSettleFailed)
-
-  if (!settle) {
-    return null
-  }
-
-  const periods = [...new Set([...AUTO_SETTLE_PERIODS, settle.days])].filter(Boolean).sort((a, b) => a - b)
-
-  return (
-    <ListRow
-      action={
-        <Select onValueChange={value => settle.save(Number(value))} value={String(settle.days)}>
-          <SelectTrigger aria-label={copy.autoSettlePeriod} className="min-w-40">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="0">{periodCopy.off}</SelectItem>
-            {periods.map(days => (
-              <SelectItem key={days} value={String(days)}>
-                {periodCopy.afterDays(days)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      }
-      description={copy.autoSettleDesc}
-      title={copy.autoSettleTitle}
     />
   )
 }

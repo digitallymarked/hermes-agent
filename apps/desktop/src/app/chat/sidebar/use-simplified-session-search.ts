@@ -240,5 +240,5 @@ export function useSimplifiedSessionSearch(query: string, paging?: SearchPaging)
     })
   }
 
-  return { ...state, saveHit }
+  return { ...state, saveHit, saveUnread: (row: SessionInfo, unread: boolean) => saveHit(row, { unread }) }
 }

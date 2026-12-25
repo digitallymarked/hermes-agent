@@ -10,6 +10,7 @@ import {
   LOCAL_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
+import { $inboxShowing } from '@/store/chat-inbox'
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
@@ -23,7 +24,11 @@ import {
   SIDEBAR_FILTERED_PAGE_SIZE,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
-import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
+import {
+  captureMembershipWriteEpoch,
+  forgetPortalProjectReads,
+  keepLandedPortalMemberships
+} from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $messagingSessions,
@@ -54,7 +59,6 @@ import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
-import { $portalShell } from '@/store/shell-variant'
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
@@ -101,12 +105,13 @@ function sidebarExcludedSources(): string[] {
 // external-platform conversations remain, then split per platform in the UI.
 const MESSAGING_EXCLUDED_SOURCES = ['cron', ...LOCAL_SESSION_SOURCE_IDS]
 
-// The classic sidebar has no Settled shelf, so it keeps listing settled chats.
-const listedSettled = () => ($portalShell.get() ? 'exclude' : 'include')
+// Only the Inbox has a shelf for settled chats, so only its lists leave them out.
+const listedSettled = () => ($inboxShowing.get() ? 'exclude' : undefined)
 
 /** Publish a messaging refresh page and report whether it hit the cap. A
  *  capped page keeps the rows "Load more" paged in past it (see
- *  {@link reconcileMessagingRefresh}); `fetched` is the raw page before the
+ *  {@link reconcileMessagingRefresh}), unless they were paged in for a sidebar
+ *  that lists other chats (`replaces`); `fetched` is the raw page before the
  *  messaging-source filter and any carried-forward rows: the cap applies to
  *  its length and the window's edge is read from it. */
 function publishMessagingRefresh(
@@ -114,7 +119,8 @@ function publishMessagingRefresh(
   fetched: readonly SessionInfo[] | undefined,
   profileScope: string,
   sessionProfile: string,
-  listServer: MessagingListServer | null
+  listServer: MessagingListServer | null,
+  replaces: boolean
 ): { carried: SessionInfo[]; truncated: boolean } {
   const windowEdge = messagingWindowEdge(fetched, MESSAGING_SECTION_LIMIT)
 
@@ -125,7 +131,7 @@ function publishMessagingRefresh(
 
   let carried: SessionInfo[] = []
   setMessagingSessions(prev => {
-    const next = reconcileMessagingRefresh(prev, rows, windowEdge, scope)
+    const next = reconcileMessagingRefresh(replaces ? [] : prev, rows, windowEdge, scope)
     // reconcileMessagingRefresh returns [...rows, ...paged]; everything past rows.length
     // is a Load-more survivor carried forward from `prev` without a fresh server row.
     carried = next.slice(rows.length)
@@ -337,6 +343,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
   const loadMoreMessagingRequestRef = useRef<Record<string, number>>({})
   const refreshMessagingSessionsRequestRef = useRef(0)
   const refreshSessionsRequestRef = useRef(0)
+  /** What the messaging rows on screen were asked for. */
+  const messagingSettledRef = useRef(listedSettled())
 
   useLayoutEffect(() => {
     profileScopeRef.current = profileScope
@@ -362,9 +370,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
     // Same removal-race guard as the recents refresh (#123685).
     const removalSnapshot = captureSessionTombstoneGenerations()
+    const settled = listedSettled()
 
     const owns = () =>
       refreshMessagingSessionsRequestRef.current === requestId &&
+      listedSettled() === settled &&
       sidebarFetchProfile(profileScopeRef.current) === sessionProfile
 
     let listServer: MessagingListServer | null = null
@@ -378,7 +388,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
         excludeSources: MESSAGING_EXCLUDED_SOURCES,
-        settled: listedSettled()
+        settled
       })
     }
 
@@ -426,8 +436,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         result.sessions,
         profileScope,
         sessionProfile,
-        listServer
+        listServer,
+        messagingSettledRef.current !== settled
       )
+      messagingSettledRef.current = settled
       recordListSliceRefreshCommit('messaging', {
         carriedRows: [...failedCarriedMessaging, ...carriedMessaging],
         connectionId: fetchConn,
@@ -473,9 +485,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // Same removal-race guard as the recents refresh: this page was read
       // before an archive could commit and can outlive the tombstone prune.
       const removalSnapshot = captureSessionTombstoneGenerations()
+      const settled = listedSettled()
 
       const owns = () =>
         loadMoreMessagingRequestRef.current[requestKey] === requestId &&
+        listedSettled() === settled &&
         sidebarFetchProfile(profileScopeRef.current) === sessionProfile
 
       let listServer: MessagingListServer | null = null
@@ -487,7 +501,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
-          settled: listedSettled(),
+          settled,
           source: platform
         })
       }
@@ -622,6 +636,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // (`fetchPage`), so a re-read page owns every move that landed before it was asked for.
       let membershipEpoch = captureMembershipWriteEpoch()
       const recordPinCounts = captureIaPinCounts(sessionProfile)
+      const settled = listedSettled()
 
       try {
         const limit = $sessionsLimit.get()
@@ -657,7 +672,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingExclude: MESSAGING_EXCLUDED_SOURCES,
-            settled: listedSettled()
+            settled
           })
         }
 
@@ -863,8 +878,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             result.messaging.sessions,
             profileScope,
             sessionProfile,
-            listServer
+            listServer,
+            messagingSettledRef.current !== settled
           )
+          messagingSettledRef.current = settled
           recordListSliceRefreshCommit('messaging', {
             carriedRows: [...failedCarriedMessaging, ...carriedMessaging],
             connectionId: fetchConn,
@@ -958,6 +975,18 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         }
       ),
     [refreshMessagingSessions, refreshSessions]
+  )
+
+  // The Inbox and another sidebar change places. They do not list the same chats, so what was read for the
+  // one goes and the other's is read at once.
+  useEffect(
+    () =>
+      $inboxShowing.listen(() => {
+        setMessagingPlatformTotals({})
+        forgetPortalProjectReads()
+        void refreshSessions().catch(() => undefined)
+      }),
+    [refreshSessions]
   )
 
   return {

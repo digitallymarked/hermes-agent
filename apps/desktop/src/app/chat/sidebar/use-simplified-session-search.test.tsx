@@ -96,7 +96,7 @@ it('searches every exact owner and keeps unloaded hits attached to their gateway
     ['beta', 'research']
   ])
   // The same query stays mounted past the short write guard. Only the saved hit changes.
-  act(() => result.current.saveHit(result.current.rows[1], { unread: true }))
+  act(() => result.current.saveUnread(result.current.rows[1], true))
   expect(result.current.rows.map(row => row.unread === true)).toEqual([false, true])
 })
 

@@ -11,6 +11,7 @@ import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-g
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { $inboxShowing } from '@/store/chat-inbox'
 import {
   deltaSessionExclusionKey,
   nextDeltaFenceTick,
@@ -34,7 +35,7 @@ import {
   appendPortalProjectSessionsPage,
   applyBackendProjectTreeCounts,
   type BackendProjectRecord,
-  capturePortalSyncEpoch,
+  capturePortalSyncEpoch as captureOwnerSyncEpoch,
   clearLegacyPortalSessionProjectEntries,
   clearPortalOptimisticSessionProject,
   createPortalProject,
@@ -42,8 +43,8 @@ import {
   deletePortalProject,
   DETACHED_PORTAL_PROJECT,
   dropPortalProjectSessions,
+  isPortalSyncCurrent as isOwnerSyncCurrent,
   isPortalOwnerRegistered,
-  isPortalSyncCurrent,
   markPortalProjectSessionsStale,
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
@@ -55,7 +56,6 @@ import {
   type PortalProject,
   type PortalProjectBackendSessions,
   portalProjectCacheKey,
-  type PortalSyncEpoch,
   projectInfoToPortalProject,
   recordPortalBackendProjectSupport,
   recordPortalProjectSharingSupport,
@@ -97,6 +97,18 @@ import {
   sessionRemovalIntersected,
   tombstoneRowIds
 } from '@/store/session-removal'
+
+/** A project read also answers for one kind of sidebar alone, as only the Inbox's leave settled chats out: one sent
+ *  before they changed places is not joined, and its answer is dropped. */
+const capturePortalSyncEpoch = (owner: AgentSidebarOwner) => ({
+  ...captureOwnerSyncEpoch(owner),
+  inbox: $inboxShowing.get()
+})
+
+type PortalSyncEpoch = ReturnType<typeof capturePortalSyncEpoch>
+
+const isPortalSyncCurrent = (owner: AgentSidebarOwner, epoch: PortalSyncEpoch): boolean =>
+  epoch.inbox === $inboxShowing.get() && isOwnerSyncCurrent(owner, epoch)
 
 interface InFlightPortalJob {
   epoch: PortalSyncEpoch
@@ -263,7 +275,7 @@ export function portalOwnersOnConnection(owner: AgentSidebarOwner, agents: reado
 }
 
 /** Re-read the project list for every agent sharing *owner*'s machine after a share/unshare. */
-export function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly string[]): void {
+function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly string[]): void {
   for (const affected of portalOwnersOnConnection(owner, agents)) {
     if (agentSidebarKey(affected) === agentSidebarKey(owner)) {
       refreshActiveProjectStores(owner)
@@ -792,12 +804,23 @@ async function agentSupportsProjectSessionsPaging(connectionId: null | string, p
   return gateway.projectSessionsPaging === true
 }
 
-/** Settled chats live on the sidebar's Settled shelf, so project reads leave them out. An older backend
- *  refuses the unknown key; read this once its capabilities are in. */
+/** The Inbox has a shelf for settled chats, so its project reads leave them out. An older backend refuses the
+ *  unknown key; read this once its capabilities are in. */
 function withoutSettled(owner: AgentSidebarOwner): { settled?: 'exclude' } {
-  const gateway = gatewayRouteState?.(owner.connectionId, owner.profile)?.gateway
+  const gateway = $inboxShowing.get() ? gatewayRouteState?.(owner.connectionId, owner.profile)?.gateway : null
 
-  return gateway?.sessionSettling === true ? { settled: 'exclude' } : {}
+  return gateway?.settledSessions === true ? { settled: 'exclude' } : {}
+}
+
+/** The Inbox and another sidebar change places: the pages read for the one are not the other's, which reads its own
+ *  as it mounts. */
+export function forgetPortalProjectReads(): void {
+  const entries = Object.entries($portalProjectSessions.get()).map(
+    ([key, entry]) => [key, { ...entry, failed: false, loading: false, loadingMore: false, sessions: null }] as const
+  )
+
+  $portalProjectSessions.set(Object.fromEntries(entries))
+  $portalNoProjectPreviewSessions.set({})
 }
 
 function dropTombstonedPortalRows(

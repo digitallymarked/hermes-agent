@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesConnection } from '@/global'
 import { type SessionInfo, setApiRequestConnection, type SidebarSessionsResponse } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $cronJobs, setCronJobs } from '@/store/cron'
 import {
@@ -15,6 +16,7 @@ import {
   recoverActiveSourceAfterFailedGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
+import { $portalProjectSessions } from '@/store/portal-projects'
 import { ALL_PROFILES } from '@/store/profile'
 import {
   $cronSessions,
@@ -1097,32 +1099,6 @@ describe('messaging profile scope', () => {
     expect(listAllProfileSessions.mock.calls[0][4]).toBe('all')
   })
 
-  it.each([
-    { listed: ['open'], portal: true, sidebar: 'the sidebar with a Settled shelf' },
-    { listed: ['open', 'done'], portal: false, sidebar: 'the classic sidebar' }
-  ])('lists settled messaging chats only in $sidebar, on a refresh and on a further page', async scenario => {
-    $shellChoice.set(scenario.portal)
-    const chats = [row('open', { source: 'signal' }), row('done', { settled_at: 2000, source: 'signal' })]
-    // The backend's own rule: `settled=exclude` leaves settled chats out, and the default lists them.
-    listAllProfileSessions.mockImplementation(async (...args: unknown[]) => {
-      const sessions = (args[5] as { settled?: string }).settled === 'exclude' ? chats.slice(0, 1) : chats
-
-      return { sessions, total: sessions.length }
-    })
-    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
-
-    await act(async () => {
-      await result.current.refreshMessagingSessions()
-    })
-    expect($messagingSessions.get().map(s => s.id)).toEqual(scenario.listed)
-
-    await act(async () => {
-      await result.current.loadMoreMessagingForPlatform('signal')
-    })
-    expect($messagingSessions.get().map(s => s.id)).toEqual(scenario.listed)
-    $shellChoice.set(null)
-  })
-
   it('keeps per-platform pagination on the active profile', async () => {
     setMessagingSessions([row('m1', { profile: 'work', source: 'signal' })])
     listAllProfileSessions.mockResolvedValue({
@@ -1595,6 +1571,125 @@ describe('a sidebar refresh keeps messaging rows paged in with Load more', () =>
     // Inside the window but not listed: the page is authoritative there, so it goes.
     expect(ids).not.toContain('gone-tg')
     expect(ids).toHaveLength(MESSAGING_SECTION_LIMIT + 1)
+  })
+})
+
+// The Inbox keeps them on a shelf of its own; to every other sidebar they are chats like any other.
+describe('settled chats in the lists', () => {
+  const recents = [row('new'), row('settled', { settled_at: 2000 }), row('old')]
+  const signal = recents.map(chat => ({ ...chat, id: `signal-${chat.id}`, source: 'signal' }))
+  const ids = (chats: readonly SessionInfo[]) => chats.map(chat => chat.id)
+
+  /** The backend's own rule: `settled=exclude` leaves them out, and a request without it lists them. */
+  const listing = (chats: SessionInfo[], asked: unknown) =>
+    (asked as { settled?: string }).settled === 'exclude' ? chats.filter(chat => !chat.settled_at) : chats
+
+  const messagingPage =
+    (chats: SessionInfo[]) =>
+    async (...args: unknown[]) => {
+      const sessions = listing(chats, args[5])
+
+      return { sessions, total: sessions.length }
+    }
+
+  const mount = () => renderHook(() => useSessionListActions({ profileScope: 'default' })).result.current
+
+  beforeEach(() => {
+    listAllProfileSessions.mockImplementation(messagingPage(signal))
+    listSidebarSessions.mockImplementation(async asked =>
+      sidebar({ sessions: listing(recents, asked) }, [], listing(signal, asked))
+    )
+  })
+
+  afterEach(() => {
+    $shellChoice.set(null)
+    $inboxSidebarChoice.set(null)
+  })
+
+  it.each([
+    { inbox: true, open: true, portal: true, sidebar: 'the Inbox lists open chats alone' },
+    { inbox: false, open: false, portal: true, sidebar: 'the sidebar by agent lists every chat in its place' },
+    { inbox: true, open: false, portal: false, sidebar: 'the classic sidebar lists every chat in its place' }
+  ])('$sidebar, on a refresh and on a further page', async ({ inbox, open, portal }) => {
+    const only = (chats: SessionInfo[]) => ids(open ? chats.filter(chat => !chat.settled_at) : chats)
+    $shellChoice.set(portal)
+    setInboxSidebar(inbox)
+    const actions = mount()
+
+    await act(() => actions.refreshSessions())
+    expect(ids($sessions.get())).toEqual(only(recents))
+    expect(ids($messagingSessions.get())).toEqual(only(signal))
+
+    setMessagingSessions([])
+    await act(() => actions.refreshMessagingSessions())
+    expect(ids($messagingSessions.get())).toEqual(only(signal))
+
+    await act(() => actions.loadMoreMessagingForPlatform('signal'))
+    expect(ids($messagingSessions.get())).toEqual(only(signal))
+  })
+
+  it('are read again at once when the Inbox and the sidebar by agent change places', async () => {
+    const actions = mount()
+    await act(() => actions.refreshSessions())
+    // A project's chats, paged in for the Inbox.
+    $portalProjectSessions.set({
+      web: { failed: false, loading: false, sessionCount: 2, sessionIds: ['new'], sessions: [row('new')] }
+    })
+
+    await act(async () => setInboxSidebar(false))
+    expect(ids($sessions.get())).toEqual(ids(recents))
+    expect(ids($messagingSessions.get())).toEqual(ids(signal))
+    expect($portalProjectSessions.get().web.sessions).toBeNull()
+
+    await act(async () => setInboxSidebar(true))
+    expect(ids($sessions.get())).toEqual(['new', 'old'])
+    expect(ids($messagingSessions.get())).toEqual(['signal-new', 'signal-old'])
+  })
+
+  it('a messaging page asked for before the change is not published after it', async () => {
+    const pending = deferred<{ sessions: SessionInfo[]; total: number }>()
+    const actions = mount()
+    await act(() => actions.refreshSessions())
+    listAllProfileSessions.mockReturnValue(pending.promise)
+    const asked = [actions.refreshMessagingSessions(), actions.loadMoreMessagingForPlatform('signal')]
+
+    await act(async () => setInboxSidebar(false))
+    await act(async () => {
+      pending.resolve({ sessions: listing(signal, { settled: 'exclude' }), total: 2 })
+      await Promise.all(asked)
+    })
+
+    expect(ids($messagingSessions.get())).toEqual(ids(signal))
+    expect($messagingPlatformTotals.get()).toEqual({})
+  })
+
+  it('messaging chats the Inbox paged in are paged in anew, with the settled ones among them', async () => {
+    // A seed at its cap says nothing of older chats, so a refresh carries the paged-in ones forward.
+    const seed = Array.from({ length: MESSAGING_SECTION_LIMIT }, (_, i) =>
+      row(`seed-${i}`, { last_active: 5000 - i, source: 'signal' })
+    )
+    const older = [
+      row('older', { last_active: 100, source: 'signal' }),
+      row('older-settled', { last_active: 90, settled_at: 6000, source: 'signal' }),
+      row('oldest', { last_active: 80, source: 'signal' })
+    ]
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], seed))
+    listAllProfileSessions.mockImplementation(messagingPage([...seed, ...older]))
+    const actions = mount()
+    await act(() => actions.refreshSessions())
+    await act(() => actions.loadMoreMessagingForPlatform('signal'))
+    await act(() => actions.refreshSessions())
+    expect(ids($messagingSessions.get())).toEqual([...ids(seed), 'older', 'oldest'])
+
+    await act(async () => setInboxSidebar(false))
+    expect(ids($messagingSessions.get())).toEqual(ids(seed))
+    // Nothing says every chat is loaded, so more are on offer.
+    expect($messagingTruncated.get()).toBe(true)
+    expect($messagingPlatformTotals.get()).toEqual({})
+
+    await act(() => actions.loadMoreMessagingForPlatform('signal'))
+    await act(() => actions.refreshSessions())
+    expect(ids($messagingSessions.get())).toEqual(ids([...seed, ...older]))
   })
 })
 

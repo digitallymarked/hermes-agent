@@ -23,7 +23,5 @@ it('a settled project comes back with an open chat, or one that was active since
 it('reopening a project leaves chats that were settled before it on the shelf', () => {
   const sessions = [chat('with', 50, 101), chat('before', 50, 80)]
 
-  expect(
-    chatsSettledWithProject({ owner: { connectionId: null, profile: 'default' }, project: settled, sessions })
-  ).toEqual([sessions[0]])
+  expect(chatsSettledWithProject(settled, sessions)).toEqual([sessions[0]])
 })

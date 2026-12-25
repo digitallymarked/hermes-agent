@@ -3,7 +3,7 @@
  *
  * `$inboxSidebar` is the single switch, on unless this machine's own choice in Settings or an explicit
  * `desktop.inbox_sidebar: false` turns it off. Off, the sidebar by agent, the chat tabs and the New chat
- * picker are exactly as they were, and no prompt files a chat in a project.
+ * picker are exactly as they were, and a settled chat or project is listed there like any other.
  */
 import { atom, computed } from 'nanostores'
 
@@ -41,6 +41,7 @@ export function setInboxSidebar(on: boolean): void {
 export function setInboxSidebarFromConfig(value: unknown): void {
   $inboxSidebarDefault.set(value !== false)
 }
+
 export const $inboxAgentsOpen = persistentAtom('hermes.desktop.inboxAgentsOpen.v1', false, Codecs.bool)
 
 export interface InboxProject {

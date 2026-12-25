@@ -12,14 +12,19 @@ import type { PortalProject } from '@/store/portal-projects'
 import { chatsSettledWithProject } from '@/store/project-settled'
 import { $settlingOwners, listEverySettledSession, settlesFor } from '@/store/session-settled'
 
-import { usePortalSettleCopy } from '../portal/portal-settle-copy'
-import { reopenProject, settleProject } from '../portal/settle-actions'
 import { drawableProjectIcon } from '../projects/project-appearance'
-import { sessionRowKey } from '../simplified-session-identity'
-import type { useAgentSidebar } from '../use-agent-sidebar'
 
 import { useInboxCopy } from './inbox-copy'
-import { resolveRowProjects, type RowProject, rowProjectKey, type useShownProjects } from './use-inbox-projects'
+import { reopenProject, settleProject } from './settle-actions'
+import { useSettleCopy } from './settle-copy'
+import {
+  filedIn,
+  resolveRowProjects,
+  type RowProject,
+  rowProjectKey,
+  type useShownProjects
+} from './use-inbox-projects'
+import type { InboxSidebarLists } from './use-inbox-sidebar'
 
 interface InboxProjectHeaderProps {
   count: string
@@ -52,7 +57,7 @@ function ClearScope({ onClear }: { onClear: () => void }) {
 /** Says the list is one project's, and carries that project's own actions. */
 function InboxProjectHeader({ count, onClear, onReopen, onSettle, project }: InboxProjectHeaderProps) {
   const { t } = useI18n()
-  const settleCopy = usePortalSettleCopy()
+  const settleCopy = useSettleCopy()
   const [busy, setBusy] = useState(false)
 
   const run = async (action: () => Promise<unknown>) => {
@@ -117,16 +122,8 @@ function InboxProjectsHeader({ count, names, onClear }: { count: string; names: 
   )
 }
 
-/** The chats among `rows` that are filed in this agent's copy of a project. */
-const filedIn = (copy: RowProject, rows: readonly SessionInfo[], projects: ReadonlyMap<string, RowProject>) =>
-  rows.filter(row => {
-    const found = projects.get(sessionRowKey(row))
-
-    return found !== undefined && rowProjectKey(found) === rowProjectKey(copy)
-  })
-
 interface InboxScopeHeaderProps {
-  agents: ReturnType<typeof useAgentSidebar>['agents']
+  agents: InboxSidebarLists['agents']
   /** The scope's chats on screen. */
   loaded: readonly SessionInfo[]
   onClear: () => void
@@ -146,7 +143,7 @@ interface InboxScopeHeaderProps {
 export function InboxScopeHeader(props: InboxScopeHeaderProps) {
   const { agents, loaded, onClear, only, projects, settledProjects, shown } = props
   const { t } = useI18n()
-  const settleCopy = usePortalSettleCopy()
+  const settleCopy = useSettleCopy()
   const settlingOwners = useStore($settlingOwners)
   const isSettled = (copy: RowProject) => settledProjects.has(rowProjectKey(copy))
   const onlySettled = Boolean(only?.every(isSettled))
@@ -176,9 +173,7 @@ export function InboxScopeHeader(props: InboxScopeHeaderProps) {
   const reopen = async () => {
     const everySettled = await listEverySettledSession()
     const theirs = resolveRowProjects(everySettled, agents.agents, agents.owner)
-    const batch = only.flatMap(copy =>
-      chatsSettledWithProject({ ...copy, sessions: filedIn(copy, everySettled, theirs) })
-    )
+    const batch = only.flatMap(copy => chatsSettledWithProject(copy.project, filedIn(copy, everySettled, theirs)))
 
     await reopenProject(only, batch, settleCopy)
   }

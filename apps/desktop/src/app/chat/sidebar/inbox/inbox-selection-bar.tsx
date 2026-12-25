@@ -5,10 +5,9 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { Check } from '@/lib/icons'
 
-import { usePortalSettleCopy } from '../portal/portal-settle-copy'
-
 import { useInboxCopy } from './inbox-copy'
 import type { PickKind } from './inbox-selection'
+import { useSettleCopy } from './settle-copy'
 
 /** Longer than a double click takes: until then a click is still meant for the strip that has left. */
 const STRIP_CLICK_MS = 500
@@ -87,7 +86,7 @@ function SelectionStrip({
   onFocusLost
 }: InboxSelectionBarProps & { label: string }) {
   const copy = useInboxCopy()
-  const settleCopy = usePortalSettleCopy()
+  const settleCopy = useSettleCopy()
   const ref = useRef<HTMLDivElement>(null)
   const loseFocus = useEffectEvent(onFocusLost)
 

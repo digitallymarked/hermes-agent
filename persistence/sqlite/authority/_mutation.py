@@ -14,7 +14,6 @@ from persistence.authority.runtime import (
     COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation, parse_project_membership,
 )
 from persistence.core.errors import AuthorityRefusal
-from persistence.housekeeping.maintenance import AUTO_SETTLE_REOPENED_PREFIX, AUTO_SETTLE_SINCE_KEY
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
 
@@ -188,16 +187,7 @@ def _set_settled(holder, conn, session_id, settled):
     from ..conversation._store.local import owned_lineage_ids
     from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
     if not settled:
-        # Any segment's mark: one a compression made after the settle carries none of its own.
-        was_settled = conn.execute(_LINEAGE_CTE_SQL + 'SELECT 1 FROM sessions WHERE settled_at IS NOT NULL'
-                                   ' AND id IN (SELECT id FROM lineage) LIMIT 1', (session_id, session_id)).fetchone()
-        reopened = _set_lineage_column_in_transaction(holder, conn, 'settled_at', session_id, None)
-        sweep_on = conn.execute("SELECT 1 FROM state_meta WHERE key=? AND value<>''", (AUTO_SETTLE_SINCE_KEY,)).fetchone()
-        if was_settled and sweep_on:
-            # The idle sweep reads this: a chat reopened by hand stays until it has activity after the reopen.
-            conn.executemany('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                             [(AUTO_SETTLE_REOPENED_PREFIX + sid, str(time.time())) for sid in reopened])
-        return reopened
+        return _set_lineage_column_in_transaction(holder, conn, 'settled_at', session_id, None)
     lineage = [row[0] for row in conn.execute(_LINEAGE_CTE_SQL + 'SELECT id FROM lineage', (session_id, session_id))]
     require_idle(holder, conn, list(dict.fromkeys([*lineage, *owned_lineage_ids(conn, session_id)])))
     return _set_lineage_column_in_transaction(holder, conn, 'settled_at', session_id, time.time(),

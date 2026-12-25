@@ -34,10 +34,6 @@ it never counts for another profile's same-id session attached later.
 A record is read only while its connection is attached to that session (``viewers``), so a detached
 or closed client is never a viewer. Nothing is persisted: a restarted owner knows nobody. No
 permission, prompt or toolset reads any of it.
-
-Those records say whom a notification can reach, not what was read: a window in the background can
-alert its user too. The session a report says its user is ``reading`` is kept apart, for the idle
-settle alone, which records what was read while that sweep is on (``session_seen``).
 """
 from __future__ import annotations
 
@@ -118,7 +114,6 @@ class ClientPresence:
         self._records: OrderedDict[tuple, _Record] = OrderedDict()
         self._client_seen: _Record | None = None
         self._client_report: _Record | None = None
-        self._reading: tuple[str, float] | None = None  # the session the last report says is being read, and its last input
         self._last_reported_at: float | None = None
         self._last_away_at: float | None = None
 
@@ -137,7 +132,7 @@ class ClientPresence:
                 self._client_seen = _Record(at, 'input')
 
     def reported(self, session_ids, at, basis, can_alert, *, connection_active=None,
-                 reported_at: float | None = None, away: bool = False, reading: str | None = None):
+                 reported_at: float | None = None, away: bool = False):
         """Apply a report: input at *at* for each of *session_ids*, replacing only previously
         reported ``(_REPORTED, *)`` entries (never erasing owner-seen records). Explicit
         ``away=True`` delegates to :meth:`clear` bounded by *reported_at*. Out-of-order reports
@@ -154,7 +149,6 @@ class ClientPresence:
                 return
             if reported_at is not None:
                 self._last_reported_at = reported_at
-            self._reading = None if reading is None else (reading, at)
             for key in [k for k in self._records if k[0] is _REPORTED and k[1] not in listed]:
                 if not _is_stale(self._records[key], reported_at):
                     del self._records[key]
@@ -203,7 +197,6 @@ class ClientPresence:
                 self._records.clear()
                 self._client_report = None
                 self._client_seen = None
-                self._reading = None
                 self._last_reported_at = None
                 self._last_away_at = None
                 _log.debug('client.activity cleared (unbounded)')
@@ -213,7 +206,6 @@ class ClientPresence:
                            reported_at, self._last_reported_at)
                 return
             self._last_reported_at = reported_at
-            self._reading = None
             if self._last_away_at is None or reported_at > self._last_away_at:
                 self._last_away_at = reported_at
             for key in [k for k in self._records if k[0] is _REPORTED or self._records[k].last_input <= reported_at]:
@@ -229,8 +221,6 @@ class ClientPresence:
     def forget_report(self, session_id):
         with self._lock:
             self._records.pop((_REPORTED, session_id), None)
-            if self._reading is not None and self._reading[0] == session_id:
-                self._reading = None
 
     def read(self, profile_id, session_id, now, *, reported=True):
         """``(idle_seconds, basis, can_alert)`` for *session_id* of *profile_id*, or None when nothing
@@ -239,14 +229,6 @@ class ClientPresence:
             seen = self._records.get((profile_id, session_id))
             report = self._records.get((_REPORTED, session_id)) if reported else None
             return _read_pair(seen, report, now)
-
-    def reading(self, session_id, now) -> float | None:
-        """How long ago the user last touched the client whose last report says they are reading *session_id*;
-        None when it says that of another session, or of none."""
-        with self._lock:
-            if self._reading is None or self._reading[0] != session_id:
-                return None
-            return max(0.0, now - self._reading[1])
 
     def read_client(self, now):
         """``(idle_seconds, basis, can_alert)`` for this connection as a whole, or None when nothing
@@ -322,8 +304,6 @@ def activity_problem(params) -> str | None:
         return 'can_alert must be a boolean or null'
     if 'away' in params and not isinstance(params['away'], bool):
         return 'away must be a boolean'
-    if params.get('reading') is not None and not _session_id(params['reading']):
-        return f'reading must be a session id of at most {MAX_SESSION_ID_CHARS} characters or null'
     return None
 
 
@@ -355,7 +335,6 @@ def report(transport, params, *, now: float | None = None) -> str | None:
         can_alert,
         connection_active=connection_active,
         reported_at=receipt,
-        reading=params.get('reading'),
     )
     return None
 
@@ -371,15 +350,6 @@ def _attached_elsewhere(authority, transport, session_id):
     from gateway.session_authorities import all_authorities
     return any(_attached(other, transport, session_id)
                for other in all_authorities(getattr(authority, 'runner', None)) if other is not authority)
-
-
-def attached_authority(authority, transport, session_id):
-    """The one authority of this process on which *transport* is attached to *session_id*, as a report naming the
-    id counts for it: None when it is attached to that id in no profile, or in more than one."""
-    from gateway.session_authorities import all_authorities
-    candidates = all_authorities(getattr(authority, 'runner', None)) or (authority,)
-    owners = [candidate for candidate in candidates if _attached(candidate, transport, session_id)]
-    return owners[0] if len(owners) == 1 else None
 
 
 def detached(authority, transport, session_id):
