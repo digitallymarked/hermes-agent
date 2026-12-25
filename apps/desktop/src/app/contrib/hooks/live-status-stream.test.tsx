@@ -3,7 +3,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { useRef } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const testOverrides = vi.hoisted(() => ({
   gatewayRouteState: null as null | ((...args: unknown[]) => unknown),
@@ -43,7 +43,7 @@ import { captureSubmissionDestination } from '@/app/session/hooks/use-prompt-act
 import { useSessionStateCache } from '@/app/session/hooks/use-session-state-cache'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
+import { setInboxSidebar } from '@/store/chat-inbox'
 import { $backgroundStatusBySession, reconcileBackgroundProcesses } from '@/store/composer-status'
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $inboxOutcomes } from '@/store/inbox-outcomes'
@@ -227,13 +227,15 @@ async function pollAgain() {
   await settlePolls()
 }
 
+// The sidebar by agent, unless a test turns the Inbox on.
+beforeEach(() => setInboxSidebar(false))
+
 afterEach(() => {
   stopDock()
   stopDock = () => {}
   timersFaked = false
   cleanup()
   vi.useRealTimers()
-  $inboxSidebarChoice.set(null)
   $shellChoice.set(null)
   $inboxOutcomes.set({})
   testOverrides.gatewayRouteState = null

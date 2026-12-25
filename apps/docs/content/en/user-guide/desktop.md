@@ -51,7 +51,7 @@ classic conversational setup flow.
 ## Agent workspace
 
 The redesigned workspace is the default for both new and existing installations, with a global
-navigation rail beside New session, pinned chats, and chats nested under their agents.
+navigation rail beside New session and your chats.
 The layout does not require the Hermes Portal skin: your saved skin, including custom skins,
 and light/dark/system appearance continue to apply independently of the layout.
 The rail opens Chats, Agent settings (the existing Agents view), Capabilities,
@@ -60,6 +60,11 @@ for Skills, Connectors, Plugins, and Tools. The gear at the bottom opens an inde
 these shortcuts preserve each destination's current agent and machine scope. The global rail
 stays visible when sessions are hidden. Sessions appear only in Chats; other global pages
 use that space, and returning to Chats preserves your sidebar visibility preference.
+
+The chat sidebar starts as one list of every agent's chats, labelled with their projects: pinned chats,
+chats that need your input, the others by recent activity, running ones, then what you settled and
+your agents. One chat is open at a time. For a list per agent, with chat tabs, turn off **Settings →
+Appearance → One list of chats**; what follows about Pinned and agents describes that list.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
@@ -580,6 +585,9 @@ conversation, and its own **Routines** (recurring tasks backed by Hermes cron).
   button appears in the **Agents** section header). Clicking a group row opens
   the room in the main workspace. Recurring tasks live in the **Routines** view
   in the left navigation rail (and in each chat's right-side **Overview** pane).
+  The cards and **Group chats** are in the sidebar as a list per agent (see
+  [Agent workspace](#agent-workspace)). In the default, one list of chats, open a
+  Bot Chat with **Chat with agent** on the agent's page.
 - **Classic interface:** the roster lives in the left sidebar as a **Sessions |
   Bots** tab strip rather than a second pane stacked below the session list.
   Installs that picked up the older stacked layout are re-homed into the tab

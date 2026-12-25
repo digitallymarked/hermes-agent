@@ -98,27 +98,38 @@ describe('SidebarSurface in the redesign', () => {
 
   afterEach(() => {
     $inboxSidebarChoice.set(null)
-    setInboxSidebarFromConfig(false)
+    setInboxSidebarFromConfig(true)
   })
 
   const shown = () => ['by-agent', 'one-list'].filter(id => screen.queryByTestId(id))
 
-  it('draws the sidebar by agent unless the one list is asked for, and swaps at once both ways', () => {
+  it('draws the one list from the first paint, the sidebar by agent where it is turned off, and swaps at once', () => {
     render(
       <MemoryRouter>
         <SidebarSurface actions={{} as SidebarActions} currentView="chat" />
       </MemoryRouter>
     )
 
-    expect(shown()).toEqual(['by-agent'])
-
-    act(() => setInboxSidebarFromConfig(true))
     expect(shown()).toEqual(['one-list'])
 
-    act(() => setInboxSidebar(false))
+    act(() => setInboxSidebarFromConfig(false))
     expect(shown()).toEqual(['by-agent'])
 
     act(() => setInboxSidebar(true))
     expect(shown()).toEqual(['one-list'])
+
+    act(() => setInboxSidebar(false))
+    expect(shown()).toEqual(['by-agent'])
+  })
+
+  it('leaves a return to the classic shell its own sidebar', () => {
+    $shellChoice.set(false)
+    render(
+      <MemoryRouter>
+        <SidebarSurface actions={{} as SidebarActions} currentView="chat" />
+      </MemoryRouter>
+    )
+
+    expect(shown()).toEqual([])
   })
 })

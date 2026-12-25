@@ -291,6 +291,9 @@ interface SimplifiedSessionListProps {
   flat?: boolean
   /** The Inbox's second line of a row, and how its last turn ended until it is read. */
   renderDetail?: (row: SessionInfo) => ReactNode
+  /** The color of a row's project, null with none, where the list knows it for every agent's chats
+   *  (`sessionColorFor`). */
+  projectColor?: (row: SessionInfo) => null | string
   /** Makes the rows draggable: called with every row of the list in its new order. */
   onReorder?: (rows: SessionInfo[]) => void
   /** The time (epoch ms) the list is ordered by, newest first: its rows then sit under day headings. */
@@ -405,7 +408,11 @@ function beginRowGesture(input: {
 
 /** Live status marks the row. Every row keeps the mark's slot, empty when settled (HADESK-443),
  *  so the titles of a list share one inset. */
-function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
+function SessionRowMark({
+  projectColor,
+  row,
+  state
+}: Pick<SimplifiedSessionListProps, 'projectColor'> & { row: SessionInfo; state: SessionDotState }) {
   // A settled row leads with the session's resolved color — the user's override
   // or the inherited project color, the same resolution classic's
   // `SessionStatusDot` makes — so picking a color is visible here too (HADESK-73).
@@ -416,7 +423,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   // misses. With no color the settled mark stays empty, keeping the shared row inset.
   const color = useStoresSelector(
     [$sessionColorById, $projects, $projectOwnerBySessionId, $sessionColorOverrides],
-    () => sessionColorFor(row)
+    () => sessionColorFor(row, projectColor?.(row))
   )
 
   return <PortalRowMark color={color} slot="session-status" state={state} />
@@ -1017,7 +1024,7 @@ function StoredSessionRow({
       }
       ref={attachRow}
     >
-      <SessionRowMark row={row} state={dotState} />
+      <SessionRowMark projectColor={props.projectColor} row={row} state={dotState} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
@@ -1143,9 +1150,10 @@ function StoredSessionRow({
 function ProvisionalSessionRow({
   onDeleteSession,
   onResumeSession,
+  projectColor,
   row,
   selected
-}: {
+}: Pick<SimplifiedSessionListProps, 'projectColor'> & {
   onDeleteSession: (id: string, row?: SessionInfo) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
   row: SessionInfo
@@ -1173,7 +1181,7 @@ function ProvisionalSessionRow({
           data-provisional="true"
           onClick={() => onResumeSession(row.id, row)}
         >
-          <SessionRowMark row={row} state="idle" />
+          <SessionRowMark projectColor={projectColor} row={row} state="idle" />
           <span className="contents" data-slot="session-row-leading">
             <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
           </span>
@@ -1220,6 +1228,7 @@ const SessionRow = memo(function SessionRow(props: SessionRowProps) {
     <ProvisionalSessionRow
       onDeleteSession={props.onDeleteSession}
       onResumeSession={props.onResumeSession}
+      projectColor={props.projectColor}
       row={props.row}
       selected={props.selected}
     />

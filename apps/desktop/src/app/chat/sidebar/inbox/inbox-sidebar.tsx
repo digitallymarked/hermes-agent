@@ -181,6 +181,12 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [agents.owner, copy, labels, only, orchestratorKey, projects]
   )
 
+  // From the same place as the name, so a row has both at once and for every agent.
+  const projectColor = useCallback(
+    (row: SessionInfo) => projects.get(sessionRowKey(row))?.project.color ?? null,
+    [projects]
+  )
+
   const scopeKey = [query.trim(), ...(keys ?? [])].join('\n')
   const searchPages = useSearchPages({
     found: visible.length,
@@ -211,7 +217,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   })
   const quiet = !sidebar.loading && !search.pending && !search.failed && !search.hasMore
   const empty = quiet && visible.length + inbox.pinned.length === 0
-  const list = { ...shared, flat: true, renderDetail, searching, selectable: true }
+  const list = { ...shared, flat: true, projectColor, renderDetail, searching, selectable: true }
 
   return (
     <Sidebar className="portal-sidebar portal-inbox" collapsible="none" data-tour="sessions-sidebar">
@@ -283,6 +289,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
             dayOf={settledDay}
             flat
             hidden={searching || showArchived}
+            projectColor={projectColor}
             projects={NO_SETTLED_PROJECTS}
             renderDetail={renderDetail}
             selectable

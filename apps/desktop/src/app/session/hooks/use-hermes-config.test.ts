@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { resolveOwnerNow } from '@/api/client'
 import { $terminalFontFamily, setTerminalFontFamilyFromConfig } from '@/app/right-sidebar/terminal/terminal-font'
 import { getHermesConfig } from '@/hermes'
 import { persistString } from '@/lib/storage'
 import { $inboxSidebar, $inboxSidebarChoice, setInboxSidebar, setInboxSidebarFromConfig } from '@/store/chat-inbox'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $showReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import {
   $currentCwd,
@@ -32,6 +33,13 @@ vi.mock('@/hermes', () => ({
   getHermesConfig: vi.fn(),
   setApiRequestProfile: vi.fn(),
   getHermesConfigDefaults: vi.fn().mockResolvedValue({})
+}))
+
+const mainWindow = vi.hoisted(() => ({ is: true }))
+
+vi.mock('@/store/windows', async original => ({
+  ...(await original<object>()),
+  isMainWindow: () => mainWindow.is
 }))
 
 const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
@@ -238,34 +246,66 @@ describe('useHermesConfig refreshHermesConfig', () => {
     expect($currentServiceTier.get()).toBe('normal')
   })
 
-  it('takes the sidebar default from desktop.inbox_sidebar on the read it already makes, under the choice made here', async () => {
-    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
-    const refresh = async (config: Record<string, unknown>) => {
-      mockConfig(config)
-      await act(async () => {
-        await result.current.refreshHermesConfig()
-      })
+  describe('the sidebar default, desktop.inbox_sidebar', () => {
+    afterEach(() => {
+      mainWindow.is = true
+      $activeGatewayProfile.set('default')
+      $inboxSidebarChoice.set(null)
+      setInboxSidebarFromConfig(true)
+    })
+
+    /** A window's config reads, each answered with the config given. */
+    function openWindow() {
+      const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+
+      return async (config: Record<string, unknown>) => {
+        mockConfig(config)
+        await act(async () => {
+          await result.current.refreshHermesConfig()
+        })
+      }
     }
 
-    try {
+    it('comes with the read the window already makes, under the choice made here', async () => {
+      const read = openWindow()
       vi.mocked(getHermesConfig).mockClear()
-      await refresh({ desktop: { inbox_sidebar: true } })
-      expect($inboxSidebar.get()).toBe(true)
+      await read({ desktop: { inbox_sidebar: false } })
+      expect($inboxSidebar.get()).toBe(false)
       expect(getHermesConfig).toHaveBeenCalledTimes(1)
 
-      await refresh({ desktop: { font_family: '' } })
-      expect($inboxSidebar.get()).toBe(false)
+      await read({ desktop: { font_family: '' } })
+      expect($inboxSidebar.get()).toBe(true)
 
       setInboxSidebar(true)
-      await refresh({ desktop: { inbox_sidebar: false } })
+      await read({ desktop: { inbox_sidebar: false } })
       expect($inboxSidebar.get()).toBe(true)
 
       setInboxSidebar(false)
-      await refresh({ desktop: { inbox_sidebar: true } })
+      await read({ desktop: { inbox_sidebar: true } })
       expect($inboxSidebar.get()).toBe(false)
-    } finally {
-      $inboxSidebarChoice.set(null)
+    })
+
+    it('stays that of the agent the window started on when a chat with another agent is opened', async () => {
+      const read = openWindow()
+      await read({ desktop: { inbox_sidebar: false } })
+
+      // The other agent's config says nothing, so its gateway answers with the built-in default.
+      $activeGatewayProfile.set('scout')
+      await read({ desktop: { inbox_sidebar: true } })
+      expect($inboxSidebar.get()).toBe(false)
+
+      $activeGatewayProfile.set('default')
+      await read({ desktop: { inbox_sidebar: true } })
+      expect($inboxSidebar.get()).toBe(true)
+    })
+
+    it('is left alone by a chat popped out in its own window, which starts on the agent of that chat', async () => {
       setInboxSidebarFromConfig(false)
-    }
+      mainWindow.is = false
+      $activeGatewayProfile.set('scout')
+      await openWindow()({ desktop: { inbox_sidebar: true } })
+
+      expect($inboxSidebar.get()).toBe(false)
+    })
   })
 })

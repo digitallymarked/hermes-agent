@@ -4,6 +4,10 @@ import * as path from 'node:path'
 /** The classic (pre-redesign) shell: the machine-shared rollback choice `store/shell-variant.ts` reads. */
 export const CLASSIC_SHELL = { 'hermes.desktop.agentShell.v1': 'false' } as const
 
+/** The redesigned sidebar as a list per agent, with chat tabs: Settings → Appearance → One list of chats
+ *  switched off (`store/chat-inbox.ts`). It is on as shipped; these suites drive the agents' own lists. */
+export const SIDEBAR_BY_AGENT = { 'hermes.desktop.inboxSidebar.v2': 'false' } as const
+
 /** Terminal discovery-splash ledger marks (`store/guidance-ledger.ts`): keeps non-onboarding
  *  E2E suites from being covered by FirstTimeSplash or RenameSplash once `$sessions` settles,
  *  without touching unrelated guidance offers (such as `usageStatsOffer`). */

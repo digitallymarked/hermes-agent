@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
+import { setInboxSidebar } from './chat-inbox'
 import {
   $activeSessionId,
   $awaitingResponse,
@@ -65,6 +66,8 @@ describe('reconcileBusyStatesOnReconnect', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(0)
+    // The sidebar by agent. The Inbox parks a scoped reconnect's turns too (live-status-stream.test.tsx).
+    setInboxSidebar(false)
     clearAllSessionStates()
     $unreadFinishedSessionIds.set([])
     $selectedStoredSessionId.set(null)

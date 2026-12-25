@@ -177,43 +177,43 @@ describe('Appearance overview sidebar view', () => {
 describe('Appearance overview one list of chats', () => {
   afterEach(() => $inboxSidebarChoice.set(null))
 
-  it('is off until switched on, applies at once both ways, and keeps the choice', () => {
+  it('is on until switched off, applies at once both ways, and keeps the choice', () => {
     const { container } = renderOverview()
     const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.inboxSidebar))!
     const toggle = within(row).getByRole('switch', { name: 'One list of chats' })
 
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect($inboxSidebar.get()).toBe(true)
+
+    fireEvent.click(toggle)
+
     expect($inboxSidebar.get()).toBe(false)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v2')).toBe('false')
 
     fireEvent.click(toggle)
 
     expect($inboxSidebar.get()).toBe(true)
     expect(toggle.getAttribute('aria-checked')).toBe('true')
-    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v1')).toBe('true')
-
-    fireEvent.click(toggle)
-
-    expect($inboxSidebar.get()).toBe(false)
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v1')).toBe('false')
+    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v2')).toBe('true')
   })
 
-  it('shows what the config default turned on, and switching it off outlasts that default', () => {
-    setInboxSidebarFromConfig(true)
+  it('shows what the config turned off, and switching it on outlasts that config', () => {
+    setInboxSidebarFromConfig(false)
 
     try {
       const { container } = renderOverview()
       const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.inboxSidebar))!
       const toggle = within(row).getByRole('switch')
 
-      expect(toggle.getAttribute('aria-checked')).toBe('true')
+      expect(toggle.getAttribute('aria-checked')).toBe('false')
 
       fireEvent.click(toggle)
-      act(() => setInboxSidebarFromConfig(true))
+      act(() => setInboxSidebarFromConfig(false))
 
-      expect(toggle.getAttribute('aria-checked')).toBe('false')
+      expect(toggle.getAttribute('aria-checked')).toBe('true')
     } finally {
-      setInboxSidebarFromConfig(false)
+      setInboxSidebarFromConfig(true)
     }
   })
 })

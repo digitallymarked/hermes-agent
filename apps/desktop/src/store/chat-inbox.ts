@@ -1,25 +1,29 @@
 /**
  * The Inbox: the redesigned sidebar as one list of chats, with one chat on screen.
  *
- * `$inboxSidebar` is the single switch, off unless asked for. Off, the sidebar by agent, the chat tabs and
- * the New chat picker are exactly as they were, and no prompt files a chat in a project.
+ * `$inboxSidebar` is the single switch, on unless this machine's own choice in Settings or an explicit
+ * `desktop.inbox_sidebar: false` turns it off. Off, the sidebar by agent, the chat tabs and the New chat
+ * picker are exactly as they were, and no prompt files a chat in a project.
  */
 import { atom, computed } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { readJson } from '@/lib/storage'
 
 import type { AgentSidebarOwner } from './agent-sidebar-preferences'
 import { $portalShell } from './shell-variant'
 
-/** What Settings was last told on this machine; null until someone chooses. */
-export const $inboxSidebarChoice = persistentAtom<boolean | null>('hermes.desktop.inboxSidebar.v1', null, {
-  decode: raw => raw === 'true',
-  encode: value => (value === null ? null : String(value))
-})
+/** What Settings was last told on this machine, in the app or in its Webapp (lib/ui-preferences/keys.ts); null
+ *  until someone chooses. An earlier build kept the choice under v1, in one browser alone, where it still holds. */
+export const $inboxSidebarChoice = persistentAtom<boolean | null>(
+  'hermes.desktop.inboxSidebar.v2',
+  readJson<boolean>('hermes.desktop.inboxSidebar.v1'),
+  { decode: raw => raw === 'true', encode: value => (value === null ? null : String(value)) }
+)
 
 // `desktop.inbox_sidebar` as last read, kept so the next start paints the configured sidebar before its
-// own config read lands.
-const $inboxSidebarDefault = persistentAtom('hermes.desktop.inboxSidebarDefault.v1', false, Codecs.bool)
+// own config read lands. A v1 key is an earlier build's, from when off was the default: it says nothing.
+const $inboxSidebarDefault = persistentAtom('hermes.desktop.inboxSidebarDefault.v2', true, Codecs.bool)
 
 export const $inboxSidebar = computed(
   [$inboxSidebarChoice, $inboxSidebarDefault],
@@ -35,7 +39,7 @@ export function setInboxSidebar(on: boolean): void {
 }
 
 export function setInboxSidebarFromConfig(value: unknown): void {
-  $inboxSidebarDefault.set(value === true)
+  $inboxSidebarDefault.set(value !== false)
 }
 export const $inboxAgentsOpen = persistentAtom('hermes.desktop.inboxAgentsOpen.v1', false, Codecs.bool)
 

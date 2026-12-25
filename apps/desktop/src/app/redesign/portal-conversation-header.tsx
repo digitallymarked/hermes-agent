@@ -50,6 +50,7 @@ import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
+import { isAuxiliaryWindow } from '@/store/windows'
 
 import { $widthClass } from './breakpoints'
 import {
@@ -222,7 +223,8 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const panelMenuItems = usePortalPanelMoreItems(options.shown)
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
-  const inbox = useStore($inboxShowing)
+  // A chat popped out in its own window has no list beside it to name it, so it keeps its bar.
+  const inbox = useStore($inboxShowing) && !isAuxiliaryWindow()
   const compact = useStore($widthClass) === 'compact'
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)

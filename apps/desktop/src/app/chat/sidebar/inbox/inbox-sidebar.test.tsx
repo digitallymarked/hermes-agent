@@ -16,9 +16,11 @@ import { $pinnedSessionIds, setSidebarOrdering } from '@/store/layout'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { $freshSessionRequest, $newChatProfile, $profiles } from '@/store/profile'
+import { $projects } from '@/store/projects'
 import { $gatewayState, $messagingSessions, $sessions, $sessionsLoading } from '@/store/session'
+import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
-import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { clearAllSessionStates, publishSessionState, reconcileBusyStatesOnReconnect } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
@@ -207,6 +209,8 @@ afterEach(() => {
   cleanup()
   gateway.request = null
   clearInboxSelection()
+  $projects.set([])
+  $sessionColorOverrides.set({})
   $inboxSidebarChoice.set(null)
   vi.useRealTimers()
   setPortalPreferred(false)
@@ -1121,4 +1125,98 @@ it('the shortcuts stand down while a menu is open, and with no Inbox on screen',
   unmount()
   expect(runInboxShortcut('settle')).toBe(false)
   expect(runInboxShortcut('undoSettle')).toBe(false)
+})
+
+const BLUE = 'rgb(20, 90, 200)'
+const GREEN = 'rgb(30, 150, 60)'
+const RED = 'rgb(200, 40, 40)'
+
+/** What the last start knew of each agent's projects, colors included. `$projects`, which the active agent's
+ *  project screens load, is still empty. */
+const colorProjects = () =>
+  $portalAgentProjects.set({
+    [defaultKey]: {
+      projects: [{ color: BLUE, createdAt: 1, id: 'web', name: 'Website' }],
+      sessionProject: { header: 'web', notes: 'web', old: 'web' }
+    },
+    [scoutKey]: {
+      projects: [{ color: GREEN, createdAt: 1, id: 'lab', name: 'Lab' }],
+      sessionProject: { research: 'lab' }
+    }
+  })
+
+/** The color of the dot before a chat's title: null with none, or with the chat's status in its place. */
+const dotColor = (title: string) =>
+  screen
+    .getByText(title)
+    .closest('.portal-session-item')!
+    .querySelector<HTMLElement>('.portal-row-mark[data-state="idle"] > span > span')?.style.backgroundColor ?? null
+
+it('a chat shows its project’s color from the first paint, whichever agent it is with, pinned, resting or settled', () => {
+  colorProjects()
+  $pinnedSessionIds.set(['notes'])
+  shelve(done(chat('old', 'Old fix', 60), 900))
+  $settledShelfOpen.set(true)
+  mount()
+
+  expect(titlesIn(region('Pinned')!)).toEqual(['Write the notes'])
+  expect(dotColor('Write the notes')).toBe(BLUE)
+  expect(dotColor('Fix the header')).toBe(BLUE)
+  expect(dotColor('Compare engines')).toBe(GREEN)
+  expect(titlesIn(region('Settled')!)).toEqual(['Old fix'])
+  expect(dotColor('Old fix')).toBe(BLUE)
+  expect(dotColor('Plan the trip')).toBeNull()
+})
+
+it('a color picked for one chat wins over its project’s, and clearing it brings that back', () => {
+  colorProjects()
+  setSessionColorOverride('research', RED)
+  mount()
+  expect(dotColor('Compare engines')).toBe(RED)
+
+  act(() => setSessionColorOverride('research', null))
+  expect(dotColor('Compare engines')).toBe(GREEN)
+})
+
+it('a chat that waits or runs keeps its status mark, and has its project’s color as soon as that rests', () => {
+  vi.useFakeTimers()
+  colorProjects()
+  const sent = { message_count: 2, project_id: 'web' }
+  $sessions.set([chat('asks', 'Pick a font', 300, sent), chat('runs', 'Build the page', 200, sent)])
+  mount()
+  run('asks', { needsInput: true })
+  run('runs', { busy: true })
+  act(() => void vi.advanceTimersByTime(2_100))
+  expect(titlesIn(region('Needs input')!)).toEqual(['Pick a font'])
+  expect(titlesIn(region('Working')!)).toEqual(['Build the page'])
+  expect([dotColor('Pick a font'), dotColor('Build the page')]).toEqual([null, null])
+
+  run('asks', {})
+  expect(dotColor('Pick a font')).toBe(BLUE)
+
+  // A reconnect holds the chat in Working, with no status to show until the backend has answered for it.
+  act(() => reconcileBusyStatesOnReconnect())
+  expect(titlesIn(region('Working')!)).toEqual(['Build the page'])
+  expect(dotColor('Build the page')).toBe(BLUE)
+})
+
+it('a chat a search finds shows its project’s color too, whichever agent it is with', async () => {
+  history.default = [found(0, { project_id: 'web' })]
+  history.scout = [found(1, { profile: 'scout', project_id: 'lab' })]
+  colorProjects()
+  mount()
+  searchFor('comet')
+
+  await waitFor(() => expect(screen.getByText('Comet 1')).toBeTruthy())
+  expect(dotColor('Comet 0')).toBe(BLUE)
+  expect(dotColor('Comet 1')).toBe(GREEN)
+})
+
+it('another agent’s project in the same folder lends a chat no color: the row names no project', () => {
+  // The active agent's projects, loaded. Folders match on this machine whichever agent works in them.
+  $projects.set([{ color: BLUE, folders: [{ path: '/www/app' }], id: 'app' }] as typeof $projects.value)
+  $sessions.set([chat('logs', 'Read the logs', 100, { cwd: '/www/app', profile: 'scout' })])
+  mount()
+
+  expect(dotColor('Read the logs')).toBeNull()
 })
