@@ -68,8 +68,9 @@ function focusedGuestGroup(): GroupNode | null {
  *  closeable panes are eligible targets: a hovered workspace claims ⌘W for
  *  `closeWorkspaceTab` instead of falling through to close a previously-focused
  *  split pane. Standing left chrome (`hideOnly`: sessions / Bots) and hidden,
- *  collapsed, or minimized zones are skipped. */
-export function closeFocusedTreeTab(): boolean {
+ *  collapsed, or minimized zones are skipped. `keeps`: a pane that ⌘W leaves to
+ *  `closeWorkspaceTab` as it does the workspace. */
+export function closeFocusedTreeTab(keeps?: (paneId: string) => boolean): boolean {
   const eligible = (candidate: GroupNode) => {
     const { activeId, shown } = displayedForClose(candidate)
 
@@ -89,7 +90,7 @@ export function closeFocusedTreeTab(): boolean {
 
   const { activeId: active } = displayedForClose(group)
 
-  if (!isCloseableFocusedTab(active)) {
+  if (keeps?.(active) || !isCloseableFocusedTab(active)) {
     return false
   }
 

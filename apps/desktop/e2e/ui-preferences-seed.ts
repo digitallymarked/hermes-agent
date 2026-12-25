@@ -6,10 +6,10 @@ export const CLASSIC_SHELL = { 'hermes.desktop.agentShell.v1': 'false' } as cons
 
 /** The redesigned sidebar as a list per agent, with chat tabs: Settings → Appearance → One list of chats
  *  switched off (`store/chat-inbox.ts`). It is on as shipped; these suites drive the agents' own lists. */
-export const SIDEBAR_BY_AGENT = { 'hermes.desktop.inboxSidebar.v2': 'false' } as const
+export const SIDEBAR_BY_AGENT = { 'hermes.desktop.inboxSidebar.v1': 'false' } as const
 
 /** That sidebar as shipped, for the suites that drive the Inbox. */
-export const ONE_LIST_OF_CHATS = { 'hermes.desktop.inboxSidebar.v2': 'true' } as const
+export const ONE_LIST_OF_CHATS = { 'hermes.desktop.inboxSidebar.v1': 'true' } as const
 
 /** Terminal discovery-splash ledger marks (`store/guidance-ledger.ts`): keeps non-onboarding
  *  E2E suites from being covered by FirstTimeSplash or RenameSplash once `$sessions` settles,

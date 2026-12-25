@@ -39,7 +39,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Sessions sidebar and profile rail.
   'hermes.desktop.agentShell.v1',
   'hermes.desktop.agentsGroupedByWorkspace',
-  'hermes.desktop.inboxSidebar.v2',
+  'hermes.desktop.inboxSidebar.v1',
   'hermes.desktop.profileColors',
   'hermes.desktop.profileOrder',
   'hermes.desktop.profileRailVisible',

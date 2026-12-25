@@ -31,7 +31,7 @@ import {
   primaryIdentity,
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
-import { noteTurnMissed, noteTurnRunning, watchInboxOutcomes } from '@/store/inbox-outcomes'
+import { labelUnread, noteTurnMissed, noteTurnRunning, watchInboxOutcomes } from '@/store/inbox-outcomes'
 import {
   $changeEventsAvailable,
   $cronChangeTick,
@@ -1196,6 +1196,7 @@ export function rehydrateLiveSessionStatuses(
   confirmReconnectSettlesExcept(workingStoredIds, answered)
   silent.filter(([storedId]) => !workingStoredIds.has(storedId)).forEach(([, { runtimeId }]) => stopAsking(runtimeId))
   $parkedReconnectsAnsweredTick.set($parkedReconnectsAnsweredTick.get() + 1)
+  labelUnread()
 }
 
 /** Ask a backend this window is not polling about the turns a reconnect parked

@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
+import { hidesChatTabs } from '@/app/open-session'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from '@/app/session/hooks/use-resume-reattach'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
@@ -31,7 +32,13 @@ import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
-import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
+import {
+  $layoutTree,
+  closeTreePane,
+  moveTreePane,
+  revealTreePane,
+  setTreeGroupTabStrip
+} from '@/components/pane-shell/tree/store'
 import {
   $workspaceOwnerLabels,
   workspaceOwnerTitle,
@@ -1193,6 +1200,11 @@ export function stackSessionTilesIntoMain(): void {
     if (mainGroup) {
       moveTreePane(`session-tile:${tile.storedSessionId}`, { groupId: mainGroup, pos: 'center' })
     }
+  }
+
+  // Each came to the front as it landed: with no tab bar over them, the last would be a chat nobody opened.
+  if (hidesChatTabs()) {
+    revealTreePane('workspace')
   }
 }
 

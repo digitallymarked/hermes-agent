@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
-import { closeActiveTab } from '@/app/chat/close-tab'
+import { closeActiveTab, reopenClosedTab } from '@/app/chat/close-tab'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
@@ -102,7 +102,6 @@ import {
   setModelPickerOpen
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { reopenLastClosedTile } from '@/store/session-states'
 import {
   $switcherOpen,
   closeSwitcher,
@@ -527,7 +526,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // closeActiveTab via IPC (see use-desktop-integrations); this binding is
     // the Win/Linux path where ⌘W reaches the renderer directly.
     'view.closeTab': () => void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner)),
-    'view.reopenTab': reopenLastClosedTile,
+    'view.reopenTab': () => reopenClosedTab(navigate),
     'view.findInPage': () => {
       const view = appViewForPath(location.pathname)
 

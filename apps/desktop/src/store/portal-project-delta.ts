@@ -2,6 +2,7 @@
  *  kept out of `portal-projects.ts` so steady-state S5 deltas stay separate from
  *  project CRUD and paging state. */
 import type { SessionInfo } from '@/hermes'
+import { isMessagingSource } from '@/lib/session-source'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
@@ -60,11 +61,19 @@ function mergePatchedRow(existing: SessionInfo, updated: SessionInfo): SessionIn
   return merged
 }
 
+/** `settled`: the entry is of open chats alone, so the row leaves it. */
 function patchPortalEntry(
   entry: PortalProjectBackendSessions,
   updated: SessionInfo,
-  explicitMatch: boolean
+  explicitMatch: boolean,
+  settled = false
 ): { changed: boolean; matched: boolean; nextEntry: PortalProjectBackendSessions } {
+  if (settled) {
+    const without = portalEntryWithout(entry, updated.id)
+
+    return { changed: without !== null, matched: without !== null, nextEntry: without ?? entry }
+  }
+
   let matched = false
   let sessions = entry.sessions
 
@@ -380,16 +389,18 @@ function removeSupplementalPortalRows(
 /** Patch one updated session row across `owner`'s hydrated `$portalProjectSessions` lists
  *  in place for steady-state S5 deltas without refetching `projects.project_sessions`.
  *  Bubbles older page-2+ rows directly when `updated.project_id` names a hydrated project,
- *  and reports only the truncated folder/repo owner when an unclaimed row cannot be placed. */
+ *  and reports only the truncated folder/repo owner when an unclaimed row cannot be placed.
+ *  `settled`: the lists are of open chats alone, so the row leaves them and has no place to look for. */
 export function patchPortalProjectSessionRow(
   owner: AgentSidebarOwner,
   updated: SessionInfo,
-  isProjectCurrent?: (projectId: string) => boolean
+  isProjectCurrent?: (projectId: string) => boolean,
+  settled = false
 ): { matched: boolean; staleProjectIds: string[] } {
   const prefix = portalProjectCacheKey(owner, '')
   const current = $portalProjectSessions.get()
   const explicitProjectId = typeof updated.project_id === 'string' && updated.project_id ? updated.project_id : null
-  let matched = false
+  let matched = settled
   let changedAny = false
   const next = { ...current }
   const truncatedProjects: string[] = []
@@ -407,8 +418,8 @@ export function patchPortalProjectSessionRow(
 
     const explicitMatch = explicitProjectId === projectId
 
-    if (entry.sessions !== null || entry.shelfSessions?.length) {
-      const patched = patchPortalEntry(entry, updated, explicitMatch)
+    if (settled || entry.sessions !== null || entry.shelfSessions?.length) {
+      const patched = patchPortalEntry(entry, updated, explicitMatch, settled)
 
       if (patched.matched) {
         matched = true
@@ -450,6 +461,102 @@ export function patchPortalProjectSessionRow(
   return { matched, staleProjectIds }
 }
 
+/** `entry` without one chat, in its rows and in its count; null where it does not have it. */
+function portalEntryWithout(
+  entry: PortalProjectBackendSessions,
+  sessionId: string
+): null | PortalProjectBackendSessions {
+  const evictedMemberIds = new Set<string>([sessionId])
+  const keepRow = (row: SessionInfo) => {
+    if (row.id !== sessionId && row._lineage_root_id !== sessionId) {
+      return true
+    }
+
+    evictedMemberIds.add(row.id)
+
+    if (row._lineage_root_id) {
+      evictedMemberIds.add(row._lineage_root_id)
+    }
+
+    return false
+  }
+  const sessions = entry.sessions ? entry.sessions.filter(keepRow) : entry.sessions
+  const shelfSessions = entry.shelfSessions ? entry.shelfSessions.filter(keepRow) : entry.shelfSessions
+  const sessionIds = entry.sessionIds.filter(id => !evictedMemberIds.has(id))
+  const idRemoved = sessionIds.length !== entry.sessionIds.length
+  const changed =
+    (entry.sessions !== null && sessions?.length !== entry.sessions.length) ||
+    (entry.shelfSessions !== undefined && shelfSessions?.length !== entry.shelfSessions.length) ||
+    idRemoved
+
+  if (!changed) {
+    return null
+  }
+
+  // Remove stale row copies independently, but decrement `sessionCount` only when
+  // the evicted member was still represented in `entry.sessionIds` (a non-paged
+  // `applyBackendProjectTreeCounts` refresh can already have updated `sessionIds`
+  // and `sessionCount` while retaining stale hydrated rows).
+  const removedCount = idRemoved ? 1 : 0
+
+  return {
+    ...entry,
+    ...(entry.shelfSessions !== undefined ? { shelfSessions } : {}),
+    sessionCount: Math.max(0, entry.sessionCount - removedCount),
+    sessionIds,
+    sessions
+  }
+}
+
+const ownerOf = (row: SessionInfo): AgentSidebarOwner => ({
+  connectionId: row.connection_id || null,
+  profile: row.profile || 'default'
+})
+
+// By agent: how often its project reads were overtaken by a settle or a reopen made here.
+const settles = new Map<string, number>()
+
+export const portalSettleEpoch = (owner: AgentSidebarOwner): number => settles.get(agentSidebarKey(owner)) ?? 0
+
+/** What the agents of these chats were asked of their projects before now does not know that they were settled or
+ *  reopened. It is dropped, and the caller asks again. */
+export function voidPortalProjectReads(rows: readonly SessionInfo[]): void {
+  for (const row of rows) {
+    settles.set(agentSidebarKey(ownerOf(row)), portalSettleEpoch(ownerOf(row)) + 1)
+  }
+}
+
+/** The Inbox's pages of a project hold its open chats alone: ones settled here leave them, ones reopened go back to
+ *  their place, and the project's count goes with them. Its next read then finds the count it expects and keeps the
+ *  older pages, as it does after an archive. */
+export function movePortalSettledRows(rows: readonly SessionInfo[]): void {
+  const next = { ...$portalProjectSessions.get() }
+  let moved = false
+
+  for (const row of rows) {
+    const owner = ownerOf(row)
+    const prefix = portalProjectCacheKey(owner, '')
+    const agentProjects = $portalAgentProjects.get()[agentSidebarKey(owner)]
+    const listedIn = Object.keys(next).find(key => key.startsWith(prefix) && next[key].sessionIds.includes(row.id))
+    const key = listedIn ?? prefix + ((agentProjects && resolvePortalProjectForSession(agentProjects, row)) ?? '')
+    const entry = next[key]
+
+    // The backend counts a messaging chat in no project.
+    if (!entry || isMessagingSource(row.source)) {
+      continue
+    }
+
+    moved = true
+    next[key] = row.settled_at
+      ? (portalEntryWithout(entry, row.id) ?? { ...entry, sessionCount: Math.max(0, entry.sessionCount - 1) })
+      : { ...patchPortalEntry(entry, row, true).nextEntry, sessionCount: entry.sessionCount + (listedIn ? 0 : 1) }
+  }
+
+  if (moved) {
+    $portalProjectSessions.set(next)
+  }
+}
+
 /** Remove one deleted/archived session row from `owner`'s hydrated `$portalProjectSessions` lists. */
 export function removePortalProjectSessionRow(
   owner: AgentSidebarOwner,
@@ -470,43 +577,11 @@ export function removePortalProjectSessionRow(
       continue
     }
 
-    const evictedMemberIds = new Set<string>([sessionId])
-    const keepRow = (row: SessionInfo) => {
-      if (row.id !== sessionId && row._lineage_root_id !== sessionId) {
-        return true
-      }
+    const nextEntry = portalEntryWithout(entry, sessionId)
 
-      evictedMemberIds.add(row.id)
-
-      if (row._lineage_root_id) {
-        evictedMemberIds.add(row._lineage_root_id)
-      }
-
-      return false
-    }
-    const sessions = entry.sessions ? entry.sessions.filter(keepRow) : entry.sessions
-    const shelfSessions = entry.shelfSessions ? entry.shelfSessions.filter(keepRow) : entry.shelfSessions
-    const sessionIds = entry.sessionIds.filter(id => !evictedMemberIds.has(id))
-    const idRemoved = sessionIds.length !== entry.sessionIds.length
-    const changed =
-      (entry.sessions !== null && sessions?.length !== entry.sessions.length) ||
-      (entry.shelfSessions !== undefined && shelfSessions?.length !== entry.shelfSessions.length) ||
-      idRemoved
-
-    if (changed) {
-      // Remove stale row copies independently, but decrement `sessionCount` only when
-      // the evicted member was still represented in `entry.sessionIds` (a non-paged
-      // `applyBackendProjectTreeCounts` refresh can already have updated `sessionIds`
-      // and `sessionCount` while retaining stale hydrated rows).
-      const removedCount = idRemoved ? 1 : 0
+    if (nextEntry) {
       removed = true
-      next[key] = {
-        ...entry,
-        ...(entry.shelfSessions !== undefined ? { shelfSessions } : {}),
-        sessionCount: Math.max(0, entry.sessionCount - removedCount),
-        sessionIds,
-        sessions
-      }
+      next[key] = nextEntry
     }
   }
 

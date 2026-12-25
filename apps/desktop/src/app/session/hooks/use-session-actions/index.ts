@@ -6,7 +6,6 @@ import { useCallback, useEffect, useRef } from 'react'
 import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
 import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
-import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import {
@@ -141,6 +140,7 @@ import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot
 import { type FreshSessionDraftOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyFreshDraftWorkspace } from './fresh-draft-workspace'
 import { applyNewSessionTitle } from './new-session-title'
+import { openBranch } from './open-branch'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
   buildNewSessionTileCreate,
@@ -2592,30 +2592,14 @@ export function useSessionActions({
           updateSessionState(branched.session_id, state => ({ ...state, ...runtimeInfo }), routedSessionId)
         }
 
-        // Only take over the main pane when the chat being branched is the one
-        // already open there — branching a background/sidebar session must
-        // not yank the user's current view away from what they're looking at
-        // (the #69750 focus-stealing bug, reintroduced if this fires
-        // unconditionally). resumeSession reuses the runtime warm-cached above
-        // (ensureSessionState/updateSessionState) instead of an extra resume RPC.
-        if (parentStoredId !== null && selectedStoredSessionIdRef.current === parentStoredId) {
-          void navigate(sessionRoute(routedSessionId, sessionRouteOwnerForWindow(ownerRoute)), { replace: true })
-          await resumeSession(routedSessionId, false, ownerRoute)
-        } else {
-          // Carry the exact owner onto the tile: its persisted ownerRoute is
-          // what pins the owning backend's socket in the gateway keep-set
-          // (openTileGatewayScopes) for the tile's whole lifetime. Without it
-          // a remote-owned branch child's tile pinned nothing, the pruner
-          // closed the owner socket, the backend reaped the draft runtime,
-          // and the tile looped resume→reclaim until the storm breaker
-          // latched "Couldn't open this session".
-          openSessionTile(routedSessionId, 'center', undefined, null, {
-            ownerRoute,
-            workspaceMode: 'sessions'
-          })
-          patchSessionTile(routedSessionId, { runtimeId: branched.session_id })
-          revealTreePane(`session-tile:${routedSessionId}`)
-        }
+        await openBranch({
+          navigate,
+          ownerRoute,
+          parentInMain: parentStoredId !== null && selectedStoredSessionIdRef.current === parentStoredId,
+          resumeSession,
+          runtimeId: branched.session_id,
+          storedSessionId: routedSessionId
+        })
 
         branchCreateFlightsRef.current.delete(createKey)
         broadcastSessionsChanged()

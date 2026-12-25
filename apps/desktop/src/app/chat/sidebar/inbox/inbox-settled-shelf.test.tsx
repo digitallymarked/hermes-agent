@@ -8,13 +8,14 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $sessionsChangeTick } from '@/store/live-sync'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects } from '@/store/portal-projects'
 import { $profiles } from '@/store/profile'
 import { $gatewayState, $sessions, $sessionsLoading } from '@/store/session'
-import { $settledSessions, $settledShelfOpen } from '@/store/session-settled'
+import { $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -53,7 +54,7 @@ async function api({ body, method, path }: ApiRequest) {
       settledOnServer[body.settled ? 'add' : 'delete'](id)
     }
 
-    return { ok: true }
+    return { settled_at: body?.settled ? 200 : null, settled_changed: true }
   }
 
   if (url.searchParams.get('settled') === 'only') {
@@ -117,6 +118,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setSidebarAgentHidden({ connectionId: 'local', profile: 'default' }, false)
   vi.useRealTimers()
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
@@ -226,6 +228,32 @@ it('settling a chat moves it to the shelf, and Undo brings it back', async () =>
     ['one', true],
     ['one', false]
   ])
+})
+
+it('the list says that there are no chats only where there are none: not over settled ones, nor for those of a hidden agent', () => {
+  const nothing = () => document.querySelector('.portal-inbox-scroll .portal-sidebar-empty')?.textContent
+  $gatewayState.set('idle')
+  $sessions.set([])
+  $settledSessions.set([{ ...chats[0], settled_at: 200 }])
+  mount()
+  expect(nothing()).toBeUndefined()
+
+  // Past what the shelf has read.
+  act(() => {
+    $settledSessions.set([])
+    $settledHasMore.set(true)
+  })
+  expect(nothing()).toBeUndefined()
+
+  act(() => $settledHasMore.set(false))
+  expect(nothing()).toBe('No sessions yet')
+
+  act(() => {
+    setSidebarAgentHidden({ connectionId: 'local', profile: 'default' }, true)
+    $sessions.set(chats)
+  })
+  expect(open().queryByText('Fix the header')).toBeNull()
+  expect(nothing()).toBeUndefined()
 })
 
 it("a settled chat does not hide another agent's chat with the same id", async () => {

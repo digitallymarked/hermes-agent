@@ -7,6 +7,7 @@ import {
   normalizeChangeConnectionId,
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
+import { $inboxShowing } from '@/store/chat-inbox'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   beginDeltaFenceRead,
@@ -37,6 +38,7 @@ import {
   tombstoneLifecycleChanged,
   tombstoneRowIds
 } from '@/store/session-removal'
+import { isSettledRow } from '@/store/session-settled'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
@@ -319,7 +321,9 @@ function normalizePatchedRow(
     last_read_at?: null | number
   }
   const profile = normalizeChangeProfile(fetched.profile || owner.profile)
-  const fallbackLastActive = resolvePatchedLastActive(raw, existing)
+  // Of a settled chat the gateway's own time holds: a later one here is this computer's, whose clock runs ahead.
+  const settled = $inboxShowing.get() && isSettledRow(fetched)
+  const fallbackLastActive = resolvePatchedLastActive(raw, settled ? undefined : existing)
   const isActive =
     fetched.is_active !== undefined
       ? Boolean(fetched.is_active)
@@ -439,7 +443,12 @@ function patchProjectCaches(
   allow: AllowedDeltaTargets,
   activeConnectionId: null | string
 ): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
-  const portal = patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
+  const portal = patchPortalProjectSessionRow(
+    owner,
+    row,
+    allow.isPortalProjectCurrent,
+    $inboxShowing.get() && isSettledRow(row)
+  )
   // Match `fetchScopeFor`: pin local secondary refreshes explicitly to `'local'`
   // when a registry connection is active so a remote primary never serves them.
   const routedConnectionId = owner.connectionId ?? (activeConnectionId ? 'local' : null)

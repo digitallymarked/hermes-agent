@@ -714,6 +714,22 @@ it('the chats of a project’s own page pass the filters that all the others do'
   expect(more()).toBeNull()
 })
 
+it.each([
+  { id: 'Old order', what: 'that the sidebar has loaded as well' },
+  { id: 'compressed', what: 'compressed since the page was read' }
+])('a chat on the project’s own page $what is one row, by the id it has now', async ({ id }) => {
+  gateway.request.mockResolvedValue(page('Shop', chat('Old order', 40), chat('Older order', 30)))
+  give([project('Shop', { backend: true })], { [id]: 'Shop' })
+  mount()
+  choose('Shop')
+  await waitFor(() => expect(titles()).toEqual(['Old order', 'Older order']))
+
+  // The page names this computer's gateway on each row, the list on none.
+  act(() => $sessions.set([{ ...chat('Old order', 90), _lineage_root_id: 'Old order', id }]))
+  expect(titles()).toEqual(['Old order', 'Older order'])
+  expect(document.querySelector(`[data-session-key*="${id}"]`)).toBeTruthy()
+})
+
 it('Archived does not wait for a page of the project’s open chats', async () => {
   leaveUnanswered()
   give([project('Shop', { backend: true })])

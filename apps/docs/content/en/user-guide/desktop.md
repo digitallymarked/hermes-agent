@@ -62,11 +62,15 @@ stays visible when sessions are hidden. Sessions appear only in Chats; other glo
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
 The chat sidebar starts as one list of every agent's chats, labelled with their projects: pinned chats,
-chats that need your input, ones that finished or failed and that you have not opened since, the others
-by recent activity, running ones, then what you settled and your agents. One chat is open at a time. For a
-list per agent, with chat tabs, turn off **Settings → Appearance → One list of chats**; what follows about
-Pinned and agents describes that list. It has no Settle, and what you settled is listed there like any other
-chat or project until you turn the one list on again.
+chats that need your input, unread ones whose last turn finished or failed, the others by recent activity,
+running ones, then what you settled and your agents. A turn that ran while the app was closed counts too, as
+long as its gateway still tells how it ended; other unread chats, and messaging ones, stay among the others.
+One chat is open at a time: one you open from the list, the command palette, a notification or a link takes
+the place of the open one, whose turn goes on, and Back returns to it.
+
+For a list per agent, with chat tabs, turn off **Settings → Appearance → One list of chats**; what follows
+about Pinned and agents describes that list. It has no Settle, and what you settled is listed there like any
+other chat or project until you turn the one list on again. Chat tabs you had open before are there again too.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
@@ -349,6 +353,8 @@ With **Group by → Projects**, each project row previews its three most recent 
 
 To reorder projects, drag a project row onto another, or use **Move up** / **Move down** in the project's menu. The order is saved per agent.
 
+In the redesigned interface, project rows and their menu are in the sidebar only as a [list per agent](#agent-workspace): that is where you reorder a project, change its color and icon (**Appearance**), share it (**Share with agents…**) or delete it. One list of chats, the default, has none of these: turn **Settings → Appearance → One list of chats** off for them.
+
 #### Choosing a model
 
 The model picker lives in the **composer**, just left of the microphone. Click it to switch the model; hover a model row for its options (thinking, effort, fast). Next to it, a **reasoning pill** shows the active model's effort level (`Med`, `High`, …) and opens the same options directly, so you can change effort without finding the model's row. The pill is hidden for models whose catalog reports no reasoning control. When the route clamps a Hermes-internal step (`ultra` is sent as the route's strongest level, e.g. `max`), the pill shows both ends (`Ultra→Max`) and its tooltip spells out the same wording as the CLI, `Ultra (sends Max on this route)`, so the level you see is the level that is sent. When the gateway flags a switch as risky (a large cached context, an expensive model, a data-training tier), the app asks first in a dialog: **Switch anyway** applies it, **Keep current model** (or Esc) leaves everything as it was.
@@ -391,7 +397,7 @@ The **Artifacts** view collects what your sessions generate — **images, files,
 
 The app is built for working on several things at once:
 
-- **Tabs** — **Cmd/Ctrl+T** opens a new session tab; **Ctrl+Tab** / **Ctrl+Shift+Tab** cycle sessions, and **Ctrl+1…9** jump to a recent session by position. **Cmd/Ctrl+W** closes the focused tab — except over an interactive terminal, where it keeps its shell meaning (word erase) — and **Cmd/Ctrl+Shift+T** reopens the last closed one.
+- **Tabs** — **Cmd/Ctrl+T** opens a new session tab; **Ctrl+Tab** / **Ctrl+Shift+Tab** cycle sessions, and **Ctrl+1…9** jump to a recent session by position. **Cmd/Ctrl+W** closes the focused tab — except over an interactive terminal, where it keeps its shell meaning (word erase) — and **Cmd/Ctrl+Shift+T** reopens the last closed one. With one list of chats, the [default sidebar](#agent-workspace), chats have no tabs unless you split the chat area: **Cmd/Ctrl+T** starts a new chat in place of the open one, and **Cmd/Ctrl+W** leaves a blank one there.
 - **Multiple windows** — **Cmd/Ctrl+Shift+N** opens a new window, and any session can be popped out via its context menu (**New window**) or from the command palette. A popped-out window renders that single chat without the global sidebar — handy for parking a long-running session on another monitor. Live agent output streams into every window showing the session.
 - **Panes** — **Cmd/Ctrl+B** toggles the left sidebar, **Cmd/Ctrl+J** the right one, and **Cmd/Ctrl+\\** swaps which side the sidebars sit on.
 
@@ -446,7 +452,7 @@ While delegated workers are live, a **Subagents** frame appears above the compos
 For sessions running inside a Git repository, the app has a built-in source-control surface:
 
 - **Review pane** — **Cmd/Ctrl+G** toggles the working-tree review pane: branch and ahead/behind status, changed files (list or tree view), and diffs scoped to **Uncommitted**, **Branch**, or **Last turn** (just what the agent changed in its most recent turn). Stage/unstage files, revert changes, write a commit message (or **Generate commit message**), then **Commit** or **Commit & Push** — and **Create PR** via the GitHub CLI (`gh`), or hand the whole thing to the agent with **Ask Hermes to open PR**. You can also create and switch branches from here. The **Last turn** scope shows everything changed since the most recent turn in this repo began (including any commits the agent made mid-turn); it is empty until a turn has run here. The **Branch** and **Last turn** scopes are read-only — stage, revert, and commit only apply to uncommitted changes.
-- **Worktrees** — **Cmd/Ctrl+Shift+B** (or **New worktree** on a project in the sidebar) creates a Git worktree on a new branch so an agent can work on a parallel copy of the repo without touching your checkout. Worktrees show up as their own lanes under the project; removing one offers to delete the worktree directory (the branch stays) or just hide the lane and leave it on disk, with a force option when it has uncommitted changes. A chat also **follows the agent**: when you ask it to make a worktree and work in it, the chat moves to that lane at the end of the turn and the sidebar re-scopes with it. Only a workspace you deliberately switched the chat to (the folder picker, or a project switch) stays put.
+- **Worktrees** — **Cmd/Ctrl+Shift+B** (or **New worktree** on a project in the sidebar) creates a Git worktree on a new branch so an agent can work on a parallel copy of the repo without touching your checkout. Worktrees show up as their own lanes under the project; removing one offers to delete the worktree directory (the branch stays) or just hide the lane and leave it on disk, with a force option when it has uncommitted changes. A chat also **follows the agent**: when you ask it to make a worktree and work in it, the chat moves to that lane at the end of the turn and the sidebar re-scopes with it. Only a workspace you deliberately switched the chat to (the folder picker, or a project switch) stays put. **New worktree** on a project and the lanes are in the classic sidebar. In the redesigned interface use the shortcut; as a [list per agent](#agent-workspace), its sidebar tags each chat with its branch once a project's chats are in two or more worktrees, and one list of chats, the default, shows no worktrees.
 
 ### Memory Graph
 
@@ -629,6 +635,8 @@ Agents you don't use can be tucked away:
   from chat list**. Hidden agents collapse into a **Hidden agents** drawer at
   the bottom of the **Agents** section (with an attention dot if an approval,
   prompt, or routine needs you); expand it and click **Show** to restore one.
+  Both are in the sidebar as a list per agent. With one list of chats, the
+  default, hide and show an agent from **⋯** on its own page.
 - **Classic Bots tab:** right-click an agent row → **Hide**. Hidden agents leave
   the roster but keep working — @mentions still resolve and group-chat
   membership is untouched. An eye toggle appears in the Bots header whenever at

@@ -19,6 +19,7 @@ import { $freshSessionRequest, $newChatProfile, $profiles } from '@/store/profil
 import { $projects } from '@/store/projects'
 import { $freshDraftReady, $gatewayState, $messagingSessions, $sessions, $sessionsLoading } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
+import { currentUserSessionOpen } from '@/store/session-open-intent'
 import { $lastSettleUndo, $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
 import {
   $sessionTiles,
@@ -110,7 +111,7 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
       throw new Error(refusal)
     }
 
-    return { ok: true }
+    return { settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
   }
 
   if (url.pathname === '/api/sessions/search') {
@@ -363,6 +364,13 @@ it('has no devices, group chats or agent cards, and keeps Agents folded under Se
 
   expect(document.querySelector('[data-slot="gateway-group"], [data-slot="agent-heading"]')).toBeNull()
   expect(region('Agents')!.querySelector('[aria-expanded]')?.getAttribute('aria-expanded')).toBe('false')
+})
+
+it('a row’s menu offers no new tab, which nothing here would show', async () => {
+  mount()
+  fireEvent.contextMenu(screen.getByText('Plan the trip'))
+  expect(await screen.findByRole('menuitem', { name: 'Settle' })).toBeTruthy()
+  expect(screen.queryByRole('menuitem', { name: /new tab/i })).toBeNull()
 })
 
 it('the second click of a double click does not settle the chat that moved up', async () => {
@@ -1686,13 +1694,14 @@ it('offers no Settle and no picking for the chats of a gateway that cannot settl
   expect(items.filter(label => label === 'Settle' || label === 'Select')).toEqual([])
 })
 
-it('the chats of a gateway that cannot settle keep their own clicks: Cmd opens a tab, a plain one lets the selection go', () => {
+it('the chats of a gateway that cannot settle keep their own clicks: Cmd opens one, a plain one lets the selection go too', () => {
   $sessions.set([...chats.slice(0, 3), fromOldGateway(chats[3])])
   mount()
   click('Plan the trip')
 
+  const opened = currentUserSessionOpen()
   click('Compare engines')
-  expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['research'])
+  expect([currentUserSessionOpen() - opened, $sessionTiles.get()]).toEqual([1, []])
   expect(picked()).toEqual(['Plan the trip'])
 
   click('Compare engines', {})

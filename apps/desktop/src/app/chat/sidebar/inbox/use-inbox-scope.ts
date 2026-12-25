@@ -35,11 +35,12 @@ export function useInboxScope(sidebar: InboxSidebarLists, shown: ReturnType<type
   }
 
   // A search reads the project's chats for itself, and none on its pages is archived.
-  const paged = searching || sidebar.showArchived ? null : shown
+  const resting = !searching && !sidebar.showArchived
+  const paged = resting ? shown : null
   const opening = Boolean(paged?.opening)
   const failed = Boolean(paged?.failed)
-  // Its settled chats are on the shelf, or past what that has read.
-  const shelved = !filtering && Boolean(paged) && (settled.some(inScope) || (allSettled && settledHasMore))
+  // The settled chats are on the shelf, or past what that has read.
+  const shelved = resting && !filtering && (settled.some(inScope) || ((!shown || allSettled) && settledHasMore))
 
   return {
     allSettled,

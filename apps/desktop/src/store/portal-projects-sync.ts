@@ -25,6 +25,7 @@ import {
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
+import { portalSettleEpoch } from '@/store/portal-project-delta'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
   $portalAgentProjects,
@@ -99,17 +100,17 @@ import {
   tombstoneRowIds
 } from '@/store/session-removal'
 
-/** A project read also answers for one kind of sidebar alone, as only the Inbox's leave settled chats out: one sent
- *  before they changed places is not joined, and its answer is dropped. */
+/** A project read also answers for one kind of sidebar alone, as only the Inbox's leave settled chats out, and for the
+ *  chats settled when it was sent: one from before either changed is not joined, and its answer is dropped. */
 const capturePortalSyncEpoch = (owner: AgentSidebarOwner) => ({
   ...captureOwnerSyncEpoch(owner),
-  inbox: $inboxShowing.get()
+  settled: $inboxShowing.get() && portalSettleEpoch(owner)
 })
 
 type PortalSyncEpoch = ReturnType<typeof capturePortalSyncEpoch>
 
 const isPortalSyncCurrent = (owner: AgentSidebarOwner, epoch: PortalSyncEpoch): boolean =>
-  epoch.inbox === $inboxShowing.get() && isOwnerSyncCurrent(owner, epoch)
+  epoch.settled === ($inboxShowing.get() && portalSettleEpoch(owner)) && isOwnerSyncCurrent(owner, epoch)
 
 interface InFlightPortalJob {
   epoch: PortalSyncEpoch

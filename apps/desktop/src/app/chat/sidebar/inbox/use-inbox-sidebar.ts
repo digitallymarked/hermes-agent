@@ -1,10 +1,15 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, useMemo } from 'react'
+import { type ComponentProps, useCallback, useMemo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
+import { useStoreSelector } from '@/lib/use-session-slice'
+import { $hiddenSidebarAgents } from '@/store/agent-sidebar-preferences'
+import { $connectionsAlike, $fleetRoster } from '@/store/fleet-roster'
 import { forgetRowOutcome } from '@/store/inbox-outcomes'
 import { $pinnedSessionIds, setPinnedSessionOrder } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { $selectedStoredSessionId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import {
   $settledSessionKeys,
@@ -17,13 +22,47 @@ import {
 
 import type { ChatSidebar } from '../index'
 import { sessionRowKey } from '../simplified-session-identity'
+import { oneRowPerChat } from '../simplified-session-model'
 import { useAgentSidebar } from '../use-agent-sidebar'
+import { useGatewayCopies } from '../use-gateway-copies'
+import { agentKey, sessionAgentKey, useSimplifiedOwner } from '../use-simplified-agents'
 
 import { reopenPicked, settleChat } from './settle-actions'
 import { useSettleCopy } from './settle-copy'
 import type { useShownProjects } from './use-inbox-projects'
 
 export type InboxSidebarLists = ReturnType<typeof useInboxSidebar>
+
+/** The Inbox is one flat list across machines, so all of it goes by `oneRowPerChat`. Of a chat that neither the
+ *  window's own connection nor an open tile decides, the copy stands whose agent the list of agents has: its projects
+ *  are the ones that are read. */
+function useOnePerChat() {
+  // The lists name no connection for this computer's own gateway, where a project's pages do.
+  const owner = useSimplifiedOwner() ?? LOCAL_CONNECTION_ID
+  const agents = useStore($fleetRoster)?.agents
+  const hiddenAgents = useStore($hiddenSidebarAgents)
+  const savedTwice = useStore($connectionsAlike).size > 0
+  // With one row to every chat, opening one changes none of them.
+  const selectedId = useStoreSelector($selectedStoredSessionId, id => (savedTwice ? id : null))
+  const gateway = useGatewayCopies(selectedId)
+
+  return useCallback(
+    (rows: readonly SessionInfo[]) => {
+      const listed = new Set(agents?.map(agentKey))
+
+      return oneRowPerChat(
+        rows,
+        {
+          ...gateway,
+          hidden: row => hiddenAgents.includes(sessionAgentKey(row, owner)),
+          listed: row => listed.has(sessionAgentKey(row, owner))
+        },
+        owner
+      )
+    },
+    [agents, gateway, hiddenAgents, owner]
+  )
+}
 
 /** The lists and writes of the sidebar by agent, and what the Inbox adds to them: settled chats wait on a shelf
  *  of their own, a row settles or reopens its chat, and a search pages through the whole history. Narrowed to a
@@ -33,17 +72,24 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, shown
   const shelved = useStore($shelvedSessions)
   const removed = useStore($removedSessionIds)
   const copy = useSettleCopy()
+  const onePerChat = useOnePerChat()
+  const onShelf = useMemo(
+    () => shelved.filter(row => !removed.has(row.id) && !removed.has(sessionRowKey(row))),
+    [removed, shelved]
+  )
   const sidebar = useAgentSidebar(props, {
+    onePerChat,
     projectRows: shown?.rows,
     searchPaging: { owners: shown?.copies.map(({ owner }) => owner) },
+    settled: onShelf,
     settledKeys
   })
-  const { query, rows, search, setPinned, shared, t } = sidebar
+  const { all, query, rows, search, setPinned, shared, t } = sidebar
   const searching = Boolean(query.trim())
 
   const settled = useMemo(
-    () => shelved.filter(row => !removed.has(row.id) && !removed.has(sessionRowKey(row))),
-    [removed, shelved]
+    () => onePerChat([...onShelf, ...all]).filter(row => settledKeys.has(settledKey(row))),
+    [all, onePerChat, onShelf, settledKeys]
   )
 
   // A search finds settled chats older than the ones the shelf has read.

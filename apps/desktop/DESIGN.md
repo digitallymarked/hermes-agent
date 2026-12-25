@@ -397,10 +397,22 @@ into another pane without deleting conversations. The last chat pane stays open.
 
 The one list of chats (`app/chat/sidebar/inbox/`) runs Pinned, Needs input, Finished, the other chats under day
 headings, Working, Settled, Agents. Each chat is in one of them, and a section without a chat is not there.
-Finished holds the chats whose turn has ended, well or not, until they are read, each with its Finished or Failed
-label, by which the two are told apart. Opening a chat moves nothing under the pointer: while it is open it keeps
-its label and its place in Finished, and it goes to its place among the others once the reader goes on. A row that
-leaves its place by its own Settle hands the keyboard to the chat after it, whichever section that is in.
+Finished holds the unread chats whose last turn has ended, well or not, each with its Finished or Failed label, by
+which the two are told apart. The gateway's word on that turn is enough where no window here saw it run; a chat that
+is only unread, and a messaging one, stay among the others. Opening a chat moves nothing under the pointer: while it
+is open it keeps its label and its place in Finished, and it goes to its place among the others once the reader goes
+on. A row that leaves its place by its own Settle hands the keyboard to the chat after it, whichever section that is
+in. A chat that changes section by itself, because its turn starts, ends or asks something, keeps the focus that the
+keyboard put on it; what a click left there is let go. "No chats yet" is said only where there is none: not over
+settled chats, nor for those of hidden agents.
+
+With that list one chat is open at a time. One opened from the command palette, a notification or a link takes the
+place of the open one as a click in the list does: the open one's turn goes on, and Back returns to it. So does a new
+branch, and a chat that ⌘⇧T brings back. ⌘T is New chat, a new chat in a folder starts in that place too, ⌘W leaves a
+blank one, and a row's menu offers no new tab. Bot and group chats open as they do without it. Tabs from before the
+list are neither shown nor closed. None comes up by itself when the chat over it closes or the layout is reset, nor by
+⌃Tab or a number key, which still reach a page in the same column. They are there again once the list is turned off. A
+split canvas has its tab strips and behaves as above.
 
 In that list several chats can be picked to settle or reopen together:
 ⌘/Ctrl-click, Shift-click for a range, or Select in a row's menu, after which plain clicks and taps pick.

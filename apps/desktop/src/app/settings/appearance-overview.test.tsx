@@ -189,13 +189,13 @@ describe('Appearance overview one list of chats', () => {
 
     expect($inboxSidebar.get()).toBe(false)
     expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v2')).toBe('false')
+    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v1')).toBe('false')
 
     fireEvent.click(toggle)
 
     expect($inboxSidebar.get()).toBe(true)
     expect(toggle.getAttribute('aria-checked')).toBe('true')
-    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v2')).toBe('true')
+    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v1')).toBe('true')
   })
 
   it('shows what the config turned off, and switching it on outlasts that config', () => {

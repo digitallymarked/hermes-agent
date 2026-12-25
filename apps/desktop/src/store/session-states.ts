@@ -2675,7 +2675,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
  *  was, then focus it. Adoption alone is silent (won't steal the active tab),
  *  so a tile restore fronts its pane explicitly. Skips tiles that are live
  *  again (reopened / now the primary). */
-export function reopenLastClosedTile(): void {
+export function reopenLastClosedTile(open = openSessionTile): void {
   reopenLastClosedTab(tile => {
     const { storedSessionId } = tile
 
@@ -2686,7 +2686,7 @@ export function reopenLastClosedTile(): void {
       return false
     }
 
-    openSessionTile(storedSessionId, tile.dir, tile.anchor, tile.before, {
+    open(storedSessionId, tile.dir, tile.anchor, tile.before, {
       workspaceMode: tile.workspaceMode ?? 'sessions',
       workspaceOwnerKey: tile.workspaceOwnerKey,
       workspaceTabTitle: tile.workspaceTabTitle,

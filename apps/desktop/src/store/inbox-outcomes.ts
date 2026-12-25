@@ -2,21 +2,24 @@
  * How the last turn of a chat ended, for the Inbox to say so until the user has read it.
  *
  * Only the gateway's word counts: its end-of-turn event, or the outcome `session.active_list` reports for a
- * turn this window saw running and missed the end of. A chat that merely stopped being busy (a dropped
- * socket, a reload) proves nothing, and old unread chats never gain a label they did not earn.
+ * turn this window saw running and missed the end of, or that no window here saw at all while its chat is
+ * unread. A chat that merely stopped being busy (a dropped socket, a reload), or is only unread, proves nothing.
  *
  * Stored ids are unique only within one gateway and profile, so a record is kept per owner, under the
  * chat's lineage root: compression changes the id, not the chat.
  */
 import { atom, computed } from 'nanostores'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import { sessionOwnerKey } from '@/app/chat/sidebar/simplified-session-identity'
 import { persistentAtom } from '@/lib/persisted'
+import { isMessagingSource } from '@/lib/session-source'
 import { readJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { AgentSidebarOwner } from './agent-sidebar-preferences'
 import { $inboxShowing } from './chat-inbox'
+import { connectionsAlike } from './fleet-roster'
 import { $activeGatewayProfile } from './profile'
 import {
   $lastReadAtBySessionId,
@@ -32,6 +35,7 @@ import { $userSessionOpenRevision } from './session-open-intent'
 import type { SessionOwnerScope } from './session-request-router'
 import { $workingSessionIds, knownOwnerForSession, runtimeSessionOwner } from './session-states'
 import { isMessagingCompletion } from './session-unread'
+import { $unreadWriteGuard, guardedUnread } from './session-unread-remote'
 
 export type InboxOutcomeKind = 'failed' | 'finished'
 
@@ -60,8 +64,15 @@ const MAX_OUTCOMES = 200
 
 export const $inboxOutcomes = persistentAtom<InboxOutcomes>(STORAGE_KEY, {})
 
+/** The connections that list this chat: its own, and where its gateway is saved twice the other one. */
+const connectionsOf = (row: SessionInfo) => connectionsAlike(row.connection_id || ambientOwnerConnectionId())
+
 const rowKeys = (row: SessionInfo): string[] =>
-  [row.id, row._lineage_root_id, ...(row._lineage_ids ?? [])].flatMap(id => (id ? [sessionOwnerKey(row, id)] : []))
+  connectionsOf(row).flatMap(connection_id =>
+    [row.id, row._lineage_root_id, ...(row._lineage_ids ?? [])].flatMap(id =>
+      id ? [sessionOwnerKey({ ...row, connection_id }, id)] : []
+    )
+  )
 
 function newest(outcomes: InboxOutcomes, keys: readonly string[]): InboxOutcome | undefined {
   return keys.flatMap(key => outcomes[key] ?? []).sort((a, b) => b.at - a.at)[0]
@@ -98,22 +109,27 @@ interface Place {
   keys: string[]
 }
 
-function locate(id: string, owner: SessionOwnerScope): Place {
-  const rows = ownerLookupSessionRows().filter(row => sessionMatchesStoredId(row, id))
-
-  const named = owner
+/** A chat as a row names it: by its owner, where that is known. */
+const named = (id: string, owner: SessionOwnerScope) =>
+  owner
     ? typeof owner === 'string'
       ? { id, profile: owner }
       : { connection_id: owner.connectionId, id, profile: owner.targetProfile || owner.profile }
     : null
 
+function locate(id: string, owner: SessionOwnerScope): Place {
+  const rows = ownerLookupSessionRows().filter(row => sessionMatchesStoredId(row, id))
+
   // With no proven owner, the one agent that lists the chat has it; between several, the agent in view.
   const lone = new Set(rows.map(row => sessionOwnerKey(row, id))).size === 1 ? rows[0] : null
-  const mine = sessionOwnerKey(named ?? lone ?? { id, profile: $activeGatewayProfile.get() }, id)
+  const mine = sessionOwnerKey(named(id, owner) ?? lone ?? { id, profile: $activeGatewayProfile.get() }, id)
   const row = rows.find(candidate => sessionOwnerKey(candidate, id) === mine)
 
   return row
-    ? { key: sessionOwnerKey(row, sessionPinId(row)), keys: [...rowKeys(row), mine] }
+    ? {
+        key: sessionOwnerKey({ ...row, connection_id: connectionsOf(row)[0] }, sessionPinId(row)),
+        keys: [...rowKeys(row), mine]
+      }
     : { key: mine, keys: [mine] }
 }
 
@@ -188,24 +204,74 @@ export function noteTurnEnded(end: Turn & { kind: InboxOutcomeKind | null }): vo
   })
 }
 
-/** `session.active_list` names the last turn of an idle chat. News only for a turn seen running before. */
-export function noteTurnMissed(missed: Turn & { outcome: null | string | undefined }): void {
-  const { outcome, runtimeId, storedSessionId, turn } = missed
-  const isNews = (known?: InboxOutcome) =>
-    known?.session === runtimeId && turn !== undefined && turn > (known.turn ?? turn)
+/** A turn that the poll says is over, with the label for it. */
+type PolledEnd = Turn & { kind: InboxOutcomeKind; turn: number }
 
-  // The poll names every idle chat, so the few records are asked before the chat is looked up.
-  if (
-    !outcome ||
-    !Object.values($inboxOutcomes.get()).some(isNews) ||
-    !isNews(newest($inboxOutcomes.get(), placeOf(missed).keys))
-  ) {
+/** The last one of each idle chat, by `sessionOwnerKey`. The poll can come before the list that says which chats are
+ *  unread, and waits here for it. */
+const polledEnds = new Map<string, PolledEnd>()
+
+/** `session.active_list` names the last turn of an idle chat. That is news for one seen running before; for the
+ *  others `labelUnread` tells. */
+export function noteTurnMissed(missed: Turn & { outcome: null | string | undefined }): void {
+  const { outcome, owner, runtimeId, storedSessionId, turn } = missed
+
+  if (!outcome || turn === undefined || !$inboxShowing.get()) {
     return
   }
 
-  // A messaging chat's reply went to its own app, so nobody is owed a label here.
-  const told = outcome !== 'interrupted' && !isMessagingCompletion(storedSessionId)
-  noteTurnEnded({ ...missed, kind: told ? (outcome === 'failed' ? 'failed' : 'finished') : null })
+  const kind = outcome === 'interrupted' ? null : outcome === 'failed' ? 'failed' : 'finished'
+  const chat = named(storedSessionId, owner)
+  const key = chat && sessionOwnerKey(chat, storedSessionId)
+
+  if (key && kind) {
+    polledEnds.set(key, { kind, owner, runtimeId, storedSessionId, turn })
+  } else if (key) {
+    polledEnds.delete(key)
+  }
+
+  const isNews = (known?: InboxOutcome) => known?.session === runtimeId && turn > (known.turn ?? turn)
+
+  // The poll names every idle chat, so the few records are asked before the chat is looked up.
+  if (Object.values($inboxOutcomes.get()).some(isNews) && isNews(newest($inboxOutcomes.get(), placeOf(missed).keys))) {
+    // A messaging chat's reply went to its own app, so nobody is owed a label here.
+    noteTurnEnded({ ...missed, kind: isMessagingCompletion(storedSessionId) ? null : kind })
+  }
+}
+
+function isUnread(row: SessionInfo): boolean {
+  const write = $unreadWriteGuard.get().get(row.id)
+
+  // A mark on its way can still be refused.
+  return (
+    !write?.pending &&
+    (guardedUnread(row, write) || $unreadFinishedSessionIds.get().some(id => sessionMatchesStoredId(row, id)))
+  )
+}
+
+/** Label the unread chats whose last turn the gateway says is over and nothing here has an account of: it ran while
+ *  the app was closed, or for another one. */
+export function labelUnread(): void {
+  if (polledEnds.size === 0) {
+    return
+  }
+
+  for (const row of $sessions.get()) {
+    if (!isUnread(row) || isMessagingSource(row.source)) {
+      continue
+    }
+
+    const keys = rowKeys(row)
+    const [end] = keys.flatMap(key => polledEnds.get(key) ?? []).sort((a, b) => b.turn - a.turn)
+    const known = newest($inboxOutcomes.get(), keys)
+
+    // It had its label then, or was read.
+    const accounted = end && known?.session === end.runtimeId && end.turn <= (known.turn ?? end.turn)
+
+    if (end && !accounted) {
+      noteTurnEnded(end)
+    }
+  }
 }
 
 /** What every record of one agent starts with: a key is `sessionOwnerKey`'s `[connection, profile, id]`. */
@@ -340,10 +406,13 @@ export function watchInboxOutcomes(): () => void {
       unread = next
       // Coming on screen drops the unread mark even in a window nobody is looking at.
       gone.filter(id => document.hasFocus() || id !== $focusedStoredSessionId.get()).forEach(id => read(id))
+      labelUnread()
     }),
+    $sessions.listen(labelUnread),
     // The user opened the chat, which comes on screen a few frames later.
     $userSessionOpenRevision.listen(() => justTaken && $kept.set(justTaken)),
-    () => $kept.set(null)
+    () => $kept.set(null),
+    () => polledEnds.clear()
   ]
 
   window.addEventListener('focus', readOpenChat)

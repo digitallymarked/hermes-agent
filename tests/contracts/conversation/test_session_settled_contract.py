@@ -242,6 +242,35 @@ def test_each_settled_view_counts_the_chats_it_lists(store, edit):
     assert len(_settled_page(store, limit=1)) == 1
 
 
+def test_a_chat_with_no_trusted_time_left_is_listed_and_counted_as_its_receipt_says(backend, scope_a, store, edit):
+    def blank(sid, **fields):
+        store.sessions.create(NewSession(session_id=SessionId(sid), source="desktop", **fields))
+
+    for sid in ("whole", "early", "late", "root"):
+        blank(sid)
+    store.sessions.end(SessionId("root"), END_REASON_COMPRESSION)
+    blank("tip", parent_session_id=SessionId("root"))
+    edit("early", settled=True)
+    # Outside the trusted epoch window: what a damaged page leaves in a cell.
+    for sid in ("early", "late", "root", "tip"):
+        backend.scope_store(scope_a)["sessions"][sid].update(last_activity_at=5e246, started_at=5e246)
+
+    for sid in ("late", "tip"):
+        receipt = edit(sid, settled=True)
+        assert (receipt["settled"], receipt["settled_changed"]) == (True, True)
+        assert receipt["settled_at"] <= time.time()
+
+    damaged = {"early", "late", "tip"}
+    for settled, chats in (("only", damaged), ("exclude", {"whole"}), ("include", damaged | {"whole"})):
+        # CONTRACT: nothing says that the chat was active after its mark, so it is settled, and in no other view.
+        assert _listed(store, settled) == chats
+        assert store.sessions.count_sessions(SessionCountQuery(settled=settled, exclude_children=True)) == len(chats)
+
+    for sid in damaged:
+        assert edit(sid, settled=False)["settled_changed"] is True
+    assert _listed(store, "exclude") == damaged | {"whole"}
+
+
 def test_reading_a_settled_chat_keeps_it_settled(store, edit):
     _chat(store, "done")
     stamp = _settle_in_turn(store, edit, "done")

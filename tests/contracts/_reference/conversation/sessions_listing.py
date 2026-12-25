@@ -335,7 +335,7 @@ class SessionListingMixin:
     def _settled_matches(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: Any) -> bool:
         if query.settled == "include":
             return True
-        last_active = self._effective_last_active(scope, table, row) or row["started_at"]
+        last_active = self._effective_last_active(scope, table, row) or 0.0
         settled = row.get("settled_at") is not None and not row["pinned"] and last_active <= row["settled_at"]
         return settled == (query.settled == "only")
 

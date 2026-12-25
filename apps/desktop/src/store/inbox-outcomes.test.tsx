@@ -213,18 +213,67 @@ describe('a turn that ends while the window is away', () => {
     expect(label()).toBeUndefined()
   })
 
-  it('an outcome already read, or a chat never seen running, gains no label from the poll', () => {
+  it('an outcome already read gains no label from the poll, though the list still has the chat as unread', () => {
     start(5)
     end(5)
     read()
     reload()
+    $sessions.set([chat('s1', { unread: true })])
     snapshot({ status: 'idle', turn: 5, turn_outcome: 'completed' })
     expect(label()).toBeUndefined()
+  })
+})
 
-    rehydrateLiveSessionStatuses({
-      sessions: [{ id: 'old', session_key: 'old', status: 'idle', turn: 9, turn_outcome: 'completed' }]
-    })
-    expect(label(chat('old'))).toBeUndefined()
+describe('a turn that no window here saw run', () => {
+  const tell = (turn_outcome: PolledTurn['turn_outcome']) => () => snapshot({ status: 'idle', turn: 9, turn_outcome })
+  const list = (row: object) => () => $sessions.set([chat('s1', row)])
+  // More messages than were seen here: the list alone does not say so (store/session-unread.ts).
+  const count = () => $unreadFinishedSessionIds.set(['s1'])
+
+  it.each([
+    ['completed', 'finished'],
+    ['failed', 'failed'],
+    ['interrupted', undefined]
+  ] as const)('%s leaves an unread chat as %s, whichever is known first and however that is known', (outcome, kind) => {
+    for (const steps of [
+      [tell(outcome), list({ unread: true })],
+      [list({ unread: true }), tell(outcome)],
+      [tell(outcome), count],
+      [count, tell(outcome)]
+    ]) {
+      $inboxOutcomes.set({})
+      $unreadFinishedSessionIds.set([])
+      $sessions.set([chat('s1')])
+      reload()
+      steps.forEach(step => step())
+      expect(label()).toBe(kind)
+    }
+  })
+
+  it('has its label taken by reading like any other, and not given again by the next poll', () => {
+    list({ unread: true })()
+    tell('completed')()
+    setSelectedStoredSessionId('s1')
+    expect([label(), rowOutcome($shownOutcomes.get(), chat('s1'))]).toEqual([undefined, 'finished'])
+
+    setSelectedStoredSessionId(null)
+    tell('completed')()
+    expect(label()).toBeUndefined()
+
+    list({ unread: true })()
+    snapshot({ status: 'idle', turn: 10, turn_outcome: 'failed' })
+    expect(label()).toBe('failed')
+  })
+
+  it.each([
+    ['one that has been read', { unread: false }, tell('completed')],
+    ['a messaging one, whose reply went to its own app', { source: 'telegram', unread: true }, tell('completed')],
+    ['one of whose turn nothing is said', { unread: true }, () => snapshot({ status: 'idle' })],
+    ['one that runs', { unread: true }, () => snapshot({ status: 'working', turn: 9 })]
+  ])('has no label in %s', (_chat, row, told) => {
+    list(row)()
+    told()
+    expect(label()).toBeUndefined()
   })
 })
 

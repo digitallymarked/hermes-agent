@@ -64,6 +64,7 @@ vi.mock('@/store/profile', () => ({
   setShowAllProfiles: () => {}
 }))
 
+import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { closeRightRail } from '@/store/preview'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
@@ -82,6 +83,8 @@ beforeEach(() => {
   vi.stubGlobal('document', { activeElement: null })
   closeRightRail()
   window.localStorage.clear()
+  // The Inbox has no tabs: open-session-inbox.test.tsx.
+  setInboxSidebar(false)
   $selectedStoredSessionId.set(null)
   $activeSessionId.set(null)
   $workspaceIsPage.set(false)
@@ -95,6 +98,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   closeRightRail()
+  $inboxSidebarChoice.set(null)
   window.localStorage.clear()
 })
 

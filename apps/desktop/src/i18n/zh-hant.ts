@@ -48,8 +48,8 @@ export const zhHantOverrides = {
       'nav.forward': '下一頁',
       'composer.voice': '開始 / 停止語音對話',
       'composer.dictate': '開始 / 停止語音聽寫',
-      'session.settle': '完結或重新開啟對話',
-      'session.undoSettle': '復原完結'
+      'session.settle': '將對話標為已處理或重新開啟',
+      'session.undoSettle': '復原「已處理」標記'
     }
   },
   gatewayGroupOpen: {

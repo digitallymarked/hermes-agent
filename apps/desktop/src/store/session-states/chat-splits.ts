@@ -1,5 +1,5 @@
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
+import { $layoutTree, isPaneVisible, treePanesWithPrefix } from '@/components/pane-shell/tree/store'
 
 import { sessionNeedsInput } from '../session-card-wait'
 import { $focusedTreePaneId, TILE_PANE_PREFIX } from '../session-focus'
@@ -64,6 +64,24 @@ export function rememberSessionTileStack(active: string) {
   saveTiles(orderTilesByTree(tree, stacked) ?? stacked)
 }
 
+/** Whether a pane is stacked with main. What docks at one that is not in the tree is, too. */
+export function isStackedWithMain(paneId?: string): boolean {
+  const tree = $layoutTree.get()
+  const zone = tree && paneId ? findGroupOfPane(tree, paneId) : null
+
+  return !zone || zone.panes.includes('workspace')
+}
+
+const isBesideMain = (paneId: string): boolean => isPaneVisible(paneId) && !isStackedWithMain(paneId)
+
+/** Whether a chat is on screen beside the column that main is in. */
+export const isChatSplit = (): boolean =>
+  $sessionTiles.get().some(tile => isBesideMain(`${TILE_PANE_PREFIX}${tile.storedSessionId}`))
+
+/** The same with group chats, which split the canvas for the chat header too (`$portalConversationZones`). */
+export const isCanvasSplit = (): boolean =>
+  isChatSplit() || treePanesWithPrefix('plugin-workspace:hermes-bots:group:').some(isBesideMain)
+
 /** The sidebar owns pointer focus by click time; the remembered chat, not the
  *  hovered strip, is the destination. A single chat strip still spends main. */
 export function focusSidebarSession(storedSessionId: string, scope: SessionTileWorkspaceScope): 'main' | 'tile' | null {
@@ -89,14 +107,7 @@ export function focusSidebarSession(storedSessionId: string, scope: SessionTileW
     return null
   }
 
-  if (
-    main.panes.includes(pane) &&
-    !tiles.some(tile => {
-      const id = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
-
-      return !main.panes.includes(id) && isPaneVisible(id)
-    })
-  ) {
+  if (main.panes.includes(pane) && !isChatSplit()) {
     return null
   }
 

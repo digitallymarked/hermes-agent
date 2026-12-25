@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -6,7 +6,9 @@ import { deferred } from '@/test/deferred'
 import { makeSessionInfo } from '@/test/session-info'
 import { settleBackend } from '@/test/settle-backend'
 
-import { $sessions } from './session'
+import { isProjectSettled } from './project-settled'
+import { $messagingSessions, $sessions, touchSessionActivity } from './session'
+import { applySessionsChangeDelta } from './session-delta-patch'
 import {
   $settledHasMore,
   $settledSessionKeys,
@@ -23,6 +25,7 @@ import {
   settledKey,
   settleSessions,
   settlesFor,
+  undoMoves,
   unsettleSessions
 } from './session-settled'
 import { clearAllSessionStates, publishSessionState, recordSessionEventScope } from './session-states'
@@ -43,6 +46,8 @@ const setRunning = (id: string, busy: boolean) =>
 
 let server = settleBackend(() => NOW)
 let refused: Record<string, string> = {}
+/** The chats the gateway can be asked for one by one, apart from what became of them there. */
+let stored: ReturnType<typeof row>[] = []
 let shelf: ReturnType<typeof row>[] = []
 /** What the answer says it left out: `uncovered_connections`, `errors`. */
 let coverage: object = {}
@@ -69,6 +74,12 @@ async function backend({ body, connectionId, method, path }: ApiRequest): Promis
     return receipt
   }
 
+  if (url.pathname.startsWith('/api/sessions/')) {
+    const { settledAt, settledWith } = server.chat(id)
+
+    return { ...stored.find(chat => chat.id === id), settled_at: settledAt, settled_with: settledWith }
+  }
+
   const limit = Number(url.searchParams.get('limit'))
   const offset = Number(url.searchParams.get('offset'))
   const answer = { errors: [], limit, offset, sessions: shelf.slice(offset, offset + limit), total: shelf.length }
@@ -87,12 +98,14 @@ beforeEach(() => {
   setApiRequestConnection(null)
   server = settleBackend(() => Date.now() / 1000)
   refused = {}
+  stored = []
   shelf = []
   coverage = {}
   beforeWrite = () => {}
   beforeRead = () => {}
   clearAllSessionStates()
   $sessions.set([])
+  $messagingSessions.set([])
   resetSettledSessions()
 })
 
@@ -289,6 +302,137 @@ it('reopening lists the chat again before the next refresh', async () => {
   expect(server.chat('chat').settledAt).toBeNull()
   expect($shelvedSessions.get()).toEqual([])
   expect($sessions.get().map(chat => chat.id)).toEqual(['chat'])
+})
+
+/** The gateway names a chat that changed, and every window reads that one again. */
+const reread = () =>
+  applySessionsChangeDelta(
+    [
+      {
+        connectionId: null,
+        deletedIds: new Set(),
+        fullRefresh: false,
+        profile: 'default',
+        sessionIds: new Set(['chat']),
+        treeChanged: false
+      }
+    ],
+    null
+  )
+
+describe.each([
+  { list: $messagingSessions, source: 'telegram', what: 'a messaging chat' },
+  { list: $sessions, source: 'desktop', what: 'an ordinary chat' }
+])('$what, settled with its project and brought back,', ({ list, source }) => {
+  const chat = row('chat', { message_count: 1, settled_at: null, settled_with: null, source })
+  const listed = () => [...$sessions.get(), ...$messagingSessions.get()].map(({ id, settled_at }) => [id, settled_at])
+
+  beforeEach(() => {
+    stored = [chat]
+    list.set([chat])
+  })
+
+  it('is listed as settled and then as open in another window', async () => {
+    server.change('chat', { settledAt: NOW, settledWith: 'web' })
+    await reread()
+    expect(list.get()).toMatchObject([{ settled_at: NOW, settled_with: 'web' }])
+    expect(ids($shelvedSessions.get())).toEqual(['chat'])
+
+    server.change('chat', { settledAt: null, settledWith: null })
+    await reread()
+    expect(list.get()).toMatchObject([{ settled_at: null, settled_with: null }])
+    expect($shelvedSessions.get()).toEqual([])
+  })
+
+  it('is open again, once and in its own list, in the window that did both, and stays so', async () => {
+    const { moved } = await settleSessions([chat], { project: 'web' })
+    await reread()
+    expect(list.get()).toMatchObject([{ settled_at: NOW, settled_with: 'web' }])
+
+    await undoMoves(moved, holdOwners())
+
+    for (const read of [async () => {}, reread]) {
+      await read()
+      expect(list.get()).toMatchObject([{ settled_at: null, settled_with: null }])
+      expect(listed()).toEqual([['chat', null]])
+      expect($shelvedSessions.get()).toEqual([])
+    }
+  })
+
+  it('goes back to its own list from the shelf where no list had it', async () => {
+    server.change('chat', { settledAt: NOW - 10 })
+    list.set([])
+    await unsettleSessions([{ ...chat, settled_at: NOW - 10 }])
+
+    expect(list.get()).toMatchObject([{ id: 'chat', settled_at: null }])
+    expect(listed()).toEqual([['chat', null]])
+  })
+})
+
+describe('a chat just written to from a computer whose clock is a minute ahead of the gateway’s', () => {
+  const chat = row('chat', { last_active: NOW - 70, message_count: 1, settled_at: null })
+  /** Settled with it, by the gateway's clock. */
+  const project = { createdAt: 1, id: 'web', name: 'Website', settledAt: NOW - 60 }
+
+  beforeEach(() => {
+    server = settleBackend(() => Date.now() / 1000 - 60)
+    stored = [{ ...chat, last_active: NOW - 65 }]
+    $sessions.set([chat])
+    touchSessionActivity('chat')
+  })
+
+  describe.each([
+    { settle: () => settleSessions($sessions.get()), window: 'in this window' },
+    { settle: async () => server.change('chat', { settledAt: NOW - 60 }), window: 'in another one' }
+  ])('and settled $window', ({ settle }) => {
+    beforeEach(async () => {
+      await settle()
+      await reread()
+    })
+
+    it('is settled, whatever is read of it next', async () => {
+      expect(ids($shelvedSessions.get())).toEqual(['chat'])
+      expect(isProjectSettled(project, { openChats: 0, settledChats: $shelvedSessions.get() })).toBe(true)
+
+      shelf = [{ ...stored[0], settled_at: NOW - 60 }]
+      await loadSettledSessions()
+      expect(ids($shelvedSessions.get())).toEqual(['chat'])
+    })
+
+    it.each([
+      {
+        message: 'a message from anywhere else',
+        send: () => {
+          stored = [{ ...chat, last_active: NOW - 58 }]
+
+          return reread()
+        }
+      },
+      {
+        message: 'another one from here',
+        send: async () => {
+          vi.setSystemTime((NOW + 1) * 1000)
+          touchSessionActivity('chat')
+        }
+      }
+    ])('comes back at once with $message', async ({ send }) => {
+      await send()
+      expect($shelvedSessions.get()).toEqual([])
+    })
+  })
+
+  it('is settled at once, before anything is read again', async () => {
+    await settleSessions($sessions.get())
+    expect(ids($shelvedSessions.get())).toEqual(['chat'])
+  })
+})
+
+it('a message that arrives while the settle is on its way keeps the chat in the list', async () => {
+  $sessions.set([row('chat')])
+  beforeWrite = () => $sessions.set([row('chat', { last_active: NOW + 1 })])
+  await settleSessions([row('chat')])
+
+  expect($shelvedSessions.get()).toEqual([])
 })
 
 it('keeps a chat settled when reopening it fails', async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 
-const KEY = 'hermes.desktop.inboxSidebar.v2'
+const KEY = 'hermes.desktop.inboxSidebar.v1'
 
 /** One page load: the store reads what this browser kept. */
 async function load(stored?: string) {
@@ -30,12 +30,6 @@ it('is on with no choice and no config, and only an explicit false in the config
   setInboxSidebarFromConfig(false)
   expect($inboxSidebar.get()).toBe(false)
   expect(window.localStorage.getItem(KEY)).toBeNull()
-})
-
-it('is on where an earlier build kept its own default of off', async () => {
-  window.localStorage.setItem('hermes.desktop.inboxSidebarDefault.v1', 'false')
-
-  expect((await load()).$inboxSidebar.get()).toBe(true)
 })
 
 it('follows the config default, both ways, until a choice is made', async () => {
@@ -75,15 +69,6 @@ it('honours a choice kept by an earlier start over the config default', async ()
     setInboxSidebarFromConfig(config)
     expect($inboxSidebar.get()).toBe(stored === 'true')
   }
-})
-
-it('honours a choice an earlier build kept in this browser alone, until the next one is made', async () => {
-  window.localStorage.setItem('hermes.desktop.inboxSidebar.v1', 'false')
-  const { $inboxSidebar, setInboxSidebar } = await load()
-  expect($inboxSidebar.get()).toBe(false)
-
-  setInboxSidebar(true)
-  expect((await load()).$inboxSidebar.get()).toBe(true)
 })
 
 it('opens as the machine was told in another of its windows: off in the app is off in its Webapp', async () => {

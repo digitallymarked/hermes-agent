@@ -56,6 +56,7 @@ import { useInboxScope } from './use-inbox-scope'
 import { useInboxSelection } from './use-inbox-selection'
 import { type InboxSidebarLists, useInboxSidebar } from './use-inbox-sidebar'
 import { useOrchestrator } from './use-orchestrator'
+import { useRowFocus } from './use-row-focus'
 import { useSearchPages } from './use-search-pages'
 
 const REPO_SCAN_DELAY_MS = 1_200
@@ -168,6 +169,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // The settle shortcuts are offered by a store that cannot read the chats (store/keybinds.ts).
   useEffect(() => $inboxCanSettle.set(settlingPossible), [settlingPossible])
   useProjectSwitch(listRef)
+  const rowFocus = useRowFocus()
 
   const scope = useInboxScope(sidebar, shown)
   const { allSettled, inScope, keys, projects, searching } = scope
@@ -263,7 +265,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
       data-selecting={selection.count > 0 ? '' : undefined}
       data-tour="sessions-sidebar"
     >
-      <SidebarContent className="portal-sidebar-content" onKeyDown={moveRowFocus}>
+      <SidebarContent className="portal-sidebar-content" onKeyDown={moveRowFocus} {...rowFocus}>
         {/* While the strip is in the field's place there is none for the button to name. */}
         <PortalSidebarHead
           project={projectFilter}

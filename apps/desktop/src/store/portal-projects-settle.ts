@@ -1,4 +1,3 @@
-import { isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { requestGatewayForAgent } from '@/store/gateway'
 import {
@@ -29,26 +28,14 @@ export async function setPortalProjectSettledSynced(
     return settledAt
   }
 
-  const ask = (change: { reopen?: true; settled_at?: number }) =>
-    requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
-      owner.connectionId,
-      owner.profile,
-      'projects.settle',
-      { id: project.id, profile: owner.profile, ...change },
-      SYNC_TIMEOUT_MS,
-      undefined,
-      { spawnPriority: 'foreground' }
-    )
-
-  const payload = await ask(settled ? {} : { reopen: true, ...(was === undefined ? {} : { settled_at: was }) }).catch(
-    error => {
-      // A gateway that does not know the key cannot tell one settle from another.
-      if (was !== undefined && isOutOfSyncRpcParams(error)) {
-        return ask({ reopen: true })
-      }
-
-      throw error
-    }
+  const payload = await requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
+    owner.connectionId,
+    owner.profile,
+    'projects.settle',
+    { id: project.id, profile: owner.profile, ...(settled ? {} : { reopen: true, settled_at: was }) },
+    SYNC_TIMEOUT_MS,
+    undefined,
+    { spawnPriority: 'foreground' }
   )
 
   if (payload?.projects) {

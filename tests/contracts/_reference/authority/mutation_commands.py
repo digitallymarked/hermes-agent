@@ -59,7 +59,7 @@ def _set_settled(repo: Any, session_id: str, settle: Mapping[str, Any]) -> tuple
     lineage = sessions._lineage_ids(table, session_id)
     segments = [table[sid] for sid in lineage]
     mark = max((row["settled_at"] for row in segments if row["settled_at"] is not None), default=None)
-    last_active = max(sessions._last_active(store.scope, row) or row["started_at"] for row in segments)
+    last_active = max(sessions._last_active(store.scope, row) or 0.0 for row in segments)
     settled = mark is not None and last_active <= mark and not any(row["pinned"] for row in segments)
     moved: list[str] = []
     if settle["settled"] and not settled:

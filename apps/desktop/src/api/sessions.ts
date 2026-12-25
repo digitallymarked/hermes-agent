@@ -591,14 +591,13 @@ export interface SettleEdit {
   settled_with?: string
 }
 
-/** What a settle or reopen did. A gateway older than this answer says only `ok`. */
+/** What a settle or reopen did. */
 export interface SettleReceipt {
-  execution_generation?: number
-  ok: boolean
+  execution_generation: number
   /** When the chat is settled as of now, whoever settled it; null while it is open. */
-  settled_at?: null | number
+  settled_at: null | number
   /** Whether this write is what made it so. */
-  settled_changed?: boolean
+  settled_changed: boolean
 }
 
 /** `generation`: only while the chat has run no turn since that one. */

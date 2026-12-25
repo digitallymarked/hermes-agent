@@ -227,8 +227,9 @@ interface SessionActions {
    *  rows, the main tab). */
   onClose?: () => void
   /** TAB surfaces: the session is already a tab, so "Open in new tab" is
-   *  nonsense there — sidebar rows/dropdowns keep it. */
-  surface?: 'row' | 'tab'
+   *  nonsense there — sidebar rows/dropdowns keep it. The Inbox's rows do not:
+   *  it has one chat open at a time and no tabs. */
+  surface?: 'inbox' | 'row' | 'tab'
   /** May this session be renamed? False for a canonical Bot Chat tab: its
    *  exact title is the bot's identity (the backend guard refuses a user
    *  rename and the caption never reads the stored title anyway — #124857),

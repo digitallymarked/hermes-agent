@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $layoutTree, closeTreePane } from '@/components/pane-shell/tree/store'
+import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $pinnedSessionIds } from '@/store/layout'
 import { requestFreshSession } from '@/store/profile'
 import { moveSessionToProject, projectIdForCwd } from '@/store/projects'
@@ -100,6 +101,8 @@ function dragTo(source: HTMLElement, x: number, y: number) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // The Inbox has no tabs; the test of that turns it on.
+  setInboxSidebar(false)
 })
 
 afterEach(() => {
@@ -107,6 +110,7 @@ afterEach(() => {
   $layoutTree.set(null)
   $activeTreeGroup.set(null)
   $shellChoice.set(null)
+  $inboxSidebarChoice.set(null)
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   $sessions.set([])
@@ -238,6 +242,21 @@ describe('session drop targeting across stacked tabs', () => {
       $sessionTiles.set([{ dir: 'right', storedSessionId: id, workspaceMode: 'bots' }] as never)
     })
     vi.mocked(nextSessionTileForWorkspace).mockReturnValue('dragged')
+
+    dragTo(row, 980, 400)
+
+    expect(requestFreshSession).toHaveBeenCalled()
+    expect(closeTreePane).not.toHaveBeenCalled()
+  })
+
+  it('with the Inbox main drops to a fresh draft, not to a tab from before it that nothing showed', () => {
+    setInboxSidebar(true)
+    const row = mountStackedTabs()
+    $selectedStoredSessionId.set('dragged')
+    vi.mocked(openSessionTile).mockImplementation(id => {
+      $sessionTiles.set([{ dir: 'right', storedSessionId: id }] as never)
+    })
+    vi.mocked(nextSessionTileForWorkspace).mockReturnValue('visible')
 
     dragTo(row, 980, 400)
 

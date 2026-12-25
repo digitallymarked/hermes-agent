@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { rehydrateLiveSessionStatuses } from '@/app/contrib/hooks/use-background-sync'
 import { openSession } from '@/app/open-session'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -25,6 +26,7 @@ import {
 } from '@/store/session'
 import { $settledSessions, $settledShelfOpen } from '@/store/session-settled'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { $unreadFinishedMarkers } from '@/store/session-unread'
 import { $unreadWriteGuard } from '@/store/session-unread-remote'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { makeSessionInfo } from '@/test/session-info'
@@ -72,7 +74,7 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
       settled(id, body.settled)
     }
 
-    return { ok: true }
+    return { settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
   }
 
   return { exists: true, runtime_generation: 0, runtime_revision: 0, session_id: id, sessions: [], total: 0 }
@@ -152,6 +154,7 @@ beforeEach(() => {
   clearAllSessionStates()
   $profiles.set([{ name: 'default', is_default: true }, { name: 'scout' }] as typeof $profiles.value)
   $gatewayState.set('idle')
+  $unreadFinishedMarkers.set({})
   $sessions.set(chats)
   $sessionsLoading.set(false)
   $settledSessions.set([])
@@ -209,6 +212,32 @@ it('Finished stands between what needs the user and the other chats, the latest 
     'Failed'
   ])
   expect(within(screen.getByRole('region', { name: 'Finished' })).queryByRole('heading')).toBeNull()
+})
+
+it('holds the unread chats whose last turn the gateway says is over, though none of them ran here', () => {
+  const unread = ['f-trip', 'f-notes', 'f-invoice']
+  $sessions.set(chats.map(row => ({ ...row, unread: unread.includes(row.id) })))
+  mount()
+  expect(names()).toEqual(['Threads'])
+
+  // It says so of the one that was read too, and of the invoice nothing.
+  const ended = (id: string, turn_outcome: 'completed' | 'failed') => ({
+    id,
+    session_key: id,
+    status: 'idle' as const,
+    turn: 3,
+    turn_outcome
+  })
+  act(() =>
+    rehydrateLiveSessionStatuses({
+      sessions: [ended('f-trip', 'completed'), ended('f-header', 'completed'), ended('f-notes', 'failed')]
+    })
+  )
+  expect(sections()).toEqual({
+    Finished: ['Plan the trip', 'Write the notes'],
+    Threads: ['Fix the header', 'Compare engines', 'Send the invoice']
+  })
+  expect(['Plan the trip', 'Write the notes'].map(labelOf)).toEqual(['Finished', 'Failed'])
 })
 
 it('opening a finished chat moves nothing, before and after it comes on screen; going on to another takes it to its place', () => {
@@ -388,14 +417,52 @@ it('a range, the arrow keys, Home and End go through Finished in the order of th
   expect(focusedTitle()).toBe('Write the notes')
 })
 
+/** jsdom never reports :focus-visible, so say that it is the keyboard's focus. */
+const focusIsVisible = () => {
+  const { matches } = window.Element.prototype
+
+  vi.spyOn(window.Element.prototype, 'matches').mockImplementation(function (this: Element, selector) {
+    return selector === ':focus-visible' ? this === document.activeElement : matches.call(this, selector)
+  })
+}
+
+it.each([
+  { by: 'the keyboard', kept: 'Fix the header', use: () => fireEvent.keyDown(document.body, { key: 'Tab' }) },
+  { by: 'a pointer', kept: undefined, use: () => fireEvent.pointerDown(openButton('Fix the header')) }
+])('a chat that $by put the focus on goes from section to section with it: $kept', ({ kept, use }) => {
+  vi.useFakeTimers()
+  focusIsVisible()
+  mount()
+  use()
+  act(() => openButton('Fix the header').focus())
+  // The user goes to another app: the window has no focus, its chat keeps the one it had.
+  fireEvent.blur(openButton('Fix the header'))
+
+  const moves = [
+    { section: 'Needs input', turn: () => run('f-header', { needsInput: true }) },
+    {
+      section: 'Working',
+      turn: () => {
+        run('f-header', { busy: true, needsInput: false })
+        act(() => void vi.advanceTimersByTime(2_100))
+      }
+    },
+    { section: 'Finished', turn: () => finish('f-header') },
+    { section: 'Threads', turn: () => act(() => $inboxOutcomes.set({})) }
+  ]
+
+  for (const { section, turn } of moves) {
+    turn()
+    expect(sections()[section]).toContain('Fix the header')
+    expect(focusedTitle()).toBe(kept)
+  }
+})
+
 it.each(['✓', 'the menu', 'the shortcut'])(
   'the only finished chat settled from the keyboard by %s leaves the focus on the chat after it, in the section below',
   async way => {
-    const { matches } = window.Element.prototype
-    // jsdom never reports :focus-visible, so say that it is the keyboard's focus.
-    vi.spyOn(window.Element.prototype, 'matches').mockImplementation(function (this: Element, selector) {
-      return selector === ':focus-visible' ? this === document.activeElement : matches.call(this, selector)
-    })
+    focusIsVisible()
+    fireEvent.keyDown(document.body, { key: 'Tab' })
     mount()
     finish('f-invoice')
     expect(sections().Finished).toEqual(['Send the invoice'])
@@ -417,6 +484,11 @@ it.each(['✓', 'the menu', 'the shortcut'])(
     await waitFor(() => expect(names()).toEqual(['Threads']))
     await waitFor(() => expect(focusedTitle()).toBe('Plan the trip'))
     expect(settled.mock.calls).toEqual([['f-invoice', true]])
+
+    // And from then on it is that one's.
+    run('f-trip', { needsInput: true })
+    expect(names()).toEqual(['Needs input', 'Threads'])
+    expect(focusedTitle()).toBe('Plan the trip')
   }
 )
 

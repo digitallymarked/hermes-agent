@@ -12,8 +12,10 @@ import {
   retireNotificationAction
 } from '@/store/notifications'
 import {
+  $portalAgentProjects,
   $portalLocalProjectSessions,
   $portalProjectSessions,
+  agentPortalProjectsFor,
   type PortalProject,
   portalProjectCacheKey
 } from '@/store/portal-projects'
@@ -22,13 +24,16 @@ import { setPortalProjectSettledSynced } from '@/store/portal-projects-settle'
 import {
   fetchPortalProjectSessions,
   listPortalProjectChats,
+  loadMorePortalProjectSessions,
   sessionRowMatchesPortalOwner,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
 import { $messagingSessions, $sessions, sessionPinId } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
+import { tombstoneRowIds } from '@/store/session-removal'
 import {
   $lastSettleUndo,
+  $shelvedSessions,
   type HeldOwners,
   holdOwners,
   isSettledRow,
@@ -37,6 +42,7 @@ import {
   type SettleMove,
   type SettleOutcome,
   settleSessions,
+  stillStands,
   undoMoves,
   unsettleSessions
 } from '@/store/session-settled'
@@ -49,6 +55,8 @@ const UNDO_MS = 8_000
 interface Offer {
   label: string
   run: () => unknown
+  /** Of an Undo: false once it has nothing left to take back, and it goes then. */
+  stands?: () => boolean
   /** For the settle shortcut's undo to take as well: that one is for settles alone. */
   shortcut?: boolean
   /** Not an Undo: it has no eight seconds. */
@@ -81,6 +89,7 @@ function tell(notice: NotificationInput, offer?: Offer): void {
 
   const end = () => {
     clearTimeout(timer)
+    stopWatching?.()
     offers.delete(end)
 
     if ($lastSettleUndo.get() === take) {
@@ -91,6 +100,7 @@ function tell(notice: NotificationInput, offer?: Offer): void {
   }
 
   const timer = offer.untimed ? undefined : setTimeout(end, UNDO_MS)
+  const stopWatching = offer.stands && $shelvedSessions.listen(() => offer.stands?.() || end())
   offers.add(end)
 
   if (offer.shortcut) {
@@ -113,14 +123,21 @@ export function undoLastSettle(): boolean {
   return undo !== null
 }
 
-/** Project counts and pages are read per agent; bring the ones a settle or reopen moved up to date. */
+/** Project counts and pages are read per agent; bring the ones a settle or reopen moved up to date. The reads that it
+ *  overtook were dropped (`voidPortalProjectReads`), so what this agent was still waiting for is asked for again. */
 function refreshProjects(owner: AgentSidebarOwner, projectIds: Iterable<string>): void {
-  // A sync already in flight may have read the state before this change, so read once more after it.
-  void syncPortalAgentProjects(owner).then(() => syncPortalAgentProjects(owner))
+  const moved = new Set(projectIds)
+  void syncPortalAgentProjects(owner)
 
-  for (const id of projectIds) {
-    if ($portalProjectSessions.get()[portalProjectCacheKey(owner, id)]?.sessions) {
+  for (const { id } of agentPortalProjectsFor($portalAgentProjects.get(), owner).projects) {
+    const entry = $portalProjectSessions.get()[portalProjectCacheKey(owner, id)]
+
+    if (entry?.loading || (entry?.sessions && moved.has(id))) {
       void fetchPortalProjectSessions(owner, id, { force: true })
+    }
+
+    if (entry?.loadingMore) {
+      void loadMorePortalProjectSessions(owner, id)
     }
   }
 }
@@ -185,7 +202,9 @@ export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCop
   if (message) {
     tell(
       { kind: failed.length > 0 ? 'warning' : 'success', message },
-      moved.length > 0 ? { label: copy.undo, run: () => takeBack(moved, held, copy) } : undefined
+      moved.length > 0
+        ? { label: copy.undo, run: () => takeBack(moved, held, copy), stands: () => stillStands(moved, held) }
+        : undefined
     )
   }
 
@@ -219,7 +238,10 @@ export async function settleChat(
       held.named(reopened.map(move => move.row)).forEach(chat => restore?.(chat))
     }
 
-    tell({ kind: 'success', message: copy.settledOne(title) }, { label: copy.undo, run: undo, shortcut: true })
+    tell(
+      { kind: 'success', message: copy.settledOne(title) },
+      { label: copy.undo, run: undo, shortcut: true, stands: () => stillStands(moved, held) }
+    )
   }
 
   return true
@@ -243,7 +265,14 @@ export async function settleChats(rows: readonly SessionInfo[], copy: SettleCopy
   if (message) {
     tell(
       { kind: failed.length > 0 ? 'warning' : moved.length > 0 ? 'success' : 'info', message },
-      moved.length > 0 ? { label: copy.undo, run: () => takeBack(moved, held, copy), shortcut: true } : undefined
+      moved.length > 0
+        ? {
+            label: copy.undo,
+            run: () => takeBack(moved, held, copy),
+            shortcut: true,
+            stands: () => stillStands(moved, held)
+          }
+        : undefined
     )
   }
 
@@ -277,7 +306,7 @@ async function knownProjectChats(copy: ProjectCopy, loaded: readonly SessionInfo
   const listed = [...$messagingSessions.get(), ...$sessions.get()].filter(row =>
     sessionRowMatchesPortalOwner(row, owner)
   )
-  const known = [...loaded, ...chatsOf(copy, listed, [])]
+  const known = [...chatsOf(copy, listed, []), ...loaded]
 
   if (project.backend) {
     return known
@@ -289,6 +318,20 @@ async function knownProjectChats(copy: ProjectCopy, loaded: readonly SessionInfo
     ...known,
     ...(portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get())?.sessions ?? [])
   ]
+}
+
+/** One row per chat, the first of them: a row from before its chat was compressed has an earlier id of the same chat,
+ *  and settling it by both ids at once is refused for one. */
+function onePerChat(rows: readonly SessionInfo[]): SessionInfo[] {
+  const seen = new Set<string>()
+
+  return rows.filter(row => {
+    const ids = tombstoneRowIds(row)
+    const isNew = !ids.some(id => seen.has(id))
+    ids.forEach(id => seen.add(id))
+
+    return isNew
+  })
 }
 
 /** The project's open chats as their gateway has them now: the ones its read of the project lists, the messaging ones
@@ -303,10 +346,10 @@ async function openProjectChats(copy: ProjectCopy, loaded: readonly SessionInfo[
     listOpenMessagingChats(owner, held).catch(() => null)
   ])
   const pins = new Set($pinnedSessionIds.get())
-  const read = new Map([...(messaging ?? []), ...listed].map(row => [row.id, row]))
-  const others = new Map(known.flatMap(row => (row.provisional || read.has(row.id) ? [] : [[row.id, row]])))
+  const read = new Set(onePerChat([...listed, ...(messaging ?? [])]))
+  const others = onePerChat([...read, ...known.filter(row => !row.provisional)]).filter(row => !read.has(row))
   const again = await Promise.all(
-    [...others.values()].map(row =>
+    others.map(row =>
       getSession(row.id, held.route(row)).then(
         now => [{ ...now, connection_id: row.connection_id, profile: row.profile }],
         (error: unknown) => {
@@ -319,7 +362,7 @@ async function openProjectChats(copy: ProjectCopy, loaded: readonly SessionInfo[
       )
     )
   )
-  const chats = chatsOf(copy, [...read.values(), ...again.flat()], listed)
+  const chats = chatsOf(copy, [...read, ...again.flat()], listed)
     .filter(row => !row.archived && !row.hidden && !isSettledRow(row))
     .map(row => (pins.has(sessionPinId(row)) ? { ...row, pinned: true } : row))
 
@@ -375,11 +418,6 @@ async function finishReopen(
   copies.forEach(({ owner, project }) => refreshProjects(owner, [project.id]))
 }
 
-/** Whether settling the project is what put this chat away. A gateway from before that was kept lists no
- *  `settled_with` at all, and there the chats settled since the project was are the best there is. */
-const wentWith = (project: PortalProject, row: SessionInfo) =>
-  row.settled_with === undefined ? Number(row.settled_at) >= (project.settledAt ?? 0) : row.settled_with === project.id
-
 /** Bring a settled project back with the chats that settling it put away, for each agent it is given for. Every one of
  *  them is known before any is touched: where a gateway cannot name them all, nothing is changed. */
 export async function reopenProject(
@@ -393,7 +431,7 @@ export async function reopenProject(
   try {
     gathered = await Promise.all(
       copies.map(async ({ owner, project }) => {
-        const theirs = (await listSettledChats(owner, held)).filter(row => wentWith(project, row))
+        const theirs = (await listSettledChats(owner, held)).filter(row => row.settled_with === project.id)
 
         return { chats: chatsOf({ owner, project }, theirs, theirs), owner, project }
       })
@@ -499,7 +537,12 @@ export async function settleProject(
   tell(
     projectNotice(outcome, { agents: shared.length, name, unchecked: !open.every(item => item.messaging) }, copy),
     !stays || outcome.moved.length > 0
-      ? { label: copy.undo, run: () => undo().catch(onError), shortcut: true }
+      ? {
+          label: copy.undo,
+          run: () => undo().catch(onError),
+          shortcut: true,
+          stands: () => stillStands(outcome.moved, held)
+        }
       : undefined
   )
 

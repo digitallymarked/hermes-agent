@@ -4,6 +4,7 @@ import { ambientOwnerConnectionId } from '@/api/client'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $inboxShowing } from './chat-inbox'
+import { connectionsAlike } from './fleet-roster'
 import { $sessions, lineageAliases, ownerLookupSessionRows, sessionMatchesStoredId } from './session'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-router'
 import { liveSnapshotScope } from './session-runtime-owners'
@@ -66,11 +67,13 @@ export function liveStateIsOf(row: SessionInfo): boolean {
     ...[...parkedReconnects].flatMap(([id, turn]) => (sessionMatchesStoredId(row, id) ? [parkedSource(turn)] : []))
   ]
 
-  const ran = (chat: SessionInfo) => {
-    const scope = registryBackendScopeKey(chat.connection_id || ambientOwnerConnectionId(), chat.profile)
+  // Over any connection to its gateway: one that is saved twice lists the chat under both.
+  const ran = (chat: SessionInfo) =>
+    connectionsAlike(chat.connection_id || ambientOwnerConnectionId()).some(connectionId => {
+      const scope = registryBackendScopeKey(connectionId, chat.profile)
 
-    return sources.some(source => ranOn(source, scope))
-  }
+      return sources.some(source => ranOn(source, scope))
+    })
 
   return ran(row) || !ownerLookupSessionRows().some(other => sessionMatchesStoredId(other, row.id) && ran(other))
 }

@@ -154,18 +154,6 @@ describe('setPortalProjectSettledSynced', () => {
     await setPortalProjectSettledSynced(owner, local, false, second)
     expect(settledAt()).toBeUndefined()
   })
-
-  it('takes back whichever settle there is on a gateway that cannot tell them apart', async () => {
-    requestGatewayForAgent
-      .mockRejectedValueOnce(
-        new Error('settled_at: Extra inputs are not permitted — the backend is out of sync (different versions)')
-      )
-      .mockResolvedValueOnce(listed(null))
-
-    await setPortalProjectSettledSynced(owner, project(['default']), false, 50)
-    expect(requestGatewayForAgent.mock.lastCall![3]).toEqual({ id: 'p_shared', profile: 'default', reopen: true })
-    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects[0].settledAt).toBeUndefined()
-  })
 })
 
 describe('agentsOnMachine', () => {

@@ -69,7 +69,14 @@ import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../ses
 
 import { dayHeadings } from './inbox/day-groups'
 import { useInboxCopy } from './inbox/inbox-copy'
-import { $inboxSelection, canSettle, pickByClick, pickKind, rowButton, startInboxPicking } from './inbox/inbox-selection'
+import {
+  $inboxSelection,
+  canSettle,
+  pickByClick,
+  pickKind,
+  rowButton,
+  startInboxPicking
+} from './inbox/inbox-selection'
 import { useSettleCopy } from './inbox/settle-copy'
 import { mergeVisibleReorder } from './order'
 import {
@@ -979,6 +986,7 @@ function StoredSessionRow({
     select: inboxRow.select,
     sessionId: row.id,
     settle: inboxRow.settle,
+    surface: props.selectable ? ('inbox' as const) : ('row' as const),
     title,
     unread
   }

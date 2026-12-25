@@ -83,7 +83,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
   es: {
     allChats: 'Mostrar todos los chats',
     failed: 'Error',
-    finished: 'Terminado',
+    finished: 'Listo',
     project: 'Proyecto',
     showProject: 'Mostrar proyecto',
     today: 'Hoy',

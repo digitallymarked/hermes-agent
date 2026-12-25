@@ -26,8 +26,9 @@ import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 import type { AgentSidebarOwner } from './agent-sidebar-preferences'
 import { $inboxShowing } from './chat-inbox'
 import { gatewayRouteState } from './gateway'
+import { movePortalSettledRows, voidPortalProjectReads } from './portal-project-delta'
 import { $sessionListProfileScope, sidebarProfileForScope } from './profile'
-import { $messagingSessions, $sessions, setSessions } from './session'
+import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from './session'
 import { $sessionDotStateById, hasLiveTurn, rowDotState, type SessionDotState } from './session-dot-state'
 import { $runtimeSessionOwnersVersion } from './session-runtime-owners'
 
@@ -369,7 +370,7 @@ async function forEachLimited<T>(items: readonly T[], run: (item: T) => Promise<
 /** A chat that an action here settled or reopened, with what takes back that and nothing that came after it. */
 export interface SettleMove {
   /** How many turns the chat had run when it was reopened. */
-  generation?: number
+  generation: number
   /** The chat as it was before. */
   row: SessionInfo
   /** When it was settled; null where it was reopened. */
@@ -402,24 +403,39 @@ const refusalOf = (error: unknown) => {
   return REFUSALS.find(([reason]) => reason.test(text))?.[1] ?? 'failed'
 }
 
-/** Put each chat where its gateway has it as of now. */
+/** Put each chat where its gateway has it as of now: on the shelf, or open in the list that has it, else in the one
+ *  its kind is read into. */
 function publish(rows: readonly SessionInfo[]): void {
-  const keys = new Set(rows.map(settledKey))
-  const others = $settledSessions.get().filter(row => !keys.has(settledKey(row)))
-  const reopened = new Map(rows.flatMap(row => (row.settled_at ? [] : [[settledKey(row), row]])))
+  const answers = new Map(rows.map(row => [settledKey(row), row]))
+  const others = $settledSessions.get().filter(row => !answers.has(settledKey(row)))
+  const listed = new Set([...$sessions.get(), ...$messagingSessions.get()].map(settledKey))
+  const missing = rows.filter(row => !row.settled_at && !listed.has(settledKey(row)))
 
-  $settledSessions.set([...others, ...rows.filter(row => row.settled_at)].sort(bySettledAt))
+  const update = (row: SessionInfo): SessionInfo => {
+    const answer = answers.get(settledKey(row))
 
-  if (reopened.size > 0) {
-    setSessions(sessions => {
-      const listed = new Set(sessions.map(settledKey))
+    if (!answer) {
+      return row
+    }
 
-      return [
-        ...sessions.map(row => (reopened.has(settledKey(row)) ? { ...row, settled_at: null } : row)),
-        ...[...reopened].flatMap(([key, row]) => (listed.has(key) ? [] : [row]))
-      ]
-    })
+    const { settled_at, settled_with } = answer
+    // The gateway knew of nothing newer than the settle. A later time from before it is this computer's own
+    // (`touchSessionActivity`), whose clock runs ahead.
+    const ahead = settled_at && row.last_active === answer.last_active && row.last_active > settled_at
+
+    return { ...row, last_active: ahead ? settled_at : row.last_active, settled_at, settled_with }
   }
+
+  const updateList = (messaging: boolean) => (list: SessionInfo[]) => {
+    const added = missing.filter(row => isMessagingSource(row.source) === messaging)
+
+    return added.length > 0 || list.some(row => answers.has(settledKey(row))) ? [...list.map(update), ...added] : list
+  }
+
+  $settledSessions.set([...others, ...rows.filter(row => row.settled_at).map(update)].sort(bySettledAt))
+  setSessions(updateList(false))
+  setMessagingSessions(updateList(true))
+  movePortalSettledRows(rows)
 }
 
 interface SettleAsk {
@@ -451,15 +467,13 @@ async function change(asks: readonly SettleAsk[], held: HeldOwners): Promise<Set
 
     try {
       const receipt = await setSessionSettledRemote(row.id, edit, held.route(row), generation)
-      // A gateway that does not say has done what it was asked.
-      const { settled_at: at = edit.settled ? Math.max(Date.now() / 1000, activityOf(row)) : null } = receipt
-      const moved = receipt.settled_changed !== false
+      const { settled_at: at, settled_changed: moved } = receipt
 
       answered.push({
         ...row,
         pinned: false,
         settled_at: at,
-        settled_with: moved ? (edit.settled_with ?? null) : row.settled_with
+        settled_with: (at && (moved ? edit.settled_with : row.settled_with)) || null
       })
 
       if (moved) {
@@ -479,6 +493,7 @@ async function change(asks: readonly SettleAsk[], held: HeldOwners): Promise<Set
   }
 
   publish(held.named(answered))
+  voidPortalProjectReads(held.named(outcome.moved.map(move => move.row)))
   $settledWrites.set(writes)
 
   return outcome
@@ -506,6 +521,22 @@ export const unsettleSessions = (rows: readonly SessionInfo[], held = holdOwners
     rows.map(row => ({ edit: { settled: false }, row })),
     held
   )
+
+/** Whether an Undo still has something to take back: a chat that is settled as this action settled it, or still open
+ *  where it was reopened. One whose connection has no name is not listed while another is active, so it may be. A
+ *  project settled with no chat has only its own mark, which nothing here takes off. */
+export function stillStands(moves: readonly SettleMove[], held: HeldOwners): boolean {
+  const shelf = new Map($shelvedSessions.get().map(row => [settledKey(row), row.settled_at]))
+
+  return (
+    moves.length === 0 ||
+    moves.some(({ row, settledAt }) => {
+      const [named] = held.named([row])
+
+      return !named || (shelf.get(settledKey(named)) ?? null) === settledAt
+    })
+  )
+}
 
 /** Take back what an action here did, chat by chat, and only where nothing has happened to the chat since. */
 export const undoMoves = (moves: readonly SettleMove[], held: HeldOwners): Promise<SettleOutcome> =>
