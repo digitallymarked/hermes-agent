@@ -589,7 +589,8 @@ conversation, and its own **Routines** (recurring tasks backed by Hermes cron).
   in the left navigation rail (and in each chat's right-side **Overview** pane).
   The cards and **Group chats** are in the sidebar as a list per agent (see
   [Agent workspace](#agent-workspace)). In the default, one list of chats, open a
-  Bot Chat with **Chat with agent** on the agent's page.
+  Bot Chat with **Chat with agent** on the agent's page; group chats are listed on
+  the **Agents** page, where **New group chat** creates one.
 - **Classic interface:** the roster lives in the left sidebar as a **Sessions |
   Bots** tab strip rather than a second pane stacked below the session list.
   Installs that picked up the older stacked layout are re-homed into the tab

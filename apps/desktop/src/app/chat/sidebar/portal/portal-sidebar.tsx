@@ -2,15 +2,7 @@ import './portal-sidebar.css'
 import './portal-sidebar-indicators.css'
 
 import { useStore } from '@nanostores/react'
-import {
-  type ComponentProps,
-  type Dispatch,
-  type ReactNode,
-  type SetStateAction,
-  useEffect,
-  useMemo,
-  useState
-} from 'react'
+import { type ComponentProps, type Dispatch, type SetStateAction, useEffect, useMemo, useState } from 'react'
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
@@ -82,10 +74,10 @@ import { countPortalTopLevelClusters } from './portal-branch-groups'
 import { PortalCreateProjectDialog } from './portal-create-project-dialog'
 import { PortalActiveFilterBar } from './portal-filter-menu'
 import {
+  BotModeGroupChats,
   type GroupChatMatches,
   PortalGroupChats,
-  PortalNewGroupChatAction,
-  useGroupChatMatches
+  PortalNewGroupChatAction
 } from './portal-group-chats'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
@@ -160,11 +152,6 @@ function agentLoadMore(params: {
       void params.loadMore()
     }
   }
-}
-
-/** Group chats are Bot Mode's: their search runs only inside this, mounted while the plugin is loaded. */
-function BotModeGroupChats({ children, query }: { children: (groups: GroupChatMatches) => ReactNode; query: string }) {
-  return children(useGroupChatMatches(query))
 }
 
 /** An empty Pinned (HADESK-132): the section stands down, but its drop target stays mounted — out

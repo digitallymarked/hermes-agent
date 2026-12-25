@@ -3334,6 +3334,7 @@
     "redesign.agentCapability.tools.summary",
     "redesign.agentDirectory.addSection",
     "redesign.agentDirectory.createAgent",
+    "redesign.agentDirectory.groupChatsFailed",
     "redesign.agentDirectory.importAgent",
     "redesign.agentDirectory.sectionDialog.create",
     "redesign.agentDirectory.sectionDialog.helper",

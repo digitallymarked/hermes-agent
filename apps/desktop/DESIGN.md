@@ -418,6 +418,15 @@ chosen the Filters button is active and names it, in the header on slim and rows
 strip over the chats says which it is, counts them once the first page is in (skeletons until then) and clears
 it with ×. Reset to defaults and the summary bar are for order and status, and leave the project alone.
 
+That list has no group chats, so while it is the sidebar the Agents page has them, under a heading of their own
+between the agents and what all agents share (`agent-settings/directory-group-chats.tsx`); with the sidebar by
+agent the page has none. They are that sidebar's rows, menus and dialog in the agents' two columns: a 32px
+glyph tile where an agent has its 50px orb. New group chat stands on the heading in every state, so the first
+one is as near as the tenth and the button never moves. "None" is said only of a read that came back whole;
+until then two skeleton rows stand in, and one that failed, or missed an agent's group chats, says so with
+Retry. The page's search answers for both lists and is there once either has 9. Opening one goes to the chat
+first, so Back returns to the page.
+
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
