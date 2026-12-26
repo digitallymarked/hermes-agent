@@ -89,16 +89,13 @@ function useSettledShelfSync() {
 interface InboxSettledShelfProps extends ComponentProps<typeof FocusedSessionList> {
   hidden: boolean
   sessions: SessionInfo[]
-  /** Show the rows whatever the fold, which is then not on offer: they are all the list has for what it is
-   *  narrowed to. */
-  unfolded: boolean
 }
 
 /** The drawer of settled chats, the one settled last first: always in reach, folded by default. */
-export function InboxSettledShelf({ hidden, sessions, unfolded, ...list }: InboxSettledShelfProps) {
+export function InboxSettledShelf({ hidden, sessions, ...list }: InboxSettledShelfProps) {
   const { t } = useI18n()
   const copy = useSettleCopy()
-  const open = useStore($settledShelfOpen) || unfolded
+  const open = useStore($settledShelfOpen)
   const hasMore = useStore($settledHasMore)
   const [loadingMore, setLoadingMore] = useState(false)
   useSettledShelfSync()
@@ -107,24 +104,14 @@ export function InboxSettledShelf({ hidden, sessions, unfolded, ...list }: Inbox
     return null
   }
 
-  const heading = (
-    <>
-      <CheckCircle2 aria-hidden />
-      <span className="min-w-0 flex-1 truncate text-start">{copy.settled}</span>
-      <span className="portal-hidden-count">{sessions.length}</span>
-    </>
-  )
-
   return (
     <section aria-label={copy.settled} className="portal-inbox-drawer" data-slot="settled-shelf">
-      {unfolded ? (
-        <div className="portal-hidden-heading">{heading}</div>
-      ) : (
-        <RowButton aria-expanded={open} className="portal-hidden-heading" onClick={() => $settledShelfOpen.set(!open)}>
-          {heading}
-          {open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-        </RowButton>
-      )}
+      <RowButton aria-expanded={open} className="portal-hidden-heading" onClick={() => $settledShelfOpen.set(!open)}>
+        <CheckCircle2 aria-hidden />
+        <span className="min-w-0 flex-1 truncate text-start">{copy.settled}</span>
+        <span className="portal-hidden-count">{sessions.length}</span>
+        {open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+      </RowButton>
       {open && sessions.length > 0 && <FocusedSessionList {...list} sessions={sessions} />}
       {open && hasMore && (
         <RowButton

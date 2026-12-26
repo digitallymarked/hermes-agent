@@ -14,8 +14,7 @@ import {
   localFiledSessionIdsForProject,
   pruneRemovedPortalCarriedConnections,
   rekeyPortalCarriedSessions,
-  seedMergedLiveRows,
-  tagOwnedNoProjectRow as tagOwnedSession
+  seedMergedLiveRows
 } from '@/store/portal-projects-carried'
 import {
   $removedSessionIds,
@@ -35,7 +34,6 @@ export interface BackendProjectRecord {
   icon?: string | null
   created_at?: number | null
   archived?: boolean | null
-  settled_at?: number | null
   agents?: null | string[]
 }
 /** New project names are capped at 25 characters so they fit cleanly in the sidebar (Figma 1715:9972).
@@ -56,8 +54,6 @@ export interface PortalProject {
   backend?: boolean
   /** True when archived on the backend (excluded from active membership ownership). */
   archived?: boolean
-  /** When the user settled the project (epoch seconds). See `isProjectSettled`. */
-  settledAt?: number
   /** Agents (profiles) this backend project is shared with; absent on older gateways. */
   agents?: string[]
 }
@@ -110,7 +106,6 @@ function sanitizePortalProject(value: unknown): PortalProject | null {
     ...(typeof raw.icon === 'string' && raw.icon.trim() ? { icon: raw.icon } : {}),
     ...(raw.backend === true ? { backend: true } : {}),
     ...(raw.archived === true ? { archived: true } : {}),
-    ...(typeof raw.settledAt === 'number' ? { settledAt: raw.settledAt } : {}),
     ...(Array.isArray(raw.agents)
       ? {
           agents: Array.from(
@@ -729,6 +724,17 @@ export function backendProjectOwnerMapForAgent(
 
 function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
+function tagOwnedSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
+  const profile = session.profile?.trim() || owner.profile || 'default'
+  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
+
+  return {
+    ...session,
+    profile,
+    ...(connectionId ? { connection_id: connectionId } : {})
+  }
 }
 
 function dedupeSessionsById(rows: readonly SessionInfo[]): SessionInfo[] {
@@ -1612,8 +1618,7 @@ export function projectInfoToPortalProject(project: BackendProjectRecord): Porta
     ...(Array.isArray(project.agents)
       ? { agents: Array.from(new Set(project.agents.filter(agent => typeof agent === 'string' && !!agent.trim()))) }
       : {}),
-    ...(primary ? { path: primary } : {}),
-    ...(project.settled_at ? { settledAt: project.settled_at } : {})
+    ...(primary ? { path: primary } : {})
   }
 }
 
@@ -1627,8 +1632,7 @@ function projectSignature(project: PortalProject): string {
     project.icon ?? null,
     project.agents ?? null,
     Boolean(project.backend),
-    Boolean(project.archived),
-    project.settledAt ?? null
+    Boolean(project.archived)
   ])
 }
 
@@ -1707,7 +1711,7 @@ export function upsertPortalProject(
 export function patchPortalProject(
   owner: AgentSidebarOwner,
   projectId: string,
-  patch: Partial<Pick<PortalProject, 'agents' | 'color' | 'folders' | 'icon' | 'name' | 'path' | 'settledAt'>>
+  patch: Partial<Pick<PortalProject, 'agents' | 'color' | 'folders' | 'icon' | 'name' | 'path'>>
 ): boolean {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
 

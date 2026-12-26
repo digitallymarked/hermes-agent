@@ -35,9 +35,6 @@ MARKER_BY_KIND = {
     SessionLineageKind.RESET: "_reset_from",
 }
 
-# A pin and a reopen both leave a chat like this.
-UNSETTLED = {"settled_at": None, "settled_with": None}
-
 # A title without provenance ranks as the user's.
 _TITLE_RANK = {None: 2, TitleSource.DERIVED: 0, TitleSource.LLM: 1, TitleSource.USER: 2}
 _NUMBERED_TITLE_RE = re.compile(r"^(.*?) #(\d+)$")
@@ -478,7 +475,7 @@ class SessionTitlesConfigMixin:
 
     def set_pinned(self, session_id: SessionId, pinned: bool) -> bool:
         scope = self._backend.scope
-        ids = self._set_lineage_flag(scope, session_id, {"pinned": bool(pinned), **(UNSETTLED if pinned else {})})
+        ids = self._set_lineage_flag(scope, session_id, {"pinned": bool(pinned), **({"settled_at": None} if pinned else {})})
         row = self._table(scope).get(session_id)
         canonical_bot_chat = row is not None and row["hidden"] and row["title"] == CANONICAL_BOT_CHAT_TITLE
         if pinned and not canonical_bot_chat:

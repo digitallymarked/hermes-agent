@@ -9,7 +9,6 @@ vi.mock('@/store/gateway', async importOriginal => ({
     gateway: { projectSessionsPaging: true, settledSessions: true, waitForCapabilities: async () => {} },
     open: true
   }),
-  openGatewayForAgent: async () => {},
   requestGatewayForAgent: gateway.request
 }))
 
@@ -38,14 +37,13 @@ import { deferred } from '@/test/deferred'
 import { makeSessionInfo } from '@/test/session-info'
 import { settleBackend } from '@/test/settle-backend'
 
-import { reopenPicked, reopenProject, settleChat, settleChats, settleProject, undoLastSettle } from './settle-actions'
+import { reopenPicked, settleChat, settleChats, undoLastSettle } from './settle-actions'
 import { resolveSettleCopy } from './settle-copy'
 
 const NOW = 1_800_000_000
 const copy = resolveSettleCopy('en')
-const project: PortalProject = { agents: ['default', 'scout'], backend: true, createdAt: 1, id: 'web', name: 'Website' }
+const project: PortalProject = { backend: true, createdAt: 1, id: 'web', name: 'Website' }
 const mine = { connectionId: 'local', profile: 'default' }
-const scouts = { connectionId: 'local', profile: 'scout' }
 const chat = (id: string, overrides = {}) =>
   makeSessionInfo({
     id,
@@ -62,26 +60,19 @@ type Chat = ReturnType<typeof chat>
 
 const desktopChat = chat('desktop-chat')
 const telegramChat = chat('telegram-chat', { source: 'telegram' })
-const scoutChat = chat('scout-chat', { profile: 'scout' })
 
 /** The gateways' own chats, and what they have come to there. */
 let chats: Chat[] = []
-/** The ids a compressed chat had before, by which it is still found, with the one it has now. */
-let earlier: Record<string, string> = {}
 let server = settleBackend(() => NOW)
-/** When each agent's copy of the project was settled. */
-let marks: Record<string, null | number> = {}
-/** The agents whose chats a gateway fails to list. */
-let unread: { error: string; profile: string }[] = []
 /** Chats whose settle or reopen a gateway fails to save. */
 let refused: string[] = []
 /** What a gateway waits for before it answers a settle or a reopen. */
 let saving: () => Promise<unknown> = async () => {}
 
 const asListed = (row: Chat): Chat => {
-  const { archived, pinned, settledAt, settledWith } = server.chat(row.id)
+  const { archived, pinned, settledAt } = server.chat(row.id)
 
-  return { ...row, archived, pinned, settled_at: settledAt, settled_with: settledWith }
+  return { ...row, archived, pinned, settled_at: settledAt }
 }
 
 const listed = () => chats.map(asListed)
@@ -91,11 +82,6 @@ const sentWith = (settled: boolean) => ids(server.writes.filter(write => write.e
 const sentOn = () => server.writes.map(write => write.connectionId)
 const messages = () => $notifications.get().map(shown => shown.message)
 const press = () => $notifications.get()[0].action!.onClick()
-/** The agents the project itself was settled for, or with `reopen` brought back for. */
-const marked = (reopen: boolean) =>
-  gateway.request.mock.calls
-    .filter(([, , method, params]) => method === 'projects.settle' && Boolean(params.reopen) === reopen)
-    .map(([, profile]) => profile)
 
 interface ApiRequest {
   body?: object
@@ -105,21 +91,8 @@ interface ApiRequest {
 }
 
 async function api({ body, connectionId, method, path }: ApiRequest) {
-  const { pathname, searchParams } = new URL(path, 'http://backend')
-  const asked = pathname.split('/')[3] ?? ''
-  const id = earlier[asked] ?? asked
-
-  if (pathname === '/api/profiles/sessions') {
-    const settled = searchParams.get('settled') === 'only'
-    const sessions = listed().filter(
-      row =>
-        row.profile === searchParams.get('profile') &&
-        !row.archived &&
-        (settled ? row.settled_at : !row.settled_at && row.source === 'telegram')
-    )
-
-    return { errors: unread, sessions, total: sessions.length }
-  }
+  const { pathname } = new URL(path, 'http://backend')
+  const id = pathname.split('/')[3]
 
   if (pathname.endsWith('/mutation-snapshot')) {
     return server.snapshot(id)
@@ -129,75 +102,31 @@ async function api({ body, connectionId, method, path }: ApiRequest) {
     await saving()
 
     if (refused.includes(id)) {
-      throw new Error('could not be saved')
+      // An answer that leaves it open whether it was saved would be asked again under its old name by a later test.
+      throw new Error('409: {"detail":"revision_conflict"}')
     }
 
     return server.patch(id, body ?? {}, connectionId)
   }
 
-  const [row] = chats.filter(item => item.id === id)
-
-  if (!row) {
-    throw new Error('404: {"detail":"Session not found"}')
-  }
-
-  // An earlier part of a compressed chat is a row of its own there, and names no other.
-  return asked === id
-    ? asListed(row)
-    : { ...asListed(row), _lineage_ids: undefined, _lineage_root_id: undefined, id: asked }
-}
-
-/** The projects RPCs. The backend's own read of a project lists its local chats, not the messaging ones. */
-async function projects(_connection: unknown, profile: string, method: string, params: Record<string, unknown>) {
-  if (method === 'projects.project_sessions') {
-    const sessions = listed().filter(
-      row =>
-        row.profile === profile && row.project_id === params.project_id && row.source === 'desktop' && !row.settled_at
-    )
-
-    return { project: { id: params.project_id, repos: [{ groups: [{ sessions }] }] } }
-  }
-
-  if (method === 'projects.settle') {
-    if (!params.reopen) {
-      marks[profile] = Date.now() / 1000
-    } else if ((params.settled_at ?? marks[profile]) === marks[profile]) {
-      marks[profile] = null
-    }
-  }
-
-  return method === 'projects.settle' || method === 'projects.list'
-    ? {
-        projects: [
-          { agents: project.agents, created_at: 1, id: 'web', name: 'Website', settled_at: marks[profile] },
-          { created_at: 2, id: 'other', name: 'Other' }
-        ]
-      }
-    : {}
+  return asListed(chats.find(row => row.id === id)!)
 }
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW * 1000, toFake: ['Date'] })
-  chats = [desktopChat, telegramChat, scoutChat]
-  earlier = {}
+  chats = [desktopChat, telegramChat]
   server = settleBackend(() => Date.now() / 1000)
-  marks = {}
-  unread = []
   refused = []
   saving = async () => {}
   $sessions.set([])
   $messagingSessions.set([])
   $portalProjectSessions.set({})
-  $portalAgentProjects.set(
-    Object.fromEntries(
-      [mine, scouts].map(owner => [agentSidebarKey(owner), { projects: [project], sessionProject: {} }])
-    )
-  )
+  $portalAgentProjects.set({ [agentSidebarKey(mine)]: { projects: [project], sessionProject: {} } })
   clearNotifications()
   clearAllSessionStates()
   resetSettledSessions()
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
-  gateway.request.mockImplementation(projects)
+  gateway.request.mockResolvedValue({ projects: [] })
 })
 
 afterEach(() => {
@@ -227,14 +156,11 @@ it('switching the gateway in Settings drops the shelf and the last Undo with the
   expect(server.writes).toHaveLength(1)
 })
 
-it.each([
-  { act: () => settleChats([desktopChat, telegramChat], copy), what: 'a batch' },
-  { act: () => settleProject([{ loaded: [], owner: mine, project }], copy, vi.fn()), what: 'a project' }
-])('$what under way when the gateway is switched in Settings has nothing more to say or to take back', async test => {
+it('a batch under way when the gateway is switched in Settings has nothing more to say or to take back', async () => {
   const answer = deferred<void>()
   const asked = vi.fn(() => answer.promise)
   saving = asked
-  const acting = test.act()
+  const acting = settleChats([desktopChat, telegramChat], copy)
   await vi.waitFor(() => expect(asked).toHaveBeenCalled())
 
   wipeSessionListsForGatewaySwitch()
@@ -352,11 +278,11 @@ describe('the Undo of what was picked', () => {
 })
 
 describe('reopening the picked chats', () => {
-  const picked = ['a', 'b', 'c'].map(id => chat(id, { settled_at: NOW - 200, settled_with: 'web' }))
+  const picked = ['a', 'b', 'c'].map(id => chat(id, { settled_at: NOW - 200 }))
 
   beforeEach(() => {
     chats = picked
-    picked.forEach(row => server.change(row.id, { settledAt: NOW - 200, settledWith: 'web' }))
+    picked.forEach(row => server.change(row.id, { settledAt: NOW - 200 }))
   })
 
   it.each([
@@ -469,19 +395,6 @@ describe('an Undo with nothing left to take back', () => {
     ])
   })
 
-  it('goes for a project whose chats were all brought back one by one, and not for one that had none', async () => {
-    chats = [desktopChat]
-    await settleProject([{ loaded: [], owner: mine, project }], copy, vi.fn())
-    await reopen(desktopChat)
-    expect(messages()).toEqual(['Reopened 1 chat.'])
-
-    clearNotifications()
-    chats = []
-    await settleProject([{ loaded: [], owner: mine, project }], copy, vi.fn())
-    $settledSessions.set([chat('elsewhere', { settled_at: NOW })])
-    expect(messages()).toEqual(['Settled Website.'])
-  })
-
   it('stays where the chats are on a connection that is not the active one', async () => {
     setApiRequestConnection('laptop')
     await settleChats(picked, copy)
@@ -490,179 +403,6 @@ describe('an Undo with nothing left to take back', () => {
     expect(messages()).toEqual(['Settled 3 chats.'])
     expect(undoLastSettle()).toBe(true)
     await vi.waitFor(() => expect(settledNow()).toEqual([]))
-  })
-})
-
-describe('settling a project', () => {
-  const settle = (loaded: readonly Chat[] = []) => settleProject([{ loaded, owner: mine, project }], copy, vi.fn())
-
-  it('takes its messaging chats along, on screen or not, and Undo reopens the same chats', async () => {
-    chats = [
-      desktopChat,
-      telegramChat,
-      chat('another-project', { project_id: 'other', source: 'telegram' }),
-      chat('another-agent', { profile: 'scout', source: 'telegram' })
-    ]
-
-    expect(await settle([desktopChat])).toBe(true)
-    expect(settledNow()).toEqual(['desktop-chat', 'telegram-chat'])
-    expect(messages()).toEqual(['Settled Website with 2 chats.'])
-
-    press()
-    await vi.waitFor(() => expect(settledNow()).toEqual([]))
-    await vi.waitFor(() => expect(marks).toEqual({ default: null }))
-  })
-
-  it('goes by what each chat has come to, not by the row on screen', async () => {
-    const seen = ['here', 'moved', 'settled', 'kept', 'filed-away', 'deleted'].map(id => chat(id))
-    chats = seen
-      .filter(row => row.id !== 'deleted')
-      .map(row => (row.id === 'moved' ? { ...row, project_id: 'other' } : row))
-    server.change('settled', { settledAt: NOW - 60 })
-    server.change('kept', { pinned: true })
-    server.change('filed-away', { archived: true })
-
-    expect(await settle(seen)).toBe(true)
-    expect(messages()).toEqual(['Settled Website with 1 chat. 1 pinned, left as is.'])
-    expect(settledNow()).toEqual(['here', 'settled'])
-    expect(server.chat('settled')).toMatchObject({ settledAt: NOW - 60, settledWith: null })
-    expect(server.chat('kept').pinned).toBe(true)
-  })
-
-  it.each([
-    { before: chat('first'), was: 'in one part' },
-    { before: chat('second', { _lineage_ids: ['first', 'second'], _lineage_root_id: 'first' }), was: 'in two' }
-  ])('settles a chat once where the row on screen, $was, is from before it was compressed', async ({ before }) => {
-    chats = [chat('now', { _lineage_ids: ['first', 'second', 'now'], _lineage_root_id: 'first' })]
-    earlier = { first: 'now', second: 'now' }
-
-    expect(await settle([before])).toBe(true)
-    expect(messages()).toEqual(['Settled Website with 1 chat.'])
-    expect(settledNow()).toEqual(['now'])
-
-    press()
-    await vi.waitFor(() => expect(settledNow()).toEqual([]))
-  })
-
-  it('leaves a chat to the project this window filed it in, though the gateway lists it here by its folder', async () => {
-    const local = { createdAt: 2, id: 'local-only', name: 'Notes' }
-    chats = [desktopChat, chat('mine-elsewhere', { project_id: undefined })]
-    gateway.request.mockImplementation(async (connection, profile, method, params) =>
-      method === 'projects.project_sessions'
-        ? { project: { id: 'web', repos: [{ groups: [{ sessions: listed() }] }] } }
-        : projects(connection, profile, method, params)
-    )
-    $portalAgentProjects.set({
-      [agentSidebarKey(mine)]: { projects: [project, local], sessionProject: { 'mine-elsewhere': 'local-only' } }
-    })
-
-    await settle()
-    expect(settledNow()).toEqual(['desktop-chat'])
-  })
-
-  it.each([
-    { note: ' Its messaging chats could not be checked, so some may still be open.', profile: 'default' },
-    { note: '', profile: 'scout' }
-  ])('says so when messaging chats of $profile could not be listed, if they are its own', async ({ note, profile }) => {
-    chats = [desktopChat]
-    unread = [{ error: 'database is locked', profile }]
-
-    expect(await settle()).toBe(true)
-    expect(messages()).toEqual([`Settled Website with 1 chat.${note}`])
-  })
-
-  it('changes nothing where its chats cannot all be read, and says that', async () => {
-    gateway.request.mockImplementation(async (connection, profile, method, params) => {
-      if (method === 'projects.project_sessions') {
-        throw new Error('gateway unavailable')
-      }
-
-      return projects(connection, profile, method, params)
-    })
-
-    expect(await settle([desktopChat])).toBe(false)
-    expect(server.writes).toEqual([])
-    expect(marked(false)).toEqual([])
-    expect($notifications.get()[0]).toMatchObject({
-      kind: 'error',
-      title: 'Not every chat of Website could be read, so nothing was changed. Try again.'
-    })
-  })
-
-  it('Undo leaves the project settled where another window has settled it anew', async () => {
-    chats = [desktopChat]
-    await settle()
-    marks.default = NOW + 60
-    press()
-
-    await vi.waitFor(() => expect(marked(true)).toEqual(['default']))
-    expect(settledNow()).toEqual([])
-    expect(marks.default).toBe(NOW + 60)
-  })
-})
-
-describe('a project shared between agents', () => {
-  const settle = () =>
-    settleProject(
-      [
-        { loaded: [desktopChat], owner: mine, project },
-        { loaded: [scoutChat], owner: scouts, project }
-      ],
-      copy,
-      vi.fn()
-    )
-
-  beforeEach(() => void (chats = [desktopChat, scoutChat]))
-
-  it('is settled for each of them, and stays for all while one of their chats runs', async () => {
-    publishSessionState('runtime-scout', { ...createClientSessionState('scout-chat'), busy: true })
-
-    expect(await settle()).toBe(false)
-    expect(settledNow()).toEqual(['desktop-chat'])
-    // Marked for both first, then taken back for both: the project is one, and it is not settled yet.
-    expect(marked(false)).toEqual(['default', 'scout'])
-    expect(marks).toEqual({ default: null, scout: null })
-    expect(messages()).toEqual([
-      'Settled 1 chat in Website. 1 still running or waiting for you. Website stays in the list until then.'
-    ])
-
-    press()
-    await vi.waitFor(() => expect(settledNow()).toEqual([]))
-  })
-
-  it('keeps the mark of an agent that settled its copy before, through a refusal and through an Undo', async () => {
-    const before = { loaded: [], owner: mine, project: { ...project, settledAt: 90 }, settled: true }
-    const settleRest = () => settleProject([before, { loaded: [scoutChat], owner: scouts, project }], copy, vi.fn())
-    marks.default = 90
-
-    publishSessionState('runtime-scout', { ...createClientSessionState('scout-chat'), busy: true })
-    expect(await settleRest()).toBe(false)
-    expect(marks).toEqual({ default: 90, scout: null })
-
-    clearAllSessionStates()
-    clearNotifications()
-    expect(await settleRest()).toBe(true)
-    // The project is settled for both of them now, whichever settle did it.
-    expect(messages()).toEqual(['Settled Website with 1 chat. Settled for all 2 agents that share it.'])
-
-    press()
-    await vi.waitFor(() => expect(settledNow()).toEqual([]))
-    await vi.waitFor(() => expect(marks).toEqual({ default: 90, scout: null }))
-  })
-
-  it('is left unmarked for all, with nothing settled, where one of them cannot be marked', async () => {
-    gateway.request.mockImplementation(async (connection, profile, method, params) => {
-      if (method === 'projects.settle' && profile === 'scout') {
-        throw new Error('no such project')
-      }
-
-      return projects(connection, profile, method, params)
-    })
-
-    await expect(settle()).rejects.toThrow('no such project')
-    expect(server.writes).toEqual([])
-    expect(marks).toEqual({ default: null })
-    expect($notifications.get()).toEqual([])
   })
 })
 
@@ -681,9 +421,13 @@ describe.each([
   let sending: () => Promise<unknown> = async () => {}
 
   /** The gateway's own pages: the open chats as they were when it was asked, 25 at a time, the latest first. */
-  const paged = async (connection: unknown, profile: string, method: string, params: Record<string, unknown>) => {
+  const paged = async (_connection: unknown, _profile: string, method: string, params: Record<string, unknown>) => {
+    if (method === 'projects.list') {
+      return { projects: [{ created_at: 1, folders: [{ path: '/work/site' }], id: 'web', name: 'Website' }] }
+    }
+
     if (method !== 'projects.tree' && method !== 'projects.project_sessions') {
-      return projects(connection, profile, method, params)
+      return {}
     }
 
     const open = listed().filter(row => !row.settled_at)
@@ -728,11 +472,7 @@ describe.each([
     $portalAgentProjects.set({
       [agentSidebarKey(mine)]: { projects: [{ ...project, folders: ['/work/site'] }], sessionProject: {} }
     })
-    gateway.request.mockImplementation(async (connection, profile, method, params) =>
-      method === 'projects.list'
-        ? { projects: [{ created_at: 1, folders: [{ path: '/work/site' }], id: 'web', name: 'Website' }] }
-        : paged(connection, profile, method, params)
-    )
+    gateway.request.mockImplementation(paged)
     await syncPortalAgentProjects(mine)
     await loadMorePortalProjectSessions(mine, 'web')
     await loadMorePortalProjectSessions(mine, 'web')
@@ -818,79 +558,5 @@ describe.each([
     await settleDuring(() => fetchPortalProjectSessions(mine, 'web'), 3)
     await vi.waitFor(() => expect(pages()).toMatchObject({ loading: false, sessionCount: 79 }))
     expect(loaded()).toEqual(inPlace(3).slice(0, 25))
-  })
-})
-
-describe('reopening a project', () => {
-  const own = chat('own')
-  const [first, second] = [chat('first'), chat('second')]
-  const reopen = () =>
-    reopenProject([{ owner: mine, project: { ...project, settledAt: marks.default! } }], copy, vi.fn())
-
-  /** The project settled with two chats, beside one that was settled on its own before. */
-  beforeEach(async () => {
-    chats = [own, first, second]
-    await settleChats([own], copy)
-    vi.setSystemTime((NOW + 60) * 1000)
-    await settleProject([{ loaded: [], owner: mine, project }], copy, vi.fn())
-    clearNotifications()
-    expect(settledNow()).toEqual(['first', 'own', 'second'])
-  })
-
-  it('brings back the chats its settling put away and no other, whenever those were settled last', async () => {
-    // Back for a moment, and settled again: later than the project now, but still on its own.
-    await reopenPicked([asListed(own)], copy)
-    press()
-    await vi.waitFor(() => expect(settledNow()).toEqual(['first', 'own', 'second']))
-    clearNotifications()
-
-    await reopen()
-    expect(settledNow()).toEqual(['own'])
-    expect(marks.default).toBeNull()
-    expect(messages()).toEqual([])
-  })
-
-  it('brings back a chat that was reopened alone and put back since', async () => {
-    await reopenPicked([asListed(first)], copy)
-    press()
-    await vi.waitFor(() => expect(settledNow()).toEqual(['first', 'own', 'second']))
-
-    await reopen()
-    expect(settledNow()).toEqual(['own'])
-  })
-
-  it('leaves a chat that was moved to another project since', async () => {
-    chats = [own, first, { ...second, project_id: 'other' }]
-
-    await reopen()
-    expect(settledNow()).toEqual(['own', 'second'])
-  })
-
-  it('stays settled while one of its chats could not be reopened, and its notice brings back the rest', async () => {
-    refused = ['second']
-    await reopen()
-    expect(settledNow()).toEqual(['own', 'second'])
-    expect(marks.default).not.toBeNull()
-    expect($notifications.get().map(shown => [shown.message, shown.action?.label])).toEqual([
-      ['1 could not be reopened. Try again.', 'Reopen']
-    ])
-
-    refused = []
-    press()
-    await vi.waitFor(() => expect(settledNow()).toEqual(['own']))
-    await vi.waitFor(() => expect(marks.default).toBeNull())
-  })
-
-  it('changes nothing where its settled chats cannot all be read, and says that', async () => {
-    unread = [{ error: 'disk I/O error', profile: 'default' }]
-    const sent = server.writes.length
-    await reopen()
-
-    expect(server.writes).toHaveLength(sent)
-    expect(marks.default).not.toBeNull()
-    expect($notifications.get()[0]).toMatchObject({
-      kind: 'error',
-      title: 'Not every chat of Website could be read, so nothing was changed. Try again.'
-    })
   })
 })

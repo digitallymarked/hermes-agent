@@ -226,7 +226,6 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
         settled_at=row.get("settled_at"),
-        settled_with=row.get("settled_with"),
         fork_after_row_id=(
             fid
             if isinstance(

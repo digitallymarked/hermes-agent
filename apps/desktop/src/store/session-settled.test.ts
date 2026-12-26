@@ -6,7 +6,6 @@ import { deferred } from '@/test/deferred'
 import { makeSessionInfo } from '@/test/session-info'
 import { settleBackend } from '@/test/settle-backend'
 
-import { isProjectSettled } from './project-settled'
 import { $messagingSessions, $sessions, touchSessionActivity } from './session'
 import { applySessionsChangeDelta } from './session-delta-patch'
 import {
@@ -17,8 +16,6 @@ import {
   $shelvedSessions,
   forgetSettledSession,
   holdOwners,
-  listOpenMessagingChats,
-  listSettledChats,
   loadMoreSettledSessions,
   loadSettledSessions,
   resetSettledSessions,
@@ -76,9 +73,7 @@ async function backend({ body, connectionId, method, path }: ApiRequest): Promis
   }
 
   if (url.pathname.startsWith('/api/sessions/')) {
-    const { settledAt, settledWith } = server.chat(id)
-
-    return { ...stored.find(chat => chat.id === id), settled_at: settledAt, settled_with: settledWith }
+    return { ...stored.find(chat => chat.id === id), settled_at: server.chat(id).settledAt }
   }
 
   const limit = Number(url.searchParams.get('limit'))
@@ -324,8 +319,8 @@ const reread = () =>
 describe.each([
   { list: $messagingSessions, source: 'telegram', what: 'a messaging chat' },
   { list: $sessions, source: 'desktop', what: 'an ordinary chat' }
-])('$what, settled with its project and brought back,', ({ list, source }) => {
-  const chat = row('chat', { message_count: 1, settled_at: null, settled_with: null, source })
+])('$what, settled and brought back,', ({ list, source }) => {
+  const chat = row('chat', { message_count: 1, settled_at: null, source })
   const listed = () => [...$sessions.get(), ...$messagingSessions.get()].map(({ id, settled_at }) => [id, settled_at])
 
   beforeEach(() => {
@@ -334,27 +329,27 @@ describe.each([
   })
 
   it('is listed as settled and then as open in another window', async () => {
-    server.change('chat', { settledAt: NOW, settledWith: 'web' })
+    server.change('chat', { settledAt: NOW })
     await reread()
-    expect(list.get()).toMatchObject([{ settled_at: NOW, settled_with: 'web' }])
+    expect(list.get()).toMatchObject([{ settled_at: NOW }])
     expect(ids($shelvedSessions.get())).toEqual(['chat'])
 
-    server.change('chat', { settledAt: null, settledWith: null })
+    server.change('chat', { settledAt: null })
     await reread()
-    expect(list.get()).toMatchObject([{ settled_at: null, settled_with: null }])
+    expect(list.get()).toMatchObject([{ settled_at: null }])
     expect($shelvedSessions.get()).toEqual([])
   })
 
   it('is open again, once and in its own list, in the window that did both, and stays so', async () => {
-    const { moved } = await settleSessions([chat], { project: 'web' })
+    const { moved } = await settleSessions([chat])
     await reread()
-    expect(list.get()).toMatchObject([{ settled_at: NOW, settled_with: 'web' }])
+    expect(list.get()).toMatchObject([{ settled_at: NOW }])
 
     await undoMoves(moved, holdOwners())
 
     for (const read of [async () => {}, reread]) {
       await read()
-      expect(list.get()).toMatchObject([{ settled_at: null, settled_with: null }])
+      expect(list.get()).toMatchObject([{ settled_at: null }])
       expect(listed()).toEqual([['chat', null]])
       expect($shelvedSessions.get()).toEqual([])
     }
@@ -372,8 +367,6 @@ describe.each([
 
 describe('a chat just written to from a computer whose clock is a minute ahead of the gateway’s', () => {
   const chat = row('chat', { last_active: NOW - 70, message_count: 1, settled_at: null })
-  /** Settled with it, by the gateway's clock. */
-  const project = { createdAt: 1, id: 'web', name: 'Website', settledAt: NOW - 60 }
 
   beforeEach(() => {
     server = settleBackend(() => Date.now() / 1000 - 60)
@@ -384,7 +377,6 @@ describe('a chat just written to from a computer whose clock is a minute ahead o
 
   describe.each([
     { settle: () => settleSessions($sessions.get()), window: 'in this window' },
-    { settle: () => settleSessions(stored), window: 'in this window with its project, by the row its gateway has' },
     { settle: async () => server.change('chat', { settledAt: NOW - 60 }), window: 'in another one' }
   ])('and settled $window', ({ settle }) => {
     beforeEach(async () => {
@@ -394,7 +386,6 @@ describe('a chat just written to from a computer whose clock is a minute ahead o
 
     it('is settled, whatever is read of it next', async () => {
       expect(ids($shelvedSessions.get())).toEqual(['chat'])
-      expect(isProjectSettled(project, { openChats: 0, settledChats: $shelvedSessions.get() })).toBe(true)
 
       shelf = [{ ...stored[0], settled_at: NOW - 60 }]
       await loadSettledSessions()
@@ -423,19 +414,10 @@ describe('a chat just written to from a computer whose clock is a minute ahead o
     })
   })
 
-  it.each([
-    { rows: () => $sessions.get(), what: 'the listed row' },
-    { rows: () => stored, what: 'the row its gateway has, as its project is settled' }
-  ])('is settled at once by $what, before anything is read again, and Undo stands', async ({ rows }) => {
-    const { moved } = await settleSessions(rows())
+  it('is settled at once, before anything is read again, and Undo stands', async () => {
+    const { moved } = await settleSessions($sessions.get())
     expect(ids($shelvedSessions.get())).toEqual(['chat'])
     expect(stillStands(moved, holdOwners())).toBe(true)
-  })
-
-  it('stays in the list with a message that came while it was on its way to be settled', async () => {
-    beforeWrite = () => $sessions.set([{ ...chat, last_active: NOW - 59 }])
-    await settleSessions(stored)
-    expect($shelvedSessions.get()).toEqual([])
   })
 })
 
@@ -569,53 +551,6 @@ it('pages several gateways by when their chats were settled, whichever filled it
     expect($shelvedSessions.get().map(chat => chat.id)).toEqual(all.slice(0, pages * 500).map(chat => chat.id))
     expect($settledHasMore.get()).toBe(more)
   }
-})
-
-it.each([
-  { from: { settled_at: NOW - 10 }, list: listSettledChats, other: {}, what: 'settled' },
-  { from: { source: 'telegram' }, list: listOpenMessagingChats, other: { source: 'desktop' }, what: 'open messaging' }
-])('lists every $what chat of one agent, past the page that is loaded and without its namesake', async test => {
-  shelf = Array.from({ length: 501 }, (_, index) => row(`chat-${index}`, test.from))
-  shelf.push(row('other', test.other), row('namesake', { ...test.from, connection_id: 'studio' }))
-  // The Webapp answers with every gateway's chats, whichever was asked, and says of each what it could not read.
-  coverage = {
-    errors: [
-      { error: 'disk I/O error', profile: 'work' },
-      { connection_id: 'attic', error: 'unreachable', profile: 'all' }
-    ],
-    uncovered_connections: ['garage']
-  }
-
-  expect(ids(await test.list({ connectionId: null, profile: 'default' }, holdOwners()))).toEqual(
-    ids(shelf.slice(0, 501))
-  )
-})
-
-it.each([
-  { agent: { connectionId: null, profile: 'work' }, whose: 'a profile that could not be read' },
-  { agent: { connectionId: 'attic', profile: 'default' }, whose: 'a gateway that could not be read' },
-  { agent: { connectionId: 'garage', profile: 'default' }, whose: 'a gateway it did not reach' }
-])('does not pass off the chats of $whose as all there are', async ({ agent }) => {
-  coverage = {
-    errors: [
-      { error: 'disk I/O error', profile: 'work' },
-      { connection_id: 'attic', error: 'unreachable', profile: 'all' }
-    ],
-    uncovered_connections: ['garage']
-  }
-
-  await expect(listSettledChats(agent, holdOwners())).rejects.toThrow()
-})
-
-it('does not pass off a list that ends before its own count as all there is, nor doubt one that is read to its end', async () => {
-  const agent = { connectionId: null, profile: 'default' }
-  shelf = [row('only', { settled_at: NOW - 10 })]
-  coverage = { total: 700 }
-  await expect(listSettledChats(agent, holdOwners())).rejects.toThrow()
-
-  // A compressed chat can count once more than it is listed.
-  coverage = { total: 2 }
-  expect(ids(await listSettledChats(agent, holdOwners()))).toEqual(['only'])
 })
 
 it.each([

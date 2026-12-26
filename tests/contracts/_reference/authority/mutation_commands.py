@@ -25,7 +25,6 @@ from session_rules.turns import typed_prompt_content
 from .._authority import session_runtime
 from ..conversation import _turn_policy as policy
 from ..conversation.lineage import compression_tip
-from ..conversation.sessions_titles_config import UNSETTLED
 from ..conversation.transcript_store import _messages_namespace, _replay_dict, advance_conversation_generation, insert_rows
 from . import admissions_rows as rows
 from . import mutation_guards as guards
@@ -65,9 +64,9 @@ def _set_settled(repo: Any, session_id: str, settle: Mapping[str, Any]) -> tuple
     if settle["settled"] and not settled:
         _require_settleable(repo, session_id, lineage)
         mark, settled = max(time.time(), last_active), True
-        moved = sessions._set_lineage_flag(store.scope, SessionId(session_id), {"settled_at": mark, "settled_with": settle.get("settled_with")})
+        moved = sessions._set_lineage_flag(store.scope, SessionId(session_id), {"settled_at": mark})
     elif settled and not settle["settled"] and settle.get("expected_settled_at", mark) == mark:
-        moved, settled = sessions._set_lineage_flag(store.scope, SessionId(session_id), UNSETTLED), False
+        moved, settled = sessions._set_lineage_flag(store.scope, SessionId(session_id), {"settled_at": None}), False
     return moved, {"settled": settled, "settled_at": mark if settled else None, "settled_changed": bool(moved)}
 
 
@@ -117,7 +116,7 @@ def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[s
         if key == "archived":
             values["auto_archived"] = False
         if key == "pinned" and value:
-            values.update(UNSETTLED)
+            values["settled_at"] = None
         affected.update(store.sessions._set_lineage_flag(store.scope, SessionId(session_id), values))
         if key == "archived" and value:
             affected.update(store.sessions._retire_canonical_bot_chat(store.scope, session_id))

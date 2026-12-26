@@ -169,7 +169,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
-    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id", "settled_at", "settled_with",
+    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id", "settled_at",
 )
 
 #: The columns a ``compact_rows`` listing does not read.
@@ -484,8 +484,6 @@ class SessionRecord:
     fork_after_row_id: Optional[int] = None
     #: When the user settled the chat; ``None`` when not. Activity after it, or a pin, makes the chat active again.
     settled_at: Optional[float] = None
-    #: The project whose settling put the chat away, which brings it back with it; ``None`` for a chat settled by itself.
-    settled_with: Optional[str] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}

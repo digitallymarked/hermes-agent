@@ -262,38 +262,26 @@ it('choosing a project shows it alone from the top, closes both menus and goes b
 })
 
 it('is in its order as it opens, and nothing that happens meanwhile moves a row', () => {
-  const projects = [
-    project('Old site', { settledAt: 600 }),
-    project('Sprint 10'),
-    project('Garden'),
-    project('Sprint 2'),
-    project('Attic', { settledAt: 700 }),
-    project('Bakery')
-  ]
-  const filed = { 'Bake bread': 'Bakery', 'Dig a pond': 'Garden', 'Plan it': 'Sprint 10', 'Water it': 'Garden' }
   const chats = [chat('Dig a pond', 100), chat('Water it', 300), chat('Bake bread', 200)]
-  give(projects, filed)
+  give(
+    ['Sprint 10', 'Garden', 'Sprint 2', 'Attic', 'Bakery'].map(name => project(name)),
+    { 'Bake bread': 'Bakery', 'Dig a pond': 'Garden', 'Plan it': 'Sprint 10', 'Water it': 'Garden' }
+  )
   $sessions.set(chats)
   $inboxProject.set({ owner: { connectionId: 'local', profile: 'default' }, projectId: 'Sprint 2' })
   mount()
   openList()
 
-  const first = ['All projects', 'Sprint 2', 'Garden', 'Bakery', 'Sprint 10', 'AtticSettled', 'Old siteSettled']
+  const first = ['All projects', 'Sprint 2', 'Garden', 'Bakery', 'Attic', 'Sprint 10']
   expect(listed()).toEqual(first)
 
-  // Chats answer, and another window brings a settled project back: the list says so where the row stands.
+  // Chats answer meanwhile.
   act(() => $sessions.set([...chats, chat('Plan it', 900), chat('Bake bread', 800)]))
-  act(() =>
-    give(
-      projects.map(item => ({ ...item, settledAt: undefined })),
-      filed
-    )
-  )
-  expect(listed()).toEqual(first.map(said => said?.replace('Settled', '')))
+  expect(listed()).toEqual(first)
 
   escape()
   openList()
-  expect(listed()).toEqual(['All projects', 'Sprint 2', 'Sprint 10', 'Bakery', 'Garden', 'Attic', 'Old site'])
+  expect(listed()).toEqual(['All projects', 'Sprint 2', 'Sprint 10', 'Bakery', 'Garden', 'Attic'])
 })
 
 it('a project that goes while the list is open leaves it, a new one joins at the end, and the field stays', () => {
@@ -742,20 +730,6 @@ it('Archived does not wait for a page of the project’s open chats', async () =
   expect(nothing()).toBeTruthy()
 })
 
-it('a settled project has its shelf and the count of that at once, and still no word of there being no chats', async () => {
-  leaveUnanswered()
-  give([project('Shop', { backend: true, settledAt: 600 })], { 'Old order': 'Shop' })
-  $settledSessions.set([{ ...chat('Old order', 40), settled_at: 900 }])
-  mount()
-
-  choose('Shop')
-  await rest()
-  expect(titles()).toEqual(['Old order'])
-  expect(count('Shop')).toBe('1')
-  expect(skeletons()).toBe(0)
-  expect(nothing()).toBeNull()
-})
-
 it('a project with a chat on screen shows that and its count at once, before its first page is in', async () => {
   leaveUnanswered()
   give([project('Shop', { backend: true })], { 'New order': 'Shop' })
@@ -843,40 +817,16 @@ it('a project that only this window has does not say that it is empty while it s
   expect([nothing(), count('Shop')]).toEqual([null, undefined])
 })
 
-it.each([true, false])(
-  'the shelf of a settled project is open whatever its fold (%s), and offers no toggle that only changes that',
-  async fold => {
-    $settledShelfOpen.set(fold)
-    give([project('Shop', { settledAt: 600 })], { 'Old order': 'Shop' })
-    $settledSessions.set([{ ...chat('Old order', 40), settled_at: 900 }])
-    mount()
-    const heading = () => document.querySelector('[data-slot="settled-shelf"] .portal-hidden-heading')!
-    expect(heading().getAttribute('aria-expanded')).toBe(`${fold}`)
-
-    choose('Shop')
-    await rest()
-    expect(titles()).toEqual(['Old order'])
-    expect(heading().textContent).toBe('Settled1')
-    expect(heading().matches('button, [aria-expanded], [tabindex]')).toBe(false)
-    fireEvent.click(heading())
-    expect($settledShelfOpen.get()).toBe(fold)
-
-    act(() => $inboxProject.set(null))
-    expect(titles()).toEqual(fold ? ['Old order'] : [])
-    fireEvent.click(screen.getByRole('button', { name: /^Settled/ }))
-    expect($settledShelfOpen.get()).toBe(!fold)
-  }
-)
-
-it('a settled project has chats, on the shelf or past what that has read, and never says that it has none', async () => {
+it('a project whose chats are all settled is not said to have none: they are in Settled, or past what that has read', async () => {
   gateway.request.mockResolvedValue(page('Shop'))
-  give([project('Shop', { backend: true, settledAt: 600 })], { 'Old order': 'Shop' })
+  give([project('Shop', { backend: true })], { 'Old order': 'Shop' })
   $settledSessions.set([{ ...chat('Old order', 40), settled_at: 900 }])
   mount()
   choose('Shop')
   await rest()
+  expect([titles(), nothing(), count('Shop')]).toEqual([[], null, undefined])
+  fireEvent.click(screen.getByRole('button', { name: /^Settled/ }))
   expect(titles()).toEqual(['Old order'])
-  expect([nothing(), count('Shop')]).toEqual([null, '1'])
 
   act(() => {
     $settledSessions.set([])
@@ -885,5 +835,5 @@ it('a settled project has chats, on the shelf or past what that has read, and ne
   expect([nothing(), count('Shop')]).toEqual([null, undefined])
 
   act(() => $settledHasMore.set(false))
-  expect(nothing()?.textContent).toBe('No sessions yet')
+  expect([nothing()?.textContent, count('Shop')]).toEqual(['No sessions yet', '0'])
 })

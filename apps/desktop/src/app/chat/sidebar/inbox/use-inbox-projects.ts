@@ -11,12 +11,10 @@ import {
   $portalOptimisticSessionProject,
   $portalProjectBackendSupport,
   $portalProjectSessions,
-  type AgentPortalProjects,
   agentPortalProjectsFor,
   backendProjectOwnerMapForAgent,
   clearPendingPortalProjectNewChat,
   isPortalOwnerRegistered,
-  mergePortalProjectView,
   ownerSupportsProjectMembership,
   type PortalLocalProjectReads,
   portalOptimisticKey,
@@ -25,24 +23,15 @@ import {
   portalProjectCacheKey
 } from '@/store/portal-projects'
 import { fetchLocalPortalProjectSessions, portalProjectSessionsEntry } from '@/store/portal-projects-local'
-import {
-  fetchPortalProjectSessions,
-  loadMorePortalProjectSessions,
-  sessionRowMatchesPortalOwner
-} from '@/store/portal-projects-sync'
-import { isProjectSettled } from '@/store/project-settled'
+import { fetchPortalProjectSessions, loadMorePortalProjectSessions } from '@/store/portal-projects-sync'
 import { $selectedStoredSessionId } from '@/store/session'
-import { $removedSessionIds } from '@/store/session-removal'
-import { $archivedSessions } from '@/store/sidebar-archive'
 
-import { isSharedProject } from '../portal/portal-share-agents'
-import { isOwnerSessionPinned, resolveAgentProjectSessions } from '../portal/portal-sidebar'
+import { resolveAgentProjectSessions } from '../portal/portal-sidebar'
 import { NEW_SESSION_DRAFT_ID } from '../provisional-chats'
 import { sessionRowKey } from '../simplified-session-identity'
-import { agentKey, agentOwner, sessionAgentKey, type SimplifiedAgent } from '../use-simplified-agents'
+import { agentOwner, sessionAgentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
-import { listedProjectKey, projectCopies } from './project-choices'
-import type { InboxSidebarLists } from './use-inbox-sidebar'
+import { projectCopies } from './project-choices'
 
 export interface RowProject {
   owner: AgentSidebarOwner
@@ -52,35 +41,8 @@ export interface RowProject {
 /** A project's identity across agents: its id is unique only to its owner. */
 export const rowProjectKey = ({ owner, project }: RowProject) => portalProjectCacheKey(owner, project.id)
 
-/** The project each chat of one agent is filed in, by the chat's id. It is the one rule for what a project shows,
- *  what settling it puts away and what reopening it brings back: an explicit assignment first, then the chat's
- *  working folder, then the project its gateway `listed` it in. Chats in no project are absent. */
-export function agentChatProjects(
-  owner: AgentSidebarOwner,
-  chats: readonly SessionInfo[],
-  listed: ReadonlyMap<string, string>,
-  all = $portalAgentProjects.get(),
-  optimisticMap = $portalOptimisticSessionProject.get(),
-  support = $portalProjectBackendSupport.get()
-): ReadonlyMap<string, PortalProject> {
-  const entry = agentPortalProjectsFor(all, owner)
-  const active = new Map(entry.projects.filter(item => !item.archived).map(item => [item.id, item]))
-  const { map } = resolveAgentProjectSessions(entry, chats, listed, {
-    backendSupportsProjectId: ownerSupportsProjectMembership(owner, chats, support),
-    optimisticMap,
-    owner
-  })
-
-  return new Map(
-    chats.flatMap(({ id }) => {
-      const project = active.get(map.get(id) ?? '')
-
-      return project ? [[id, project] as const] : []
-    })
-  )
-}
-
-/** The project each chat belongs to, whichever agent it is with. */
+/** The project each chat belongs to, whichever agent it is with: an explicit assignment first, then its working folder,
+ *  then the project its gateway lists it in. Chats in no project are absent. */
 export function resolveRowProjects(
   rows: readonly SessionInfo[],
   agents: readonly SimplifiedAgent[],
@@ -113,12 +75,17 @@ export function resolveRowProjects(
       continue
     }
 
-    const active = agentPortalProjectsFor(all, owner).projects.filter(item => !item.archived)
-    const listed = backendProjectOwnerMapForAgent(cache, owner, new Set(active.map(item => item.id)))
-    const filed = agentChatProjects(owner, owned, listed, all, optimisticMap, support)
+    const entry = agentPortalProjectsFor(all, owner)
+    const active = new Map(entry.projects.filter(item => !item.archived).map(item => [item.id, item]))
+    const { map } = resolveAgentProjectSessions(
+      entry,
+      owned,
+      backendProjectOwnerMapForAgent(cache, owner, new Set(active.keys())),
+      { backendSupportsProjectId: ownerSupportsProjectMembership(owner, owned, support), optimisticMap, owner }
+    )
 
     for (const row of owned) {
-      const project = filed.get(row.id)
+      const project = active.get(map.get(row.id) ?? '')
 
       if (project) {
         found.set(sessionRowKey(row), { owner, project })
@@ -167,105 +134,6 @@ export function useProjectColor(projects: ReadonlyMap<string, RowProject>, shown
     (row: SessionInfo) => (lead ?? projects.get(sessionRowKey(row)))?.project.color ?? null,
     [lead, projects]
   )
-}
-
-/** The chats among `rows` that are filed in this agent's copy of a project. */
-export const filedIn = (copy: RowProject, rows: readonly SessionInfo[], projects: ReadonlyMap<string, RowProject>) =>
-  rows.filter(row => {
-    const found = projects.get(sessionRowKey(row))
-
-    return found !== undefined && rowProjectKey(found) === rowProjectKey(copy)
-  })
-
-/** When each shared project was last settled, by `listedProjectKey`. An agent that joins it after has no mark of its own,
- *  and does not bring it back: the project is settled there too, until that agent has an open chat in it. */
-function sharedMarks(
-  agents: readonly SimplifiedAgent[],
-  all: Record<string, AgentPortalProjects>
-): ReadonlyMap<string, number> {
-  const marks = new Map<string, number>()
-
-  for (const agent of agents) {
-    const owner = agentOwner(agent)
-
-    for (const project of agentPortalProjectsFor(all, owner).projects) {
-      if (project.settledAt !== undefined && isSharedProject(project)) {
-        const key = listedProjectKey({ owner, project })
-        marks.set(key, Math.max(project.settledAt, marks.get(key) ?? 0))
-      }
-    }
-  }
-
-  return marks
-}
-
-/** The projects that are settled, by `rowProjectKey`, each agent's copy of a shared one by itself. How many chats
- *  of one are open is counted as the sidebar by agent counts a folder's, with the settled ones put away. */
-export function useSettledProjects(
-  { agents, settled, shared }: InboxSidebarLists,
-  projects: ReadonlyMap<string, RowProject>
-): ReadonlySet<string> {
-  const all = useStore($portalAgentProjects)
-  const archived = useStore($archivedSessions)
-  const cache = useStore($portalProjectSessions)
-  const localCache = useStore($portalLocalProjectSessions)
-  const optimisticMap = useStore($portalOptimisticSessionProject)
-  const removedIds = useStore($removedSessionIds)
-  const support = useStore($portalProjectBackendSupport)
-  const { pinnedIds } = shared
-
-  return useMemo(() => {
-    const keys = new Set<string>()
-    const marks = sharedMarks(agents.agents, all)
-
-    for (const agent of agents.agents) {
-      const owner = agentOwner(agent)
-      const agentProjects = agentPortalProjectsFor(all, owner)
-      const active = agentProjects.projects.filter(project => !project.archived)
-      const marked = active
-        .map(project => ({
-          ...project,
-          settledAt: project.settledAt ?? marks.get(listedProjectKey({ owner, project }))
-        }))
-        .filter(project => project.settledAt !== undefined)
-
-      if (marked.length === 0) {
-        continue
-      }
-
-      const rows = (agents.sessionsByAgent.get(agentKey(agent)) ?? []).filter(row => !row.provisional)
-      const unpinned = rows.filter(row => !pinnedIds.has(sessionRowKey(row)))
-      const putAway = settled.filter(row => sessionRowMatchesPortalOwner(row, owner))
-      const agentView = {
-        agentProjects,
-        allAgentSessionsById: new Map(rows.map(row => [row.id, row])),
-        archivedIds: new Set([...archived, ...putAway].map(row => row.id)),
-        backendOwnerMap: backendProjectOwnerMapForAgent(cache, owner, new Set(active.map(project => project.id))),
-        backendSupportsProjectId: ownerSupportsProjectMembership(owner, rows, support),
-        optimisticMap,
-        owner,
-        removedIds,
-        searching: false
-      }
-
-      for (const project of marked) {
-        const copy = { owner, project }
-        const { count } = mergePortalProjectView({
-          ...agentView,
-          backendEntry: portalProjectSessionsEntry(project, owner, cache, localCache),
-          isPinned: (id, row) => isOwnerSessionPinned(pinnedIds, owner, id, row),
-          loadedProjectSessions: filedIn(copy, unpinned, projects),
-          project
-        })
-
-        if (isProjectSettled(project, { openChats: count, settledChats: filedIn(copy, putAway, projects) })) {
-          keys.add(rowProjectKey(copy))
-        }
-      }
-    }
-
-    return keys
-  }, [agents, all, archived, cache, localCache, optimisticMap, pinnedIds, projects, removedIds, settled, support])
 }
 
 /** One agent's copy of the shown project, with what has been read of its chats. */

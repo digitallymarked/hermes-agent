@@ -3,8 +3,6 @@
 import sqlite3
 from contextlib import closing
 
-import pytest
-
 from persistence import SessionId
 from persistence.authority import runtime as rt
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
@@ -67,12 +65,11 @@ def test_a_store_from_before_settling_opens_with_its_history_and_settles_a_chat(
     assert "settled_at" in _session_columns(path)
 
 
-@pytest.mark.parametrize("column", ["settled_at", "settled_with"])
-def test_a_reader_lists_and_exports_a_store_no_writer_has_caught_up_yet(tmp_path, column):
+def test_a_reader_lists_and_exports_a_store_no_writer_has_caught_up_yet(tmp_path):
     """A backup or a listing may be the first to meet a store after an update. A reader adds no column, so one the
     store lacks reads as unset, and the store stays as it is until its owner opens it."""
     home = tmp_path / "profiles" / "scribe"
-    path = _lagging_store_with_history(home, column=column)
+    path = _lagging_store_with_history(home, column="settled_at")
     before = path.read_bytes()
 
     with open_persistence_reader(home) as store:
@@ -92,4 +89,4 @@ def test_a_reader_lists_and_exports_a_store_no_writer_has_caught_up_yet(tmp_path
             assert store.sessions.count_sessions(SessionCountQuery(settled=settled)) == count
 
     assert path.read_bytes() == before
-    assert column not in _session_columns(path)
+    assert "settled_at" not in _session_columns(path)

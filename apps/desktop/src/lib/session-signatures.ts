@@ -40,8 +40,7 @@ export function sameCronSignature(a: SessionInfo[], b: SessionInfo[]): boolean {
       // equality also tells an absent field (older backend) from an explicit NULL.
       session.project_id === other.project_id &&
       // Nor does settling a quiet chat, or taking that back.
-      session.settled_at === other.settled_at &&
-      session.settled_with === other.settled_with
+      session.settled_at === other.settled_at
     )
   })
 }

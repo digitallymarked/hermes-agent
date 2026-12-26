@@ -3,7 +3,7 @@
  *
  * `$inboxSidebar` is the single switch, on unless this machine's own choice in Settings or an explicit
  * `desktop.inbox_sidebar: false` turns it off. Off, the sidebar by agent, the chat tabs and the New chat
- * picker are exactly as they were, and a settled chat or project is listed there like any other.
+ * picker are exactly as they were, and a settled chat is listed there like any other.
  */
 import { atom, computed } from 'nanostores'
 

@@ -1542,7 +1542,6 @@ export interface SessionSearchResult {
   pinned?: boolean
   project_id?: null | string
   settled_at?: null | number
-  settled_with?: null | string
 }
 
 export interface SessionSearchResponse {

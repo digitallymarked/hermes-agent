@@ -2841,7 +2841,6 @@ export interface ProjectInfo {
   board_slug?: string | null
   primary_path?: string | null
   archived?: boolean
-  settled_at?: number | null
   created_at: number
   folders?: ProjectFolder[]
   agents?: string[] | null
@@ -2904,12 +2903,6 @@ export interface ProjectsArchiveParams {
   profile?: string | null
   id: string
   restore?: boolean
-}
-export interface ProjectsSettleParams {
-  profile?: string | null
-  id: string
-  reopen?: boolean
-  settled_at?: number | null
 }
 /** The full set of agents (profiles) the project should be shared with; never empty. */
 export interface ProjectsSetAgentsParams {
@@ -7529,8 +7522,6 @@ export interface RpcMethods {
   'projects.set_agents': { params: ProjectsSetAgentsParams; result: ProjectResult }
   /** Make one attached folder the project's primary path. */
   'projects.set_primary': { params: ProjectFolderParams; result: ProjectResult }
-  /** Settle (or with ``reopen`` bring back) a project; its chats are settled on their own. Answers the full listing. */
-  'projects.settle': { params: ProjectsSettleParams; result: ProjectsPayload }
   /** Project → repo → lane overview with counts and a few preview sessions per project. */
   'projects.tree': { params: ProjectsTreeParams; result: ProjectsTreeResult }
   /** Patch a project's display fields; answers the refreshed project. */
@@ -7912,7 +7903,6 @@ export const RPC_METHODS = [
   'projects.set_active',
   'projects.set_agents',
   'projects.set_primary',
-  'projects.settle',
   'projects.tree',
   'projects.update',
   'prompt.background',

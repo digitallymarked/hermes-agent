@@ -195,7 +195,7 @@ def _set_settled(holder, conn, session_id, settle):
     """The settle or reopen of ``persistence.authority.runtime.Sidebar``: ``(ids written, receipt fields)``."""
     from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
     from ..conversation._store.sql_common import _sql_session_last_active
-    write = partial(_set_lineage_column_in_transaction, holder, conn)
+    write = partial(_set_lineage_column_in_transaction, holder, conn, 'settled_at', session_id)
     lineage = conn.execute(
         _LINEAGE_CTE_SQL + f"SELECT s.id, s.settled_at, s.pinned, s.archived, {_sql_session_last_active('s')} AS last_active "
         'FROM sessions s WHERE s.id IN (SELECT id FROM lineage)', (session_id, session_id)).fetchall()
@@ -207,10 +207,9 @@ def _set_settled(holder, conn, session_id, settle):
         _require_settleable(holder, conn, session_id, lineage)
         # A message can carry a time ahead of this clock, and a mark before the last activity would settle nothing.
         mark, settled = max(time.time(), last_active), True
-        write('settled_with', session_id, settle.get('settled_with'))
-        moved = write('settled_at', session_id, mark)
+        moved = write(mark)
     elif settled and not settle['settled'] and settle.get('expected_settled_at', mark) == mark:
-        moved, settled = write('settled_at', session_id, None, extra_set_sql=', settled_with = NULL'), False
+        moved, settled = write(None), False
     return moved, {'settled': settled, 'settled_at': mark if settled else None, 'settled_changed': bool(moved)}
 
 

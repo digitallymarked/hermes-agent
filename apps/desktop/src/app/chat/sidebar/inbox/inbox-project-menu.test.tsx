@@ -10,7 +10,6 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { ConfirmHost } from '@/components/confirm-host'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import type { SessionInfo } from '@/hermes'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { $inboxProject, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $confirmRequest } from '@/store/confirm'
@@ -70,8 +69,6 @@ interface HostProject {
   folders: { path: string }[]
   id: string
   name: string
-  /** When each agent settled it: the one thing about it that is an agent's own. */
-  settled?: Record<string, number>
 }
 
 interface Params {
@@ -104,13 +101,7 @@ async function answer(connectionId: null | string, profile: string, method: stri
   if (method === 'projects.list') {
     const theirs = hosts[machine].filter(({ agents }) => agents.includes(profile))
 
-    return {
-      projects: theirs.map(({ settled, ...record }) => ({
-        ...record,
-        created_at: 1,
-        settled_at: settled?.[profile] ?? null
-      }))
-    }
+    return { projects: theirs.map(record => ({ ...record, created_at: 1 })) }
   }
 
   if (method === 'projects.project_sessions') {
@@ -357,7 +348,7 @@ afterEach(async () => {
 
 it('the strip has the project’s menu before its ×: the sidebar by agent’s own, without what moves a row there', async () => {
   const view = await mount()
-  expect(buttonsIn(strip()!)).toEqual(['Settle project: Website', 'Project actions: Website', 'Show all chats'])
+  expect(buttonsIn(strip()!)).toEqual(['Project actions: Website', 'Show all chats'])
   openMenu()
   const said = items()
 
@@ -535,37 +526,6 @@ it.each([
     await focused(trigger)
   }
 )
-
-it('a settled project stays settled with a new name, another color and one agent more', async () => {
-  const old = chat('Old order', 60, 'default', 'web', { settled_at: 900, settled_with: 'web' }) as SessionInfo
-  hosts.local[0].agents = ['default']
-  hosts.local[0].settled = { default: 900 }
-  $sessions.set([chat('Call home', 100, 'default', null)])
-  $settledSessions.set([old])
-  await mount()
-  const settled = () => buttonsIn(strip()!)[0]
-  expect(settled()).toBe('Reopen: Website')
-
-  rename('Webshop')
-  await focused(() => trigger('Webshop'))
-  choose('Share with agents…', 'Webshop')
-  tick('Scout')
-  click('Save')
-  await waitFor(() => expect(Object.keys(copies())).toEqual(['default', 'scout']))
-  expect(settled()).toBe('Reopen: Webshop')
-  expect(titles()).toEqual(['Old order'])
-  await focused(() => trigger('Webshop'))
-})
-
-it('for an agent that has not settled it itself, the project is settled as of when another last did', async () => {
-  hosts.local[0].agents = ['default', 'ops', 'scout']
-  hosts.local[0].settled = { default: 900, ops: 500 }
-  $sessions.set([chat('Call home', 100, 'default', null)])
-  $settledSessions.set([chat('Old logo', 700, 'scout', 'web', { settled_at: 900 })])
-  await mount()
-
-  expect(buttonsIn(strip()!)[0]).toBe('Reopen: Website')
-})
 
 // ── Deleting it ─────────────────────────────────────────────────────────────────────────────────
 

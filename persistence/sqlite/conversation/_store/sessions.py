@@ -937,7 +937,7 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
     if column == "archived" and not extra_set_sql:
         extra_set_sql = ", auto_archived = 0"
     if column == "pinned" and value:
-        extra_set_sql += ", settled_at = NULL, settled_with = NULL"
+        extra_set_sql += ", settled_at = NULL"
     return [row[0] for row in conn.execute(
         _LINEAGE_CTE_SQL + f"""
             UPDATE sessions

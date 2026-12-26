@@ -25,7 +25,6 @@ import { sessionRowKey } from '../simplified-session-identity'
 
 import { useInboxCopy } from './inbox-copy'
 import { listedProjectKey, matchProjects, orderProjects, type ProjectChoice, projectChoices } from './project-choices'
-import { useSettleCopy } from './settle-copy'
 import { resolveRowProjects, type RowProject, type useShownProjects } from './use-inbox-projects'
 import type { InboxSidebarLists } from './use-inbox-sidebar'
 
@@ -35,14 +34,11 @@ const SEARCH_THRESHOLD = 8
 interface ProjectLineProps {
   agents: InboxSidebarLists['agents']
   chosen: RowProject | undefined
-  /** The projects that are settled, each agent's copy by itself. */
-  settled: ReadonlySet<string>
 }
 
 /** The Filters menu's Project line, and what its button says while the list is narrowed to a project. */
 export function useProjectFilter(
   agents: InboxSidebarLists['agents'],
-  settled: ReadonlySet<string>,
   shown: ReturnType<typeof useShownProjects>
 ): ProjectFilter {
   const copy = useInboxCopy()
@@ -50,7 +46,7 @@ export function useProjectFilter(
 
   return {
     label: chosen && `${copy.project}: ${chosen.project.name}`,
-    line: <ProjectLine agents={agents} chosen={chosen} settled={settled} />
+    line: <ProjectLine agents={agents} chosen={chosen} />
   }
 }
 
@@ -73,10 +69,10 @@ function loadedActivity({ agents, owner }: InboxSidebarLists['agents']): Readonl
   return activity
 }
 
-function ProjectLine({ agents, chosen, settled }: ProjectLineProps) {
+function ProjectLine({ agents, chosen }: ProjectLineProps) {
   const copy = useInboxCopy()
   const all = useStore($portalAgentProjects)
-  const choices = projectChoices(agents.agents, all, settled)
+  const choices = projectChoices(agents.agents, all)
   const listOpen = useRef(false)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -136,7 +132,6 @@ const ownMark = ({ createdAt, path }: NonNullable<ProjectChoice['twin']>, locale
 function ProjectList({ activity, choices, chosen }: ProjectListProps) {
   const { locale } = useI18n()
   const copy = useInboxCopy()
-  const settleCopy = useSettleCopy()
   const [query, setQuery] = useState('')
   const [typing, setTyping] = useState(false)
   const fieldRef = useRef<HTMLInputElement>(null)
@@ -214,7 +209,7 @@ function ProjectList({ activity, choices, chosen }: ProjectListProps) {
             // What Enter takes, while it is the field's Enter. Left out, not undefined: a focused row has its own.
             {...(typed && typing && place === 0 ? { 'data-highlighted': '' } : {})}
           >
-            <span className="min-w-0 flex-1 wrap-anywhere">
+            <span className="min-w-0 wrap-anywhere">
               {choice.name}
               {choice.agents && (
                 <span
@@ -225,7 +220,6 @@ function ProjectList({ activity, choices, chosen }: ProjectListProps) {
                 </span>
               )}
             </span>
-            {choice.settled && <span className="text-(--ui-text-tertiary)">{settleCopy.settled}</span>}
           </DropdownMenuRadioItem>
         ))}
         {found.length === 0 && (

@@ -72,7 +72,7 @@ the place of the open one, whose turn goes on, and Back returns to it.
 
 For a list per agent, with chat tabs, turn off **Settings → Appearance → One list of chats**; what follows
 about Pinned and agents describes that list. It has no Settle, and what you settled is listed there like any
-other chat or project until you turn the one list on again. Chat tabs you had open before are there again too.
+other chat until you turn the one list on again. Chat tabs you had open before are there again too.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats

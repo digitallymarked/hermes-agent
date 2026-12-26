@@ -1649,8 +1649,8 @@ describe('settled chats in the lists', () => {
   })
 
   it('one that another window brought back is open with the next refresh, though nothing else on its row has moved', async () => {
-    const settled = (chats: SessionInfo[]) => chats.map(chat => ({ ...chat, settled_at: 2000, settled_with: 'web' }))
-    const open = [row('back', { settled_at: null, settled_with: null })]
+    const settled = (chats: SessionInfo[]) => chats.map(chat => ({ ...chat, settled_at: 2000 }))
+    const open = [row('back', { settled_at: null })]
     const openSignal = open.map(chat => ({ ...chat, id: 'signal-back', source: 'signal' }))
     listSidebarSessions.mockResolvedValue(sidebar({ sessions: open }, [], openSignal))
     listAllProfileSessions.mockImplementation(messagingPage(openSignal))

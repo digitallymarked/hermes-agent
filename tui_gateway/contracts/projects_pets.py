@@ -41,9 +41,6 @@ class ProjectInfo(Result):
     board_slug: str | None = None
     primary_path: str | None = None
     archived: bool = False
-    #: When the agent asked settled the project (epoch seconds); null when it has not, whatever the other agents
-    #: sharing it did. A chat active after it brings the project back.
-    settled_at: float | None = None
     created_at: int
     folders: list[ProjectFolder] = Field(default_factory=list)
     agents: list[str] | None = None
@@ -135,16 +132,6 @@ class ProjectsArchiveParams(ProjectIdParams):
 
 method("projects.archive", params=ProjectsArchiveParams, result=ProjectsPayload,
        doc="Archive (or with ``restore`` un-archive) a project; answers the full listing.")
-
-
-class ProjectsSettleParams(ProjectIdParams):
-    reopen: bool = False
-    #: With ``reopen``: only while this is the agent's ``ProjectInfo.settled_at``, so an undo leaves a later settle alone.
-    settled_at: float | None = None
-
-
-method("projects.settle", params=ProjectsSettleParams, result=ProjectsPayload,
-       doc="Settle (or with ``reopen`` bring back) a project; its chats are settled on their own. Answers the full listing.")
 method("projects.delete", params=ProjectIdParams, result=ProjectsPayload,
        doc="Delete a project and its folders; answers the full listing.")
 

@@ -20,7 +20,6 @@ const gatewayMock = vi.hoisted(() => ({
     open: false
   })),
   isActivePrimary: vi.fn(() => true),
-  openGatewayForAgent: vi.fn(async () => {}),
   requestGatewayForAgent: vi.fn()
 }))
 
@@ -31,7 +30,6 @@ vi.mock('@/store/gateway', () => ({
   ensureActiveGatewayOpen: gatewayMock.ensureActiveGatewayOpen,
   gatewayRouteState: gatewayMock.gatewayRouteState,
   isActivePrimary: gatewayMock.isActivePrimary,
-  openGatewayForAgent: gatewayMock.openGatewayForAgent,
   requestGatewayForAgent: gatewayMock.requestGatewayForAgent
 }))
 
@@ -62,7 +60,6 @@ import {
 } from '@/store/portal-projects'
 import {
   fetchPortalProjectSessions,
-  listPortalProjectChats,
   loadMorePortalProjectSessions,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
@@ -150,59 +147,16 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
         gateway: { projectSessionsPaging: true, settledSessions: true, waitForCapabilities: async () => undefined },
         open: true
       })
-    const page = (rows: SessionInfo[], nextCursor: null | string, shelfSessions: SessionInfo[] = []) => ({
+    const page = (rows: SessionInfo[], nextCursor: null | string) => ({
       project: {
         hasMore: nextCursor !== null,
         id: 'p_big',
         nextCursor,
-        repos: [{ groups: [{ id: 'main', sessions: rows }] }],
-        shelfSessions
+        repos: [{ groups: [{ id: 'main', sessions: rows }] }]
       }
     })
 
     afterEach(() => $inboxSidebarChoice.set(null))
-
-    it('lists every open chat of a project across its pages', async () => {
-      settlingGateway()
-      gatewayMock.requestGatewayForAgent
-        .mockResolvedValueOnce(page([makeSession('s-3', 30), makeSession('s-2', 20)], 'cur-1', [makeSession('s-1', 10)]))
-        .mockResolvedValueOnce(page([makeSession('s-1', 10), makeSession('s-0', 5)], null))
-
-      const rows = await listPortalProjectChats(owner, 'p_big')
-
-      expect(rows.map(row => row.id).sort()).toEqual(['s-0', 's-1', 's-2', 's-3'])
-      expect(rows.every(row => row.profile === 'default')).toBe(true)
-      expect(gatewayMock.requestGatewayForAgent.mock.calls.map(call => call[3])).toEqual([
-        expect.objectContaining({ project_id: 'p_big', settled: 'exclude' }),
-        expect.objectContaining({ cursor: 'cur-1', project_id: 'p_big', settled: 'exclude' })
-      ])
-    })
-
-    it('asks a gateway it has no socket to for the open chats alone, all of them, once it knows that it can', async () => {
-      gatewayMock.gatewayRouteState.mockReturnValue({ gateway: null, open: false })
-      gatewayMock.openGatewayForAgent.mockImplementationOnce(async () => void settlingGateway())
-      gatewayMock.requestGatewayForAgent.mockResolvedValue(page([makeSession('s-1', 10)], null))
-
-      expect((await listPortalProjectChats(owner, 'p_big')).map(row => row.id)).toEqual(['s-1'])
-      expect(gatewayMock.requestGatewayForAgent.mock.calls[0][3]).toMatchObject({ limit: 200, settled: 'exclude' })
-    })
-
-    it.each([
-      { can: { projectSessionsPaging: false, settledSessions: true }, why: 'cannot page them' },
-      { can: { projectSessionsPaging: true, settledSessions: false }, why: 'cannot leave the settled ones out' }
-    ])('does not pass off a list of chats as whole where the gateway $why', async ({ can }) => {
-      gatewayMock.gatewayRouteState.mockReturnValue({ gateway: { ...can, waitForCapabilities: async () => {} }, open: true })
-      gatewayMock.requestGatewayForAgent.mockResolvedValue(page([makeSession('s-1', 10)], null))
-
-      await expect(listPortalProjectChats(owner, 'p_big')).rejects.toThrow()
-    })
-
-    it('does not pass off a list of chats as whole where its pages come round again', async () => {
-      settlingGateway()
-      gatewayMock.requestGatewayForAgent.mockResolvedValue(page([makeSession('s-1', 10)], 'cur-1'))
-
-      await expect(listPortalProjectChats(owner, 'p_big')).rejects.toThrow()
-    })
 
     it('are left out of the project reads of the Inbox, but the key never goes to a backend that refuses it', async () => {
       gatewayMock.requestGatewayForAgent.mockResolvedValue({ project: null, projects: [] })

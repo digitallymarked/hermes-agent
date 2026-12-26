@@ -33,7 +33,7 @@
 
 /* An open heading covers the rows that scroll under it, corner to corner. It sticks past the drawer's padding, at the
    very edge, or they would show above it. */
-.portal-inbox-drawer > .portal-hidden-heading:not([aria-expanded='false']) {
+.portal-inbox-drawer > .portal-hidden-heading[aria-expanded='true'] {
   top: -0.25rem;
   border-radius: 0;
 }
@@ -46,11 +46,6 @@
 /* A folded heading covers no rows, so it needs no ground of its own. */
 .portal-inbox-drawers .portal-hidden-heading[aria-expanded='false'] {
   background: transparent;
-}
-
-/* One without a fold (a settled project's) is a caption: an open one's ink, whatever the pointer does. */
-.portal-inbox-drawers .portal-hidden-heading:not(button) {
-  color: var(--ui-text-secondary);
 }
 
 .portal-inbox-working {

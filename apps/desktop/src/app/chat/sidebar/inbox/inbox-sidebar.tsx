@@ -50,7 +50,7 @@ import { InboxList, type InboxPager } from './inbox-list'
 import { arrangeInbox } from './inbox-model'
 import { startOver } from './inbox-new-chat'
 import { useProjectFilter } from './inbox-project-filter'
-import { InboxScopeHeader } from './inbox-project-header'
+import { InboxProjectHeader } from './inbox-project-header'
 import { $heldChat, InboxRenameDialog } from './inbox-row-questions'
 import { clearInboxSelection } from './inbox-selection'
 import { InboxSelectionBar, useStripClicks } from './inbox-selection-bar'
@@ -199,9 +199,9 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const rowFocus = useRowFocus()
 
   const scope = useInboxScope(sidebar, shown)
-  const { allSettled, inScope, keys, projects, searching } = scope
+  const { inScope, keys, projects, searching } = scope
   const shared = { ...sidebar.shared, ambiguousIds: scope.ambiguousIds }
-  const projectFilter = useProjectFilter(agents, scope.settledProjects, shown)
+  const projectFilter = useProjectFilter(agents, shown)
   const narrowed = Boolean(shown)
 
   const visible = sortPortalSessions(rows.filter(inScope), ordering, dots, undefined, sidebar.turnActivity)
@@ -259,7 +259,6 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
     narrowed: Boolean(keys) || sidebar.filtering,
     search
   })
-  const shelfShown = !searching && !showArchived && (shelfOpen || allSettled)
   // As the screen has them: a Shift-click takes its range from this order.
   const screenRows = searching
     ? visible
@@ -269,7 +268,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
         ...inbox.finished,
         ...inbox.rest,
         ...inbox.working,
-        ...(shelfShown ? scopedSettled : [])
+        ...(shelfOpen && !showArchived ? scopedSettled : [])
       ]
   const selection = useInboxSelection({
     ...shared,
@@ -311,13 +310,12 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
           </p>
         )}
         {shown && (
-          <InboxScopeHeader
+          <InboxProjectHeader
+            // A rename or a question under way is about this project alone.
+            key={hostProjectKey(shown.copies[0])}
             listRef={listRef}
             loaded={visible}
             onClear={clearProject}
-            projects={projects}
-            settledCount={scopedSettled.length}
-            settledProjects={scope.settledProjects}
             shown={shown}
             sidebar={sidebar}
             unsure={scope.unsure}
@@ -363,7 +361,6 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
             renderDetail={renderDetail}
             selectable
             sessions={scopedSettled}
-            unfolded={allSettled}
           />
           <InboxAgents agents={agents.agents} />
         </div>

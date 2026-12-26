@@ -120,7 +120,6 @@ def test_a_settle_leaves_a_pinned_or_archived_chat_as_it_is_unless_it_takes_the_
 
 @pytest.mark.parametrize("flags", [
     {"settled": True, "pinned": True}, {"settled": True, "archived": True},
-    {"settled_with": "p_web"}, {"settled": False, "settled_with": "p_web"}, {"settled": True, "settled_with": " "},
     {"expected_settled_at": 1.0}, {"settled": True, "expected_settled_at": 1.0}, {"settled": False, "expected_settled_at": "1"},
 ])
 def test_an_edit_that_contradicts_itself_is_refused_whole(store, edit, flags):
@@ -139,11 +138,10 @@ def test_the_receipt_says_whether_this_edit_moved_the_chat(store, edit):
     stamp = store.sessions.get(SessionId("chat")).settled_at
     assert (first["settled"], first["settled_at"], first["settled_changed"]) == (True, stamp, True)
 
-    # CONTRACT: a chat somebody else has settled keeps that settle: its time, its project, and its revision.
-    again = edit("chat", settled=True, settled_with="p_web")
+    # CONTRACT: a chat somebody else has settled keeps that settle: its time and its revision.
+    again = edit("chat", settled=True)
     assert (again["settled"], again["settled_at"], again["settled_changed"]) == (True, stamp, False)
     assert again["revision"] == first["revision"]
-    assert store.sessions.get(SessionId("chat")).settled_with is None
 
     for moved in (True, False):  # the second time it is open already
         back = edit("chat", settled=False)
@@ -177,21 +175,6 @@ def test_a_chat_that_came_back_by_itself_has_nothing_to_undo_and_can_be_settled_
     again = edit("chat", settled=True)
     assert (again["settled"], again["settled_changed"]) == (True, True)
     assert _listed(store, "only") == {"chat"}
-
-
-def test_a_chat_settled_with_a_project_says_which_until_it_is_back(store, edit):
-    for sid in ("with", "alone"):
-        _chat(store, sid)
-    edit("with", settled=True, settled_with="p_web")
-    edit("alone", settled=True)
-
-    query = SessionQuery(order=SessionOrder.LAST_ACTIVE, settled="only")
-    listed = {entry.session.session_id: entry.as_list_row() for entry in store.sessions.list_sessions(query, compact_rows=True)}
-    assert {sid: row["settled_with"] for sid, row in listed.items()} == {"with": "p_web", "alone": None}
-
-    edit("with", settled=False)
-    edit("with", settled=True)
-    assert store.sessions.get(SessionId("with")).settled_with is None
 
 
 def test_a_chat_with_waiting_work_refuses_to_settle(store, edit):

@@ -36,10 +36,10 @@ def _ids(page):
 
 
 def test_a_settle_answers_what_it_did_and_an_undo_only_takes_back_that(client):
-    mine = _edit(client, "done", settled=True, settled_with="p_web").json()
+    mine = _edit(client, "done", settled=True).json()
     assert (mine["settled"], mine["settled_changed"]) == (True, True)
     [row] = client.get("/api/profiles/sessions", params={"settled": "only"}).json()["sessions"]
-    assert (row["settled_at"], row["settled_with"]) == (mine["settled_at"], "p_web")
+    assert row["settled_at"] == mine["settled_at"]
 
     # Another window has settled it since: the time an undo names is no longer the chat's.
     assert _edit(client, "done", settled=False).json()["settled_changed"] is True

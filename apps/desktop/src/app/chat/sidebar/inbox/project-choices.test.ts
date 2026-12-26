@@ -2,7 +2,7 @@
 import { afterEach, expect, it } from 'vitest'
 
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
-import { $portalAgentProjects, type PortalProject, portalProjectCacheKey } from '@/store/portal-projects'
+import { $portalAgentProjects, type PortalProject } from '@/store/portal-projects'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
@@ -40,15 +40,9 @@ function shareOnBothHosts() {
   return all
 }
 
-/** Projects of one agent by these names, of which the ones in `settled` are. */
-function projectsNamed(names: readonly string[], settled: readonly string[] = []) {
-  const projects = names.map((name, at) => ({ createdAt: at, id: `p${at}`, name }))
-  const settledKeys = projects
-    .filter(({ name }) => settled.includes(name))
-    .map(({ id }) => portalProjectCacheKey(owner(null, 'default'), id))
-
-  return projectChoices([hermes], projectsOf(hermes, ...projects), new Set(settledKeys))
-}
+/** Projects of one agent by these names. */
+const projectsNamed = (names: readonly string[]) =>
+  projectChoices([hermes], projectsOf(hermes, ...names.map((name, at) => ({ createdAt: at, id: `p${at}`, name }))))
 
 const names = (choices: readonly { name: string }[]) => choices.map(choice => choice.name)
 const said = (choices: readonly { agents: string | undefined; name: string }[]) =>
@@ -57,7 +51,7 @@ const said = (choices: readonly { agents: string | undefined; name: string }[]) 
 afterEach(() => $portalAgentProjects.set({}))
 
 it('lists a project shared on one host once, and the same id on another host as another project', () => {
-  const choices = projectChoices(agents, shareOnBothHosts(), new Set())
+  const choices = projectChoices(agents, shareOnBothHosts())
 
   expect(said(choices)).toEqual([
     ['Website', 'Hermes · This computer, Scout · This computer'],
@@ -86,22 +80,12 @@ it('goes by the default agent’s copy, and where that has none by the one the p
   expect(first('scout', owner(null, 'default'))).toBe('scout')
 })
 
-it('counts a shared project as settled once every one of its agents has settled it', () => {
-  const all = shareOnBothHosts()
-  const mine = portalProjectCacheKey(owner(null, 'default'), 'web')
-  const scouts = portalProjectCacheKey(owner(null, 'scout'), 'web')
-  const settledFor = (...keys: string[]) => projectChoices([hermes, scout], all, new Set(keys))[0].settled
-
-  expect(settledFor(mine)).toBe(false)
-  expect(settledFor(mine, scouts)).toBe(true)
-})
-
 it('names the agents of projects that share a name, and of no others', () => {
   const website = { createdAt: 1, id: 'web', name: 'Website' }
   const notes = { createdAt: 2, id: 'notes', name: 'Notes' }
   const here = { ...projectsOf(hermes, website, notes), ...projectsOf(scout, website) }
 
-  expect(said(projectChoices([hermes, scout], here, new Set()))).toEqual([
+  expect(said(projectChoices([hermes, scout], here))).toEqual([
     ['Website', 'Hermes'],
     ['Notes', undefined],
     ['Website', 'Scout']
@@ -110,23 +94,18 @@ it('names the agents of projects that share a name, and of no others', () => {
   // One agent name on two machines would not tell the two apart.
   const both = { ...projectsOf(scout, website), ...projectsOf(studioScout, website) }
 
-  expect(said(projectChoices(agents, both, new Set()))).toEqual([
+  expect(said(projectChoices(agents, both))).toEqual([
     ['Website', 'Scout · This computer'],
     ['Website', 'Scout · studio']
   ])
 })
 
-it('orders the chosen project first, the ones with a chat by the latest, the others by name, and the settled last', () => {
-  const choices = projectsNamed(
-    ['Sprint 10', 'Zebra', 'Old site', 'Sprint 2', 'Attic', 'Élan', 'Bakery', 'Garden'],
-    ['Old site', 'Attic']
-  )
+it('orders the chosen project first, the ones with a chat by the latest, and the others by name', () => {
+  const choices = projectsNamed(['Sprint 10', 'Zebra', 'Sprint 2', 'Élan', 'Bakery', 'Garden'])
   const key = (name: string) => choices.find(choice => choice.name === name)!.key
-  // A pinned chat keeps no project from being settled, so a settled one can have a loaded chat too.
   const activity = new Map([
     [key('Bakery'), 100],
-    [key('Garden'), 300],
-    [key('Attic'), 900]
+    [key('Garden'), 300]
   ])
 
   expect(names(orderProjects(choices, activity))).toEqual([
@@ -135,12 +114,9 @@ it('orders the chosen project first, the ones with a chat by the latest, the oth
     'Élan',
     'Sprint 2',
     'Sprint 10',
-    'Zebra',
-    'Attic',
-    'Old site'
+    'Zebra'
   ])
   expect(names(orderProjects(choices, activity, key('Zebra'))).slice(0, 2)).toEqual(['Zebra', 'Garden'])
-  expect(names(orderProjects(choices, activity, key('Old site'))).slice(0, 2)).toEqual(['Old site', 'Garden'])
 })
 
 it.each([0, 1, 7, 8, 240])('orders and finds each of %i projects exactly once', count => {
@@ -181,7 +157,7 @@ it('finds a project by its agents where the list names them, and by none it does
   const website = { createdAt: 1, id: 'web', name: 'Website' }
   const notes = { createdAt: 2, id: 'notes', name: 'Notes' }
   const all = { ...projectsOf(hermes, website, notes), ...projectsOf(scout, website) }
-  const found = (query: string) => said(matchProjects(projectChoices([hermes, scout], all, new Set()), query))
+  const found = (query: string) => said(matchProjects(projectChoices([hermes, scout], all), query))
 
   expect(found('scout web')).toEqual([['Website', 'Scout']])
   expect(found('hermes')).toEqual([['Website', 'Hermes']])

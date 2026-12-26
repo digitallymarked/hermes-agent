@@ -184,7 +184,7 @@ function PortalPinnedShelf() {
   )
 }
 
-export function isOwnerSessionPinned(
+function isOwnerSessionPinned(
   pinnedKeys: ReadonlySet<string>,
   owner: AgentSidebarOwner,
   id: string,

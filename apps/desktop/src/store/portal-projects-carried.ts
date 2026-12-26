@@ -64,7 +64,7 @@ export const $portalDetachedSessionIds = persistentAtom<Readonly<Record<string, 
  *  reloads and devices with zero extra RPCs. */
 export const $portalNoProjectPreviewSessions = atom<Readonly<Record<string, SessionInfo[]>>>({})
 
-export function tagOwnedNoProjectRow(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
+function tagOwnedNoProjectRow(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
   const profile = session.profile?.trim() || owner.profile || 'default'
   const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
 

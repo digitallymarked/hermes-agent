@@ -58,7 +58,6 @@ export interface ProjectChoice {
   /** `listedProjectKey` */
   key: string
   name: string
-  settled: boolean
   target: InboxProject
   /** Set where another one has the same agents too: its folder, or else when it was made, tells them apart. */
   twin: Pick<PortalProject, 'createdAt' | 'path'> | undefined
@@ -66,17 +65,13 @@ export interface ProjectChoice {
 
 export const repeats = (all: readonly string[], one: string): boolean => all.indexOf(one) !== all.lastIndexOf(one)
 
-/** Every project of every agent, settled ones included: the filter is the way to a project with no chat
- *  on screen. A shared project is listed once, and counts as settled once every agent has settled it. */
+/** Every project of every agent: the filter is the way to a project with no chat on screen. A shared project is
+ *  listed once. */
 export function projectChoices(
   agents: readonly SimplifiedAgent[],
-  all: Record<string, AgentPortalProjects>,
-  settled: ReadonlySet<string>
+  all: Record<string, AgentPortalProjects>
 ): ProjectChoice[] {
-  const choices = new Map<
-    string,
-    { agents: string[]; copies: string[]; project: PortalProject; target: InboxProject }
-  >()
+  const choices = new Map<string, { agents: string[]; project: PortalProject; target: InboxProject }>()
   const machines = new Set(agents.map(agent => agent.gateway)).size
 
   for (const agent of agents) {
@@ -85,15 +80,9 @@ export function projectChoices(
     for (const project of agentPortalProjectsFor(all, owner).projects) {
       if (!project.archived) {
         const key = listedProjectKey({ owner, project })
-        const choice = choices.get(key) ?? {
-          agents: [],
-          copies: [],
-          project,
-          target: { owner, projectId: project.id }
-        }
+        const choice = choices.get(key) ?? { agents: [], project, target: { owner, projectId: project.id } }
 
         choice.agents.push(machines > 1 ? qualifiedAgentLabel(agent.label, agent.gateway) : agent.label)
-        choice.copies.push(portalProjectCacheKey(owner, project.id))
         choices.set(key, choice)
       }
     }
@@ -108,25 +97,22 @@ export function projectChoices(
     agents: repeats(names, choice.project.name) ? choice.agents.join(', ') : undefined,
     key,
     name: choice.project.name,
-    settled: choice.copies.every(copy => settled.has(copy)),
     target: choice.target,
     twin: repeats(taken, both(choice)) ? choice.project : undefined
   }))
 }
 
-/** The chosen project, then the ones with a loaded chat by the latest (`activity`, by key), then the others by
- *  name, then the settled ones by name. */
+/** The chosen project, then the ones with a loaded chat by the latest (`activity`, by key), then the others by name. */
 export function orderProjects(
   choices: readonly ProjectChoice[],
   activity: ReadonlyMap<string, number>,
   chosen?: string
 ): ProjectChoice[] {
-  const lastActive = ({ key, settled }: ProjectChoice) => (settled ? 0 : (activity.get(key) ?? 0))
+  const lastActive = ({ key }: ProjectChoice) => activity.get(key) ?? 0
 
   return choices.toSorted(
     (a, b) =>
       Number(b.key === chosen) - Number(a.key === chosen) ||
-      Number(a.settled) - Number(b.settled) ||
       lastActive(b) - lastActive(a) ||
       a.name.localeCompare(b.name, undefined, { numeric: true })
   )

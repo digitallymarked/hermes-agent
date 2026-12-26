@@ -20,7 +20,6 @@ import {
 import {
   activeGatewayConnectionId,
   gatewayRouteState,
-  openGatewayForAgent,
   requestGatewayForAgent
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -117,7 +116,7 @@ interface InFlightPortalJob {
   promise: Promise<void>
 }
 
-export const SYNC_TIMEOUT_MS = 8_000
+const SYNC_TIMEOUT_MS = 8_000
 const TREE_SYNC_TIMEOUT_MS = 15_000
 const inFlightSync = new Map<string, InFlightPortalJob>()
 const inFlightProjectSessions = new Map<string, InFlightPortalJob>()
@@ -933,45 +932,6 @@ export function fetchPortalProjectSessions(
   inFlightProjectSessions.set(key, { epoch: syncEpoch, promise: job })
 
   return job
-}
-
-/** The backend's largest project page. */
-const PROJECT_LISTING_PAGE_SIZE = 200
-
-/** Every open (not settled) chat of a backend project, past the pages the sidebar has loaded, for an action that
- *  must not miss one: it rejects unless that is certain. */
-export async function listPortalProjectChats(owner: AgentSidebarOwner, projectId: string): Promise<SessionInfo[]> {
-  // What a gateway can do is known over an open socket alone, and its chats can be listed without one.
-  await openGatewayForAgent(owner.connectionId, owner.profile, { spawnPriority: 'foreground' })
-  const paged = await agentSupportsProjectSessionsPaging(owner.connectionId, owner.profile)
-  const rows = new Map<string, SessionInfo>()
-  const cursors = new Set<string | undefined>()
-  let cursor: string | undefined
-
-  do {
-    if (!paged || !withoutSettled(owner).settled || cursors.has(cursor)) {
-      throw new Error()
-    }
-
-    cursors.add(cursor)
-    const payload: { project?: SidebarProjectTree | null } = await requestGatewayForAgent(
-      owner.connectionId,
-      owner.profile,
-      'projects.project_sessions',
-      { cursor, limit: PROJECT_LISTING_PAGE_SIZE, profile: owner.profile, project_id: projectId, settled: 'exclude' },
-      TREE_SYNC_TIMEOUT_MS
-    )
-    const node = payload?.project
-    const shelf = (node?.shelfSessions ?? []).map(row => tagPortalProjectSession(row, owner))
-
-    for (const row of [...(node ? flattenProjectTreeSessions(node, owner) : []), ...shelf]) {
-      rows.set(row.id, row)
-    }
-
-    cursor = node?.nextCursor || undefined
-  } while (cursor)
-
-  return [...rows.values()]
 }
 
 /** Fetch the next 25 older chats for a paged backend project and append without duplicates. */

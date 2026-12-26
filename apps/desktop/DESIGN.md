@@ -442,27 +442,26 @@ the count's words, never its number, end in an ellipsis.
 That list narrows to one project at a time. The Filters menu gives it one line, the first, which ends in the
 project's name or All, so the menu is as tall and as wide with 240 projects as with one; the projects are in
 a list beside that line, 18rem wide and at most 20rem high. All projects leads it, then the chosen one, the
-ones with a loaded chat by the latest, the others by name and the settled ones, tagged; the order is taken as
-the list opens and no row moves until it closes. Names wrap and are never cut, and two of one name say whose
-they are on a second line in meta size, with the folder, or else when it was made, where that is the same too.
-From 8 projects on a search field stays over the scrolling rows and
-has the caret however the list was opened, except by a tap, where the on-screen keyboard would cover it; the
-first match wears the highlight and is what Enter takes. A choice closes both menus. While a project is
-chosen the Filters button is active and names it, in the header on slim and rows as for any filter, and a
-strip over the chats says which it is, counts them once the first page is in (skeletons until then) and clears
-it with ×. "No chats yet" and a count of 0 are said only of a project known to be empty: chats that could not be
-read say so with Retry, and settled ones are on the shelf, which for a settled project has no fold. Reset to
-defaults and the summary bar are for order and status, and leave the project alone.
+ones with a loaded chat by the latest and the others by name; the order is taken as the list opens and no row
+moves until it closes. Names wrap and are never cut, and two of one name say whose they are on a second line
+in meta size, with the folder, or else when it was made, where that is the same too. From 8 projects on a
+search field stays over the scrolling rows and has the caret however the list was opened, except by a tap,
+where the on-screen keyboard would cover it; the first match wears the highlight and is what Enter takes. A
+choice closes both menus. While a project is chosen the Filters button is active and names it, in the header
+on slim and rows as for any filter, and a strip over the chats says which it is, counts them once the first
+page is in (skeletons until then) and clears it with ×. "No chats yet" and a count of 0 are said only of a
+project known to be empty: chats that could not be read say so with Retry, and settled ones are on the shelf.
+Reset to defaults and the summary bar are for order and status, and leave the project alone.
 
 The strip is the one place in that list with the project's own menu, the ⋯ of its row in the sidebar by agent but
-for Move up and Move down, which move that row. It runs name, count, Settle or Reopen, ⋯, ×: in the narrowest
-sidebar only the name gives way, and on touch the buttons are full targets side by side. Rename puts its field
-where the name is, alone with the icon, and moves nothing. The strip stands for the project of every agent that
-shares it. Its name, color, icon, folders and agents are one record at their gateway, so a change is asked for
-once, by the default agent, or where that does not have the project by the one it was chosen by; New chat starts
-with that one too. What is one agent's alone says whose: Remove from has a button for each, and Set active is there
-only where the window's own agent has the project. A deleted project gives way to all chats and hands the focus to
-the list, and an answer from before that does not bring it back; where the gateway refuses, the list is back on it.
+for Move up and Move down, which move that row. It runs name, count, ⋯, ×: in the narrowest sidebar only the
+name gives way, and on touch the buttons are full targets side by side. Rename puts its field where the name
+is, alone with the icon, and moves nothing. The strip stands for the project of every agent that shares it. Its
+name, color, icon, folders and agents are one record at their gateway, so a change is asked for once, by the
+default agent, or where that does not have the project by the one it was chosen by; New chat starts with that
+one too. What is one agent's alone says whose: Remove from has a button for each, and Set active is there only
+where the window's own agent has the project. A deleted project gives way to all chats and hands the focus to the
+list, and an answer from before that does not bring it back; where the gateway refuses, the list is back on it.
 
 That list has no group chats, so while it is the sidebar the Agents page has them, under a heading of their own
 between the agents and what all agents share (`agent-settings/directory-group-chats.tsx`); with the sidebar by

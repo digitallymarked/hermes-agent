@@ -1,4 +1,4 @@
-/** A window without the Inbox, over a gateway that holds settled chats and a settled project. */
+/** A window without the Inbox, over a gateway that holds settled chats. */
 import { useStore } from '@nanostores/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -55,20 +55,20 @@ const chats = [
 
 const projects = [
   { created_at: 1, folders: [], id: 'web', name: 'Website' },
-  { created_at: 2, folders: [], id: 'taxes', name: 'Taxes', settled_at: 940 }
+  { created_at: 2, folders: [], id: 'taxes', name: 'Taxes' }
 ]
 
 /** The reads the window sent, in order: a path of the HTTP API, or a method of the socket with its parameters. */
 let asked: string[] = []
 let written: string[] = []
 
-/** A gateway older than settling has the same chats and projects, and says of none that it is settled. */
-const told = <T extends object>(rows: T[]) =>
-  gateway.settles ? rows : rows.map(row => ({ ...row, settled_at: undefined }))
+/** The backend's own rule: only a request that asks for it is answered without settled chats, or with them alone.
+ *  A gateway older than settling has the same chats, and says of none that it is settled. */
+function listing(settled?: null | string) {
+  const rows = chats.filter(row => !settled || (settled === 'only') === Boolean(row.settled_at))
 
-/** The backend's own rule: only a request that asks for it is answered without settled chats, or with them alone. */
-const listing = (settled?: null | string) =>
-  told(chats.filter(row => !settled || (settled === 'only') === Boolean(row.settled_at)))
+  return gateway.settles ? rows : rows.map(row => ({ ...row, settled_at: undefined }))
+}
 
 async function api({ method, path }: { method?: string; path: string }) {
   if (method && method !== 'GET') {
@@ -103,7 +103,7 @@ async function request(_connection: unknown, _profile: unknown, method: string, 
   }
 
   const reads: Record<string, () => object> = {
-    'projects.list': () => ({ projects: told(projects) }),
+    'projects.list': () => ({ projects }),
     'projects.project_sessions': () => ({ project: node(params.project_id) }),
     'projects.tree': () => ({ projects: projects.map(({ id }) => node(id)) })
   }

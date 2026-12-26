@@ -3103,24 +3103,6 @@
       }
     },
     {
-      "name": "projects.settle",
-      "summary": "Settle (or with ``reopen`` bring back) a project; its chats are settled on their own. Answers the full listing.",
-      "params": [
-        {
-          "name": "params",
-          "schema": {
-            "$ref": "#/components/schemas/ProjectsSettleParams"
-          }
-        }
-      ],
-      "result": {
-        "name": "result",
-        "schema": {
-          "$ref": "#/components/schemas/ProjectsPayload"
-        }
-      }
-    },
-    {
       "name": "projects.tree",
       "summary": "Project \u2192 repo \u2192 lane overview with counts and a few preview sessions per project.",
       "params": [
@@ -36335,18 +36317,6 @@
             "title": "Archived",
             "type": "boolean"
           },
-          "settled_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Settled At"
-          },
           "created_at": {
             "title": "Created At",
             "type": "integer"
@@ -37704,49 +37674,6 @@
           "agents"
         ],
         "title": "ProjectsSetAgentsParams",
-        "type": "object"
-      },
-      "ProjectsSettleParams": {
-        "additionalProperties": false,
-        "properties": {
-          "profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "reopen": {
-            "default": false,
-            "title": "Reopen",
-            "type": "boolean"
-          },
-          "settled_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Settled At"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "title": "ProjectsSettleParams",
         "type": "object"
       },
       "ProjectsTreeParams": {

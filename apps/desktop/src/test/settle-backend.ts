@@ -9,7 +9,6 @@ interface StoredChat {
   pinned: boolean
   revision: number
   settledAt: null | number
-  settledWith: null | string
 }
 
 interface SettleEdit {
@@ -18,7 +17,6 @@ interface SettleEdit {
   expected_settled_at?: number
   request_id?: string
   settled?: boolean
-  settled_with?: string
 }
 
 export interface SettleWrite {
@@ -32,8 +30,7 @@ const UNTOUCHED: StoredChat = {
   generation: 0,
   pinned: false,
   revision: 0,
-  settledAt: null,
-  settledWith: null
+  settledAt: null
 }
 
 export function settleBackend(clock: () => number) {
@@ -84,10 +81,7 @@ export function settleBackend(clock: () => number) {
       const changed = edit.settled ? stored.settledAt === null : reopens && stored.settledAt !== null
 
       if (changed) {
-        change(id, {
-          settledAt: edit.settled ? clock() : null,
-          settledWith: (edit.settled && edit.settled_with) || null
-        })
+        change(id, { settledAt: edit.settled ? clock() : null })
       }
 
       const receipt = {
