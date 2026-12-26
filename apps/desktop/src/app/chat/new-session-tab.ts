@@ -79,7 +79,9 @@ function singleFlight(key: string, create: () => Promise<void>): void {
  * Where no strip would show the tab (`hidesChatTabs`) it is the sidebar's New chat.
  */
 export function openNewSessionTab(openNewSessionTile: OpenNewSessionTile): void {
-  if (hidesChatTabs() && requestSimplifiedNewSession()) {
+  if (hidesChatTabs()) {
+    requestSimplifiedNewSession()
+
     return
   }
 
@@ -136,7 +138,9 @@ export function stackNewChat(
  * Where no strip would show the tab (`hidesChatTabs`) it is the sidebar's New chat, like ⌘T.
  */
 export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, target?: TabTarget): void {
-  if (hidesChatTabs(target?.anchor) && requestSimplifiedNewSession()) {
+  if (hidesChatTabs(target?.anchor)) {
+    requestSimplifiedNewSession()
+
     return
   }
 

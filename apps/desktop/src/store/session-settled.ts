@@ -403,16 +403,21 @@ const refusalOf = (error: unknown) => {
   return REFUSALS.find(([reason]) => reason.test(text))?.[1] ?? 'failed'
 }
 
+/** The chats of the lists with the time of their last activity. */
+const listedTimes = (): ReadonlyMap<string, number> =>
+  new Map([...$sessions.get(), ...$messagingSessions.get()].map(row => [settledKey(row), row.last_active]))
+
 /** Put each chat where its gateway has it as of now: on the shelf, or open in the list that has it, else in the one
- *  its kind is read into. */
-function publish(rows: readonly SessionInfo[]): void {
+ *  its kind is read into. `before`: `listedTimes` as the gateway was asked. */
+function publish(rows: readonly SessionInfo[], before: ReadonlyMap<string, number>): void {
   const answers = new Map(rows.map(row => [settledKey(row), row]))
   const others = $settledSessions.get().filter(row => !answers.has(settledKey(row)))
   const listed = new Set([...$sessions.get(), ...$messagingSessions.get()].map(settledKey))
   const missing = rows.filter(row => !row.settled_at && !listed.has(settledKey(row)))
 
   const update = (row: SessionInfo): SessionInfo => {
-    const answer = answers.get(settledKey(row))
+    const key = settledKey(row)
+    const answer = answers.get(key)
 
     if (!answer) {
       return row
@@ -421,7 +426,8 @@ function publish(rows: readonly SessionInfo[]): void {
     const { settled_at, settled_with } = answer
     // The gateway knew of nothing newer than the settle. A later time from before it is this computer's own
     // (`touchSessionActivity`), whose clock runs ahead.
-    const ahead = settled_at && row.last_active === answer.last_active && row.last_active > settled_at
+    const known = [answer.last_active, before.get(key)].includes(row.last_active)
+    const ahead = settled_at && known && row.last_active > settled_at
 
     return { ...row, last_active: ahead ? settled_at : row.last_active, settled_at, settled_with }
   }
@@ -450,6 +456,7 @@ interface SettleAsk {
 async function change(asks: readonly SettleAsk[], held: HeldOwners): Promise<SettleOutcome> {
   const outcome: SettleOutcome = { changed: [], failed: [], live: [], moved: [], pinned: [] }
   const answered: SessionInfo[] = []
+  const before = listedTimes()
   writes += 1
 
   await forEachLimited(asks, async ({ edit, generation, row }) => {
@@ -492,7 +499,7 @@ async function change(asks: readonly SettleAsk[], held: HeldOwners): Promise<Set
     return { changed: [], failed: [], live: [], moved: [], pinned: [] }
   }
 
-  publish(held.named(answered))
+  publish(held.named(answered), before)
   voidPortalProjectReads(held.named(outcome.moved.map(move => move.row)))
   $settledWrites.set(writes)
 

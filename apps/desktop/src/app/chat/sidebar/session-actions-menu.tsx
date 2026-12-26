@@ -220,8 +220,10 @@ interface SessionActions {
   settle?: { blocked?: string; label: string; onSelect: () => void; settled: boolean }
   /** Start picking several chats from this one; absent where it cannot be picked. */
   select?: { label: string; onSelect: () => void }
-  /** Takes the focus as the menu closes on an action that took its trigger away. False where that is still there. */
-  refocus?: () => boolean
+  /** Asks for the new name in place of the menu's own dialog, which is gone as soon as the row it is in is. */
+  onRename?: () => void
+  /** Called once the menu has closed and offered its trigger the focus: that can be gone by then, or hidden. */
+  refocus?: () => void
   onDelete?: () => void
   /** Close this surface (a tile tab) — omitted where nothing closes (sidebar
    *  rows, the main tab). */
@@ -531,12 +533,8 @@ function openInNewTabMenuItem({
   }
 }
 
-/** The verbs a list that sets chats aside adds to a row: pick several, then Settle or Reopen. `onUsed`: each takes
- *  the menu's trigger away. */
-function settleMenuItems(
-  { select, settle }: Pick<SessionActions, 'select' | 'settle'>,
-  onUsed: () => void
-): ActionItemSpec[] {
+/** The verbs a list that sets chats aside adds to a row: pick several, then Settle or Reopen. */
+function settleMenuItems({ select, settle }: Pick<SessionActions, 'select' | 'settle'>): ActionItemSpec[] {
   const items: ActionItemSpec[] = []
 
   if (select) {
@@ -545,7 +543,6 @@ function settleMenuItems(
       label: select.label,
       onSelect: () => {
         triggerHaptic('selection')
-        onUsed()
         select.onSelect()
       }
     })
@@ -559,7 +556,6 @@ function settleMenuItems(
       label: settle.label,
       onSelect: () => {
         triggerHaptic('selection')
-        onUsed()
         settle.onSelect()
       }
     })
@@ -582,6 +578,7 @@ function useSessionActions({
   onArchive,
   settle,
   select,
+  onRename,
   refocus,
   onDelete,
   onClose,
@@ -607,7 +604,6 @@ function useSessionActions({
   // action leaves the restore alone (it's the correct behavior for them). Mirrors
   // the project menu's appearance-popover guard.
   const suppressCloseFocusRef = useRef(false)
-  const refocusRef = useRef(false)
   const isRemote = useStore($connection)?.mode === 'remote'
   // The row's finished-unread dot is cleared by opening the session (main or
   // tile) — this menu item is the explicit escape hatch for the rest. Read as
@@ -700,7 +696,12 @@ function useSessionActions({
               triggerHaptic('selection')
               // Keep focus off the row trigger so it lands in the dialog input.
               suppressCloseFocusRef.current = true
-              setRenameOpen(true)
+
+              if (onRename) {
+                onRename()
+              } else {
+                setRenameOpen(true)
+              }
             }
           })
         ]
@@ -728,7 +729,6 @@ function useSessionActions({
         triggerHaptic('selection')
 
         if (unread || isUnread) {
-          refocusRef.current = true
           // Clear the transient family dot immediately (and ack the persisted
           // watermark/marker so a list refresh doesn't repaint it)…
           markSessionRead(sessionId)
@@ -841,9 +841,7 @@ function useSessionActions({
 
   // DANGER — put it away / destroy it (delete stays last, destructive-red).
   const dangerItems: ActionItemSpec[] = [
-    ...settleMenuItems({ select, settle }, () => {
-      refocusRef.current = true
-    }),
+    ...settleMenuItems({ select, settle }),
     spec({
       disabled: !onArchive,
       // Already archived (the Archived view): the same verb restores the row
@@ -975,18 +973,16 @@ function useSessionActions({
 
   // Consumed once per close: when rename was the action that closed the menu,
   // block Radix's focus-restore to the trigger so the dialog input keeps focus.
-  // Select, Settle and Mark as read can each leave no trigger to restore it to.
   const onCloseAutoFocus = (event: Event) => {
     if (suppressCloseFocusRef.current) {
       suppressCloseFocusRef.current = false
       event.preventDefault()
     }
 
-    if (refocusRef.current && refocus?.()) {
-      event.preventDefault()
+    if (refocus) {
+      // Radix restores it right after this.
+      queueMicrotask(refocus)
     }
-
-    refocusRef.current = false
   }
 
   return { onCloseAutoFocus, renameDialog, renderItems }
@@ -1068,7 +1064,7 @@ interface RenameSessionDialogProps {
   ownerRoute?: SessionOwnerRoute
 }
 
-function RenameSessionDialog({
+export function RenameSessionDialog({
   open,
   onOpenChange,
   sessionId,

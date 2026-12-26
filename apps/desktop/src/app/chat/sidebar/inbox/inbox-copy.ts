@@ -8,6 +8,8 @@ export interface InboxCopy {
   /** The first choice of the list beside that line. */
   allProjects: string
   clearSelection: string
+  /** The × of a pane on a split canvas, whose chat closes with it. */
+  closePane: string
   failed: string
   findProject: string
   finished: string
@@ -39,6 +41,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: 'Select',
     selected: count => `${count} selected`,
     clearSelection: 'Clear selection',
+    closePane: 'Close pane',
     all: 'All',
     allProjects: 'All projects',
     findProject: 'Find a project',
@@ -57,6 +60,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: 'Auswählen',
     selected: count => `${count} ausgewählt`,
     clearSelection: 'Auswahl aufheben',
+    closePane: 'Bereich schließen',
     all: 'Alle',
     allProjects: 'Alle Projekte',
     findProject: 'Projekt suchen',
@@ -75,6 +79,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: 'Sélectionner',
     selected: count => `${count} ${count < 2 ? 'sélectionné' : 'sélectionnés'}`,
     clearSelection: 'Effacer la sélection',
+    closePane: 'Fermer le panneau',
     all: 'Tous',
     allProjects: 'Tous les projets',
     findProject: 'Rechercher un projet',
@@ -93,6 +98,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: 'Seleccionar',
     selected: count => `${count} ${count === 1 ? 'seleccionado' : 'seleccionados'}`,
     clearSelection: 'Quitar la selección',
+    closePane: 'Cerrar panel',
     all: 'Todos',
     allProjects: 'Todos los proyectos',
     findProject: 'Buscar un proyecto',
@@ -111,6 +117,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: '選択',
     selected: count => `${count} 件を選択中`,
     clearSelection: '選択を解除',
+    closePane: 'ペインを閉じる',
     all: 'すべて',
     allProjects: 'すべてのプロジェクト',
     findProject: 'プロジェクトを検索',
@@ -129,6 +136,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: '选择',
     selected: count => `已选择 ${count} 个`,
     clearSelection: '清除选择',
+    closePane: '关闭窗格',
     all: '全部',
     allProjects: '所有项目',
     findProject: '查找项目',
@@ -147,6 +155,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: '選取',
     selected: count => `已選取 ${count} 個`,
     clearSelection: '清除選取',
+    closePane: '關閉窗格',
     all: '全部',
     allProjects: '所有專案',
     findProject: '尋找專案',
@@ -165,6 +174,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: 'تحديد',
     selected: count => `المحدد: ${count}`,
     clearSelection: 'إلغاء التحديد',
+    closePane: 'إغلاق الجزء',
     all: 'الكل',
     allProjects: 'كل المشاريع',
     findProject: 'ابحث عن مشروع',
@@ -183,6 +193,7 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     select: 'Выбрать',
     selected: count => `Выбрано: ${count}`,
     clearSelection: 'Снять выделение',
+    closePane: 'Закрыть панель',
     all: 'Все',
     allProjects: 'Все проекты',
     findProject: 'Найти проект',

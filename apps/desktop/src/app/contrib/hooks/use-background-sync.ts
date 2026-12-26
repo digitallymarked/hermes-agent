@@ -31,7 +31,7 @@ import {
   primaryIdentity,
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
-import { labelUnread, noteTurnMissed, noteTurnRunning, watchInboxOutcomes } from '@/store/inbox-outcomes'
+import { labelTold, noteTurnMissed, noteTurnRunning, type ToldEnds, watchInboxOutcomes } from '@/store/inbox-outcomes'
 import {
   $changeEventsAvailable,
   $cronChangeTick,
@@ -110,6 +110,7 @@ import type { GatewayRequester } from '../types'
 
 import { useLiveWorkRoster } from './use-live-work-roster'
 import { useScopedSessionsChangeSync } from './use-scoped-sessions-change-sync'
+import { useUntoldTurns } from './use-untold-turns'
 
 interface ActiveTranscriptSession {
   ownerRoute?: SessionOwnerRoute
@@ -933,7 +934,8 @@ function noteSnapshotTurn(
   session: LiveSessionStatusItem,
   runtimeId: string,
   storedSessionId: string,
-  { connectionId, profile }: { connectionId: null | string; profile: string }
+  { connectionId, profile }: { connectionId: null | string; profile: string },
+  told: ToldEnds
 ): void {
   const owner = connectionId ? { connectionId, profile } : profile
   const turn = { owner, runtimeId, storedSessionId, turn: session.turn ?? undefined }
@@ -942,7 +944,7 @@ function noteSnapshotTurn(
     noteTurnRunning(turn)
   } else if (!$sessionStates.get()[runtimeId]?.busy) {
     // Still busy here: a turn sent a moment ago, which the snapshot does not list yet.
-    noteTurnMissed({ ...turn, outcome: session.turn_outcome })
+    noteTurnMissed({ ...turn, outcome: session.turn_outcome }, told)
   }
 }
 
@@ -1082,7 +1084,7 @@ function stopAsking(runtimeId: string): void {
  * that paints the green "your turn" dot never fires. Reaping runtimes that
  * vanish between polls restores both.
  *
- * `askedFor` limits the snapshot to those parked turns: the answer of a backend
+ * `askedFor` limits what is painted to those parked turns: the answer of a backend
  * this window does not poll, or of one with no list. A turn parked after the
  * request left is not among them. */
 export function rehydrateLiveSessionStatuses(
@@ -1106,7 +1108,16 @@ export function rehydrateLiveSessionStatuses(
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
   const previouslyLive = liveRuntimeIdsByScope.get(backend)
   const seen = new Map<string, string>()
+  const told: ToldEnds = new Map()
   const workingStoredIds = new Set<string>()
+
+  // Of a chat that is not painted either: how its last turn ended holds without a later poll. An event since the
+  // request left is newer than that.
+  const noteUnpainted = (session: LiveSessionStatusItem, runtimeId: string, storedId: string): void => {
+    if ($sessionStates.get()[runtimeId] === stateAtRequest[runtimeId]) {
+      noteSnapshotTurn(session, runtimeId, storedId, { connectionId, profile: profileKey }, told)
+    }
+  }
 
   for (const session of response.sessions ?? []) {
     const runtimeSessionId = session.id?.trim()
@@ -1121,6 +1132,8 @@ export function rehydrateLiveSessionStatuses(
     }
 
     if (!answersFor(parkedReconnects.get(storedSessionId))) {
+      noteUnpainted(session, runtimeSessionId, storedSessionId)
+
       continue
     }
 
@@ -1155,7 +1168,7 @@ export function rehydrateLiveSessionStatuses(
     }
 
     seen.set(runtimeSessionId, storedSessionId)
-    noteSnapshotTurn(session, runtimeSessionId, storedSessionId, { connectionId, profile: profileKey })
+    noteSnapshotTurn(session, runtimeSessionId, storedSessionId, { connectionId, profile: profileKey }, told)
 
     if (unfinished) {
       // A poll that still lists the turn is an event: reset the silence
@@ -1196,12 +1209,12 @@ export function rehydrateLiveSessionStatuses(
   confirmReconnectSettlesExcept(workingStoredIds, answered)
   silent.filter(([storedId]) => !workingStoredIds.has(storedId)).forEach(([, { runtimeId }]) => stopAsking(runtimeId))
   $parkedReconnectsAnsweredTick.set($parkedReconnectsAnsweredTick.get() + 1)
-  labelUnread()
+  labelTold(told, !askedFor)
 }
 
 /** Ask a backend this window is not polling about the turns a reconnect parked
- *  for it. Only those: a row painted from its other turns would have no later
- *  poll to clear it. */
+ *  for it, and how its other turns ended. Of those no row is painted: it would
+ *  have no later poll to clear it. */
 async function settleParkedTurns(owner: SessionOwnerRoute | string, requestGateway: GatewayRequester): Promise<void> {
   const { connectionId, profile } = typeof owner === 'string' ? { connectionId: null, profile: owner } : owner
   const stateAtRequest = $sessionStates.get()
@@ -1398,6 +1411,12 @@ export function useBackgroundSync({
   useLiveWorkRoster()
   // Here, not in the sidebar: a chat is also read in a pop-out window, or with the sidebar closed.
   useEffect(() => watchInboxOutcomes(), [])
+  useUntoldTurns(
+    owner => settleParkedTurns(owner, requestGateway),
+    () =>
+      sessionRpcOwner($focusedStoredSessionId.get() ?? $selectedStoredSessionId.get()) ??
+      (activeConnectionId ? { connectionId: activeConnectionId, profile: activeGatewayProfile } : activeGatewayProfile)
+  )
   const changeEventsAvailable = useStore($changeEventsAvailable)
   const cronChangeTick = useStore($cronChangeTick)
   const activeTranscriptRefreshPendingRef = useRef<string | null>(null)

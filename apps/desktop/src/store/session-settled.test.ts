@@ -25,6 +25,7 @@ import {
   settledKey,
   settleSessions,
   settlesFor,
+  stillStands,
   undoMoves,
   unsettleSessions
 } from './session-settled'
@@ -383,6 +384,7 @@ describe('a chat just written to from a computer whose clock is a minute ahead o
 
   describe.each([
     { settle: () => settleSessions($sessions.get()), window: 'in this window' },
+    { settle: () => settleSessions(stored), window: 'in this window with its project, by the row its gateway has' },
     { settle: async () => server.change('chat', { settledAt: NOW - 60 }), window: 'in another one' }
   ])('and settled $window', ({ settle }) => {
     beforeEach(async () => {
@@ -421,9 +423,19 @@ describe('a chat just written to from a computer whose clock is a minute ahead o
     })
   })
 
-  it('is settled at once, before anything is read again', async () => {
-    await settleSessions($sessions.get())
+  it.each([
+    { rows: () => $sessions.get(), what: 'the listed row' },
+    { rows: () => stored, what: 'the row its gateway has, as its project is settled' }
+  ])('is settled at once by $what, before anything is read again, and Undo stands', async ({ rows }) => {
+    const { moved } = await settleSessions(rows())
     expect(ids($shelvedSessions.get())).toEqual(['chat'])
+    expect(stillStands(moved, holdOwners())).toBe(true)
+  })
+
+  it('stays in the list with a message that came while it was on its way to be settled', async () => {
+    beforeWrite = () => $sessions.set([{ ...chat, last_active: NOW - 59 }])
+    await settleSessions(stored)
+    expect($shelvedSessions.get()).toEqual([])
   })
 })
 

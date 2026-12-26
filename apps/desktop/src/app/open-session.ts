@@ -64,7 +64,7 @@ export function mainChatOccupied(activeSessionId: null | string, selectedStoredS
 
 /** Whether one chat is open at a time: with the Inbox, whose list is the only way from one to another. A chat popped
  *  out in a window of its own has no list beside it, and keeps its tabs. */
-const opensOneChat = (): boolean => $inboxShowing.get() && !isAuxiliaryWindow()
+export const opensOneChat = (): boolean => $inboxShowing.get() && !isAuxiliaryWindow()
 
 /** Whether the chats stacked with main, or with `anchor`, have no tabs to show them, as the Inbox draws none there
  *  unless the canvas is split. They are from before it and there again when it is turned off: until then none of them

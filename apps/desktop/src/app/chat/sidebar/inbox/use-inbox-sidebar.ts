@@ -6,7 +6,7 @@ import type { SessionInfo } from '@/hermes'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents } from '@/store/agent-sidebar-preferences'
 import { $connectionsAlike, $fleetRoster } from '@/store/fleet-roster'
-import { forgetRowOutcome } from '@/store/inbox-outcomes'
+import { forgetRowOutcome, recallRowOutcome } from '@/store/inbox-outcomes'
 import { $pinnedSessionIds, setPinnedSessionOrder } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $selectedStoredSessionId } from '@/store/session'
@@ -153,10 +153,10 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, shown
       return
     }
 
-    const restoreOutcome = value ? undefined : forgetRowOutcome(row)
+    const restoreOutcome = value ? recallRowOutcome(row) : forgetRowOutcome(row)
 
     if (!(await shared.onUpdate(row, field, value))) {
-      restoreOutcome?.()
+      restoreOutcome()
     }
   }
 

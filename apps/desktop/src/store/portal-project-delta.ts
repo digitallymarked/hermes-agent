@@ -4,6 +4,8 @@
 import type { SessionInfo } from '@/hermes'
 import { isMessagingSource } from '@/lib/session-source'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { $inboxShowing } from '@/store/chat-inbox'
+import { gatewayRouteState } from '@/store/gateway'
 import {
   $portalAgentProjects,
   $portalLocalProjectSessions,
@@ -513,6 +515,25 @@ const ownerOf = (row: SessionInfo): AgentSidebarOwner => ({
   profile: row.profile || 'default'
 })
 
+/** The Inbox has a shelf for settled chats, so its project reads leave them out. An older backend refuses the
+ *  unknown key; read this once its capabilities are in. */
+export function withoutSettled(owner: AgentSidebarOwner): { settled?: 'exclude' } {
+  const gateway = $inboxShowing.get() ? gatewayRouteState?.(owner.connectionId, owner.profile)?.gateway : null
+
+  return gateway?.settledSessions === true ? { settled: 'exclude' } : {}
+}
+
+/** The Inbox and another sidebar change places: the pages read for the one are not the other's, which reads its own
+ *  as it mounts. */
+export function forgetPortalProjectReads(): void {
+  const entries = Object.entries($portalProjectSessions.get()).map(
+    ([key, entry]) => [key, { ...entry, failed: false, loading: false, loadingMore: false, sessions: null }] as const
+  )
+
+  $portalProjectSessions.set(Object.fromEntries(entries))
+  $portalNoProjectPreviewSessions.set({})
+}
+
 // By agent: how often its project reads were overtaken by a settle or a reopen made here.
 const settles = new Map<string, number>()
 
@@ -525,6 +546,21 @@ export function voidPortalProjectReads(rows: readonly SessionInfo[]): void {
     settles.set(agentSidebarKey(ownerOf(row)), portalSettleEpoch(ownerOf(row)) + 1)
   }
 }
+
+// The projects deleted here, or taken from an agent, of which its gateway has yet to say that they are gone.
+const leaving = new Set<string>()
+
+export function whileLeaving<T>(owner: AgentSidebarOwner, projectId: string, removal: Promise<T>): Promise<T> {
+  const key = portalProjectCacheKey(owner, projectId)
+  leaving.add(key)
+
+  return removal.finally(() => leaving.delete(key))
+}
+
+/** An agent's projects as its gateway lists them, for the Inbox without the ones that are leaving: until it has
+ *  answered their removal, the list can be from before that. */
+export const withoutLeaving = <T extends { id: string }>(owner: AgentSidebarOwner, projects: readonly T[]) =>
+  projects.filter(({ id }) => !$inboxShowing.get() || !leaving.has(portalProjectCacheKey(owner, id)))
 
 /** The Inbox's pages of a project hold its open chats alone: ones settled here leave them, ones reopened go back to
  *  their place, and the project's count goes with them. Its next read then finds the count it expects and keeps the

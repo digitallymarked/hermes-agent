@@ -1,5 +1,5 @@
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
-import { sameCronSignature } from '@/lib/session-signatures'
+import { sameCronSignature, sameTurnsRead } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import {
   changeNoticeConnectionMatches,
@@ -201,7 +201,7 @@ function recencyOf(row: SessionInfo): number {
 }
 
 function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
-  if (!sameCronSignature(prev, next)) {
+  if (!sameCronSignature(prev, next) || ($inboxShowing.get() && !sameTurnsRead(prev, next))) {
     return false
   }
 

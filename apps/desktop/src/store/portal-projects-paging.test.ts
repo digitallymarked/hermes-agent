@@ -45,6 +45,7 @@ vi.mock('@/store/profile', async importOriginal => {
 })
 
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { forgetPortalProjectReads } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
   $portalNonExplicitShelfSessions,
@@ -61,7 +62,6 @@ import {
 } from '@/store/portal-projects'
 import {
   fetchPortalProjectSessions,
-  forgetPortalProjectReads,
   listPortalProjectChats,
   loadMorePortalProjectSessions,
   syncPortalAgentProjects

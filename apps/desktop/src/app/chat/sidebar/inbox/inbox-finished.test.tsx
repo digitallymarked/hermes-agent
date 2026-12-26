@@ -41,6 +41,7 @@ vi.mock('@/plugins/hermes-bots/i18n', async original =>
 const { document } = window
 const noop = () => {}
 const settled = vi.fn<(id: string, value: unknown) => void>()
+const renamed = vi.fn<(id: string, title: string) => void>()
 
 const chat = (id: string, title: string, last_active: number, extra = {}) =>
   makeSessionInfo({
@@ -64,7 +65,8 @@ const chats = [
 /** What the backend waits for before it answers a write. */
 let saving: () => Promise<unknown>
 
-async function api({ body, method, path }: { body?: { settled?: boolean }; method?: string; path: string }) {
+async function api(request: { body?: { settled?: boolean; title?: string }; method?: string; path: string }) {
+  const { body, method, path } = request
   const id = path.split(/[/?]/)[3] ?? ''
 
   if (method === 'PATCH') {
@@ -72,6 +74,10 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
 
     if (body?.settled !== undefined) {
       settled(id, body.settled)
+    }
+
+    if (body?.title !== undefined) {
+      renamed(id, body.title)
     }
 
     return { settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
@@ -141,6 +147,13 @@ const chooseInMenu = async (title: string, name: string) => {
   fireEvent.click(await screen.findByRole('menuitem', { name }))
 }
 
+/** Opens a chat's ⋯ menu with the keyboard. */
+const openMore = (title: string) => {
+  const more = within(rowOf(title)).getByRole('button', { name: `Session actions: ${title}` })
+  act(() => more.focus())
+  fireEvent.keyDown(more, { key: 'Enter' })
+}
+
 let stop: () => void
 
 beforeEach(() => {
@@ -149,6 +162,7 @@ beforeEach(() => {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   saving = async () => {}
   settled.mockClear()
+  renamed.mockClear()
   onResumeSession.mockClear()
   clearNotifications()
   clearAllSessionStates()
@@ -317,6 +331,29 @@ it.each([
   expect($notifications.get().map(({ kind }) => kind)).toEqual(['error'])
 })
 
+it('Mark as unread puts a chat that was read back in Finished with its label at once, and out again if that is refused', async () => {
+  mount()
+  finish('f-notes', 'failed')
+  arrive('f-notes')
+  arrive(null)
+  expect(names()).toEqual(['Threads'])
+  let refuse = (_: Error) => {}
+  saving = () => new Promise((_, reject) => (refuse = reject))
+
+  await chooseInMenu('Write the notes', 'Mark as unread')
+  await waitFor(() => expect(sections().Finished).toEqual(['Write the notes']))
+  expect(labelOf('Write the notes')).toBe('Failed')
+  await act(async () => refuse(new Error('offline')))
+  await waitFor(() => expect(names()).toEqual(['Threads']))
+
+  saving = async () => {}
+  await chooseInMenu('Write the notes', 'Mark as unread')
+  // Nobody ever told of a turn of this one.
+  await chooseInMenu('Plan the trip', 'Mark as unread')
+  await waitFor(() => expect($unreadWriteGuard.get().get('f-trip')?.pending).toBe(false))
+  expect(sections().Finished).toEqual(['Write the notes'])
+})
+
 it('another turn in the open chat takes it out of Finished, and back among the others once it has ended in view', () => {
   vi.useFakeTimers()
   finish('f-notes', 'failed')
@@ -428,7 +465,15 @@ const focusIsVisible = () => {
 
 it.each([
   { by: 'the keyboard', kept: 'Fix the header', use: () => fireEvent.keyDown(document.body, { key: 'Tab' }) },
-  { by: 'a pointer', kept: undefined, use: () => fireEvent.pointerDown(openButton('Fix the header')) }
+  {
+    by: 'a pointer',
+    kept: undefined,
+    use: () => {
+      fireEvent.pointerDown(openButton('Fix the header'))
+      // The press is also a drag's, which has Escape until it is over.
+      fireEvent.pointerUp(openButton('Fix the header'))
+    }
+  }
 ])('a chat that $by put the focus on goes from section to section with it: $kept', ({ kept, use }) => {
   vi.useFakeTimers()
   focusIsVisible()
@@ -472,9 +517,7 @@ it.each(['✓', 'the menu', 'the shortcut'])(
       act(() => settle.focus())
       fireEvent.click(settle, { detail: 0 })
     } else if (way === 'the menu') {
-      const more = within(rowOf('Send the invoice')).getByRole('button', { name: /actions: Send the invoice/ })
-      act(() => more.focus())
-      fireEvent.keyDown(more, { key: 'Enter' })
+      openMore('Send the invoice')
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Settle' }))
     } else {
       act(() => openButton('Send the invoice').focus())
@@ -496,11 +539,128 @@ it('a chat marked read from its menu by the keyboard takes the focus along to it
   $sessions.set(chats.map(row => ({ ...row, unread: true })))
   mount()
   finish('f-invoice')
-  const more = within(rowOf('Send the invoice')).getByRole('button', { name: /actions: Send the invoice/ })
-  act(() => more.focus())
-  fireEvent.keyDown(more, { key: 'Enter' })
+  openMore('Send the invoice')
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark as read' }))
 
   await waitFor(() => expect(names()).toEqual(['Threads']))
   await waitFor(() => expect(focusedTitle()).toBe('Send the invoice'))
+})
+
+// ── What a chat's row has open while the chat goes to another section ───────────────────────────
+
+const askForName = async (title: string) => {
+  await chooseInMenu(title, 'Rename…')
+  const field = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Rename session' })
+  await waitFor(() => expect(document.activeElement).toBe(field))
+
+  return field
+}
+
+it('a chat goes to its section while it is being renamed, and the question stays, with what was typed and the focus', async () => {
+  mount()
+  const field = await askForName('Write the notes')
+  fireEvent.change(field, { target: { value: 'Team' } })
+
+  finish('f-notes')
+  // The end of a chat's first turn is also when it is given a name.
+  act(() => $sessions.set(chats.map(row => (row.id === 'f-notes' ? { ...row, title: 'Notes' } : row))))
+  expect(sections().Finished).toEqual(['Notes'])
+  expect([field.isConnected, field.value]).toEqual([true, 'Team'])
+  expect(document.activeElement).toBe(field)
+
+  fireEvent.change(field, { target: { value: 'Team notes' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(renamed.mock.calls).toEqual([['f-notes', 'Team notes']])
+  expect(sections().Finished).toEqual(['Team notes'])
+})
+
+it('a name that is still being saved does not close the question asked about the next chat', async () => {
+  let save = () => {}
+  saving = () => new Promise<void>(resolve => (save = resolve))
+  mount()
+  const first = await askForName('Write the notes')
+  fireEvent.change(first, { target: { value: 'Team notes' } })
+  fireEvent.keyDown(first, { key: 'Enter' })
+  fireEvent.keyDown(document.body, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  const field = await askForName('Fix the header')
+  fireEvent.change(field, { target: { value: 'Head' } })
+  await act(async () => save())
+  expect(renamed.mock.calls).toEqual([['f-notes', 'Team notes']])
+  expect([field.isConnected, field.disabled, field.value]).toEqual([true, false, 'Head'])
+})
+
+const menus = () => screen.queryAllByRole('menu', { hidden: true })
+
+it.each([
+  { from: 'its ⋯', has: 'its actions' },
+  { from: 'its ⋯', has: 'Appearance' },
+  { from: 'a right click', has: 'its actions' },
+  { from: 'a right click', has: 'Move to project' }
+])(
+  'a menu opened from $from, showing $has, stays when the turn of its chat ends, which goes on with the focus once it is closed',
+  async ({ from, has }) => {
+    focusIsVisible()
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    run('f-notes', { busy: true })
+    mount()
+    expect(sections().Working).toEqual(['Write the notes'])
+
+    if (from === 'its ⋯') {
+      openMore('Write the notes')
+    } else {
+      act(() => openButton('Write the notes').focus())
+      fireEvent.contextMenu(openButton('Write the notes'))
+    }
+
+    const item = await screen.findByRole('menuitem', { name: has === 'its actions' ? 'Pin' : has })
+
+    if (has === 'its actions') {
+      act(() => item.focus())
+    } else {
+      fireEvent.click(item)
+      await waitFor(() => expect(menus()).toHaveLength(2))
+    }
+
+    const [open, held] = [menus(), document.activeElement!]
+    expect(open.some(menu => menu.contains(held))).toBe(true)
+    finish('f-notes')
+    expect(labelOf('Write the notes')).toBe('Finished')
+    expect(menus()).toEqual(open)
+    expect(document.activeElement).toBe(held)
+
+    fireEvent.keyDown(held, { key: 'Escape' })
+    await waitFor(() => expect(sections()).toMatchObject({ Finished: ['Write the notes'] }))
+    expect(names()).not.toContain('Working')
+    expect(menus()).toEqual([])
+    await waitFor(() => expect(focusedTitle()).toBe('Write the notes'))
+  }
+)
+
+it('such a menu offers what the chat can do now, and does it to that chat', async () => {
+  run('f-notes', { busy: true })
+  mount()
+  openMore('Write the notes')
+  expect((await screen.findByRole('menuitem', { name: /^Settle/ })).getAttribute('aria-disabled')).toBe('true')
+
+  finish('f-notes')
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Settle' }))
+  await waitFor(() => expect(names()).toEqual(['Threads']))
+  expect(settled.mock.calls).toEqual([['f-notes', true]])
+  await waitFor(() => expect(focusedTitle()).toBe('Send the invoice'))
+})
+
+it('a chat that left the list with its menu open is where it belongs when it is back', async () => {
+  run('f-notes', { busy: true })
+  mount()
+  openMore('Write the notes')
+  await screen.findByRole('menu')
+  act(() => $sessions.set(chats.filter(row => row.id !== 'f-notes')))
+  expect(menus()).toEqual([])
+
+  finish('f-notes')
+  act(() => $sessions.set(chats))
+  expect(sections().Finished).toEqual(['Write the notes'])
 })

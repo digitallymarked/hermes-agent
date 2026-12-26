@@ -69,6 +69,7 @@ import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../ses
 
 import { dayHeadings } from './inbox/day-groups'
 import { useInboxCopy } from './inbox/inbox-copy'
+import { askForName, HoldPlace } from './inbox/inbox-row-questions'
 import {
   $inboxSelection,
   canSettle,
@@ -595,22 +596,27 @@ function useInboxRow(
       outcome: settled ? undefined : outcome,
       selected: picked ? '' : undefined
     },
+    menuItems: selectable ? () => <HoldPlace chat={rowKey} /> : undefined,
+    onRename: selectable ? () => askForName(row) : undefined,
     outcome,
     outcomeLabel: outcome && copy[outcome],
     picked,
     /** Whether the click was the selection's instead of the row's. */
     pickedByClick: (event: MouseEvent) =>
       Boolean(selectable) && pickByClick(event, { key: rowKey, kind, picks: settles && !ambiguous }),
-    /** A picked row hides its ⋯, one that was read may be another row in another section, and a settled one is gone. */
-    refocus: () => {
-      if (!selectable || (rowRef.current && !$inboxSelection.get().keys.has(rowKey))) {
-        return false
-      }
+    /** A picked row hides its ⋯, one that went to another section is another row there, and a settled one is gone. What
+     *  else has the focus by now keeps it. */
+    refocus: selectable
+      ? () => {
+          const item = rowRef.current?.closest('.portal-session-item')
+          const held = document.activeElement
+          const free = held === document.body || item?.contains(held)
 
-      ;(settle?.next.current ?? rowButton(rowKey))?.focus({ preventScroll: true })
-
-      return true
-    },
+          if (free && (!item || $inboxSelection.get().keys.has(rowKey))) {
+            ;(settle?.next.current ?? rowButton(rowKey))?.focus({ preventScroll: true })
+          }
+        }
+      : undefined,
     select: kind ? { label: copy.select, onSelect: () => startInboxPicking({ key: rowKey, kind }) } : undefined,
     settle,
     settledTag: surface === 'search' && settled ? settleCopy.settled : undefined
@@ -974,10 +980,12 @@ function StoredSessionRow({
 
   const actions = {
     archived: Boolean(row.archived),
+    extraItems: inboxRow.menuItems,
     onArchive: () => props.onArchiveSession(row.id, row),
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
     onDelete: () => props.onDeleteSession(row.id, row),
     onPin: pin.menu,
+    onRename: inboxRow.onRename,
     onToggleUnread: () => props.onUpdate(row, 'unread', !unread),
     ownerRoute: sessionOwnerRouteFromRow(row),
     pinned,

@@ -398,21 +398,27 @@ into another pane without deleting conversations. The last chat pane stays open.
 The one list of chats (`app/chat/sidebar/inbox/`) runs Pinned, Needs input, Finished, the other chats under day
 headings, Working, Settled, Agents. Each chat is in one of them, and a section without a chat is not there.
 Finished holds the unread chats whose last turn has ended, well or not, each with its Finished or Failed label, by
-which the two are told apart. The gateway's word on that turn is enough where no window here saw it run; a chat that
-is only unread, and a messaging one, stay among the others. Opening a chat moves nothing under the pointer: while it
-is open it keeps its label and its place in Finished, and it goes to its place among the others once the reader goes
-on. A row that leaves its place by its own Settle hands the keyboard to the chat after it, whichever section that is
-in. A chat that changes section by itself, because its turn starts, ends or asks something, keeps the focus that the
-keyboard put on it; what a click left there is let go. "No chats yet" is said only where there is none: not over
-settled chats, nor for those of hidden agents.
+which the two are told apart. The gateway's word on that turn is enough where no window here saw it run: an agent that
+is not on screen is asked for it once, and again when another of its chats turns unread, never on a timer. A chat that
+is only unread, and a messaging one, stay among the others. One that its list calls read, in another app, loses its
+label, and Mark as unread gives it back; a list saved at the last quit says neither. Opening a chat moves nothing
+under the pointer: while it is open it keeps its label and its place in Finished, and it goes to its place among the
+others once the reader goes on. A row that leaves its place by its own Settle hands the keyboard to the chat after it,
+whichever section that is in. A chat that changes section by itself, because its turn starts, ends or asks something,
+keeps the focus that the keyboard put on it; what a click left there is let go. With a menu open on its row it waits
+in its section until that has closed. The question for its new name stands over the list instead of in the row, so the
+chat goes on while one is typed. "No chats yet" is said only where there is none: not over settled chats, nor for
+those of hidden agents.
 
 With that list one chat is open at a time. One opened from the command palette, a notification or a link takes the
 place of the open one as a click in the list does: the open one's turn goes on, and Back returns to it. So does a new
-branch, and a chat that ⌘⇧T brings back. ⌘T is New chat, a new chat in a folder starts in that place too, ⌘W leaves a
-blank one, and a row's menu offers no new tab. Bot and group chats open as they do without it. Tabs from before the
-list are neither shown nor closed. None comes up by itself when the chat over it closes or the layout is reset, nor by
-⌃Tab or a number key, which still reach a page in the same column. They are there again once the list is turned off. A
-split canvas has its tab strips and behaves as above.
+branch, and a chat that ⌘⇧T brings back. ⌘T and ⌘N are New chat, also while the sidebar is put away. A new chat in a
+folder, or with an agent that a plugin names, starts in that place too, ⌘W leaves a blank one, and a row's menu offers
+no new tab. Bot and group chats open as they do without it. Tabs from before the list are neither shown nor closed.
+None comes up by itself when the chat over it closes or the layout is reset, nor by ⌃Tab or a number key, which still
+reach a page in the same column. They are there again once the list is turned off. A split canvas has its tab strips
+and behaves as above, but for Close pane: with no strip left to show them, the pane's chats close, and their turns go
+on. In main's own pane that is main's chat, and the one beside it takes its place.
 
 In that list several chats can be picked to settle or reopen together:
 ⌘/Ctrl-click, Shift-click for a range, or Select in a row's menu, after which plain clicks and taps pick.
@@ -448,7 +454,7 @@ shares it. Its name, color, icon, folders and agents are one record at their gat
 once, by the default agent, or where that does not have the project by the one it was chosen by; New chat starts
 with that one too. What is one agent's alone says whose: Remove from has a button for each, and Set active is there
 only where the window's own agent has the project. A deleted project gives way to all chats and hands the focus to
-the list; where the gateway refuses, the list is back on it.
+the list, and an answer from before that does not bring it back; where the gateway refuses, the list is back on it.
 
 That list has no group chats, so while it is the sidebar the Agents page has them, under a heading of their own
 between the agents and what all agents share (`agent-settings/directory-group-chats.tsx`); with the sidebar by

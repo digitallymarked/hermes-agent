@@ -61,46 +61,62 @@ export interface InboxSections {
   working: SessionInfo[]
 }
 
+/** What an unpinned chat's section goes by. */
+interface ChatStates {
+  dots: DotStates
+  outcomes: InboxOutcomes
+  turns: ReadonlyMap<string, number>
+}
+
+/** A chat, by `sessionRowKey`, that stays in the section it was in by these. */
+export interface HeldChat extends ChatStates {
+  key: string
+}
+
 /** Each chat lands in one section. A pin holds a chat in Pinned, where its row says how it is doing;
  *  unpinned, it goes where its state puts it. */
 export function arrangeInbox({
   archived,
-  dots,
+  held,
   listed,
-  outcomes,
   pinned,
   rows,
-  turns
-}: {
+  ...current
+}: ChatStates & {
   /** The Archived view, which has no Finished. */
   archived: boolean
-  dots: DotStates
+  held?: HeldChat | null
   /** Whether a chat is shown that neither asks for the user nor runs: one of a hidden agent is not. */
   listed: (row: SessionInfo) => boolean
-  outcomes: InboxOutcomes
   pinned: readonly SessionInfo[]
   /** In list order; may repeat the pinned chats. */
   rows: readonly SessionInfo[]
-  turns: ReadonlyMap<string, number>
 }): InboxSections {
   const pinnedKeys = new Set(pinned.map(row => sessionRowKey(row)))
   const sections: InboxSections = { finished: [], needsYou: [], pinned: [...pinned], rest: [], working: [] }
+  const startedAt = new Map<SessionInfo, number>()
 
   for (const row of rows) {
-    if (pinnedKeys.has(sessionRowKey(row))) {
+    const key = sessionRowKey(row)
+
+    if (pinnedKeys.has(key)) {
       continue
     }
 
+    const { dots, outcomes, turns } = held?.key === key ? held : current
+    const start = turns.get(row.id)
+
     if (rowDotState(row, dots) === 'needs-input') {
       sections.needsYou.push(row)
-    } else if (turns.has(row.id) && liveStateIsOf(row)) {
+    } else if (start !== undefined && liveStateIsOf(row)) {
+      startedAt.set(row, start)
       sections.working.push(row)
     } else if (listed(row)) {
       sections[!archived && rowOutcome(outcomes, row) ? 'finished' : 'rest'].push(row)
     }
   }
 
-  sections.working.sort((a, b) => turns.get(a.id)! - turns.get(b.id)! || a.id.localeCompare(b.id))
+  sections.working.sort((a, b) => startedAt.get(a)! - startedAt.get(b)! || a.id.localeCompare(b.id))
 
   return sections
 }

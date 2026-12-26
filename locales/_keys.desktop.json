@@ -3632,6 +3632,7 @@
     "redesign.chatInbox.allChats",
     "redesign.chatInbox.allProjects",
     "redesign.chatInbox.clearSelection",
+    "redesign.chatInbox.closePane",
     "redesign.chatInbox.failed",
     "redesign.chatInbox.findProject",
     "redesign.chatInbox.finished",

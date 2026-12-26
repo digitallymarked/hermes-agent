@@ -2,7 +2,10 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { closeWorkspaceTab } from '@/app/chat/close-tab'
+import { useInboxCopy } from '@/app/chat/sidebar/inbox/inbox-copy'
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import { type OpenSessionNavigate, opensOneChat, promoteSessionToMain } from '@/app/open-session'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { CompactNavButton, CompactNavRow } from '@/app/shell/compact-nav'
@@ -47,6 +50,8 @@ import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { TILE_PANE_PREFIX } from '@/store/session-focus'
+import { closeSessionTile } from '@/store/session-states'
 import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
@@ -78,9 +83,35 @@ export function usePortalConversation(paneId: string) {
   return portal && isConversationPane(paneId) && (paneId !== 'workspace' || !page)
 }
 
-/** Close the split, not its conversations. Resolve both groups at click time: a stale
- *  button must never close the last chat or move a tab out of a newly focused page. */
-function closeConversationPane(groupId: string) {
+const tileIdOf = (paneId: string): null | string =>
+  paneId.startsWith(TILE_PANE_PREFIX) ? paneId.slice(TILE_PANE_PREFIX.length) : null
+
+/** With one chat open at a time (`opensOneChat`) no tab would show the pane's chats in another one, so they close with
+ *  it. A turn of theirs goes on, as of any chat that is left. Main cannot leave the tree: the chat `beside` it takes
+ *  its place there. False behind a group chat, which main's own chat stays under as when that is opened. */
+function closePaneWithChats(source: GroupNode, beside: string, navigate: OpenSessionNavigate): boolean {
+  if (source.panes.includes('workspace')) {
+    const next = tileIdOf(beside)
+
+    return next !== null && closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner), next)
+  }
+
+  for (const paneId of source.panes.filter(isConversationPane)) {
+    const tileId = tileIdOf(paneId)
+
+    if (tileId) {
+      closeSessionTile(tileId)
+    } else {
+      closeTabPane(paneId)
+    }
+  }
+
+  return true
+}
+
+/** Close the split, not its conversations, but for the Inbox (`closePaneWithChats`). Resolve both groups at click
+ *  time: a stale button must never close the last chat or move a tab out of a newly focused page. */
+function closeConversationPane(groupId: string, navigate: OpenSessionNavigate) {
   const groups = visibleConversationGroups($layoutTree.get())
   const source = groups.find(group => group.id === groupId)
   const target =
@@ -92,6 +123,13 @@ function closeConversationPane(groupId: string) {
   }
 
   const active = displayedPaneInGroup(target)
+
+  if (opensOneChat() && closePaneWithChats(source, active, navigate)) {
+    noteActiveTreeGroup(source.panes.includes('workspace') ? source.id : target.id)
+
+    return
+  }
+
   const before = source.panes.includes('workspace') ? target.panes[0] : null
 
   moveTreePanes(source.panes, { before, groupId: target.id, pos: 'center' }, active)
@@ -99,14 +137,16 @@ function closeConversationPane(groupId: string) {
   rememberSessionTileStack(active)
 }
 
-function CloseConversationPane({ groupId }: { groupId: string }) {
+function CloseConversationPane({ groupId, inbox }: { groupId: string; inbox: boolean }) {
   const { t } = useI18n()
+  const copy = useInboxCopy()
+  const navigate = useNavigate()
 
   return (
     <PaneStripGlyph
       icon={<Codicon name="close" size="0.875rem" />}
-      label={t.zones.closePane}
-      onSelect={() => closeConversationPane(groupId)}
+      label={inbox ? copy.closePane : t.zones.closePane}
+      onSelect={() => closeConversationPane(groupId, navigate)}
     />
   )
 }
@@ -136,7 +176,7 @@ function conversationZoneChrome(opts: {
   // Outside the scroller: a single tab, overflow and the compact picker all keep the same exit.
   const conversationHeader = (
     <>
-      {isSplit && <CloseConversationPane groupId={node.id} />}
+      {isSplit && <CloseConversationPane groupId={node.id} inbox={inbox} />}
       {isTrailing &&
         (isAdvanced ? <PortalConversationHeader paneId={active} /> : <PortalSimpleStackedTools paneId={active} />)}
     </>

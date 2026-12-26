@@ -4,16 +4,18 @@
  * Only the gateway's word counts: its end-of-turn event, or the outcome `session.active_list` reports for a
  * turn this window saw running and missed the end of, or that no window here saw at all while its chat is
  * unread. A chat that merely stopped being busy (a dropped socket, a reload), or is only unread, proves nothing.
+ * Its list then says that a chat was read, or marked unread, in another app.
  *
  * Stored ids are unique only within one gateway and profile, so a record is kept per owner, under the
  * chat's lineage root: compression changes the id, not the chat.
  */
-import { atom, computed } from 'nanostores'
+import { atom, batch, computed } from 'nanostores'
 
 import { ambientOwnerConnectionId } from '@/api/client'
 import { sessionOwnerKey } from '@/app/chat/sidebar/simplified-session-identity'
 import { persistentAtom } from '@/lib/persisted'
 import { isMessagingSource } from '@/lib/session-source'
+import { stableArray } from '@/lib/stable-array'
 import { readJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -36,6 +38,7 @@ import type { SessionOwnerScope } from './session-request-router'
 import { $workingSessionIds, knownOwnerForSession, runtimeSessionOwner } from './session-states'
 import { isMessagingCompletion } from './session-unread'
 import { $unreadWriteGuard, guardedUnread } from './session-unread-remote'
+import { isSidebarSnapshotRow } from './sidebar-snapshot'
 
 export type InboxOutcomeKind = 'failed' | 'finished'
 
@@ -43,10 +46,14 @@ export interface InboxOutcome {
   at: number
   /** The label, until the chat is read or runs again. */
   kind?: InboxOutcomeKind
+  /** The chat's `last_read_at` when the record was made: a later one is of a reading in another app. */
+  readAt?: number
   /** The backend session `turn` counts within. */
   session: string
   /** The newest turn accounted for (its execution generation), so a repeated or late end changes nothing. */
   turn?: number
+  /** The label that reading took, for when the chat is marked unread. */
+  was?: InboxOutcomeKind
 }
 
 export type InboxOutcomes = Readonly<Record<string, InboxOutcome>>
@@ -58,6 +65,9 @@ interface Turn {
   storedSessionId: string
   turn?: number
 }
+
+/** `kind` is null when the user stopped the turn. */
+type TurnEnd = Turn & { kind: InboxOutcomeKind | null }
 
 const STORAGE_KEY = 'hermes.desktop.inboxOutcomes.v1'
 const MAX_OUTCOMES = 200
@@ -107,7 +117,14 @@ export const rowOutcome = (outcomes: InboxOutcomes, row: SessionInfo): InboxOutc
 interface Place {
   key: string
   keys: string[]
+  row?: SessionInfo
 }
+
+const placeOfRow = (row: SessionInfo): Place => ({
+  key: sessionOwnerKey({ ...row, connection_id: connectionsOf(row)[0] }, sessionPinId(row)),
+  keys: rowKeys(row),
+  row
+})
 
 /** A chat as a row names it: by its owner, where that is known. */
 const named = (id: string, owner: SessionOwnerScope) =>
@@ -117,20 +134,29 @@ const named = (id: string, owner: SessionOwnerScope) =>
       : { connection_id: owner.connectionId, id, profile: owner.targetProfile || owner.profile }
     : null
 
-function locate(id: string, owner: SessionOwnerScope): Place {
+/** `asked` is the agent whose gateway told of the chat. It goes first: another gateway can have a copy of the chat, and
+ *  `owner` can be of an event from there. */
+function locate(id: string, owner: SessionOwnerScope, asked?: SessionOwnerScope): Place {
   const rows = ownerLookupSessionRows().filter(row => sessionMatchesStoredId(row, id))
 
   // With no proven owner, the one agent that lists the chat has it; between several, the agent in view.
   const lone = new Set(rows.map(row => sessionOwnerKey(row, id))).size === 1 ? rows[0] : null
-  const mine = sessionOwnerKey(named(id, owner) ?? lone ?? { id, profile: $activeGatewayProfile.get() }, id)
-  const row = rows.find(candidate => sessionOwnerKey(candidate, id) === mine)
+  const chat = named(id, owner) ?? lone ?? { id, profile: $activeGatewayProfile.get() }
 
-  return row
-    ? {
-        key: sessionOwnerKey({ ...row, connection_id: connectionsOf(row)[0] }, sessionPinId(row)),
-        keys: [...rowKeys(row), mine]
-      }
-    : { key: mine, keys: [mine] }
+  for (const one of [named(id, asked), chat]) {
+    const key = one && sessionOwnerKey(one, id)
+    const row = rows.find(candidate => sessionOwnerKey(candidate, id) === key)
+
+    if (key && row) {
+      const place = placeOfRow(row)
+
+      return { ...place, keys: [...place.keys, key] }
+    }
+  }
+
+  const key = sessionOwnerKey(chat, id)
+
+  return { key, keys: [key] }
 }
 
 function write({ key, keys }: Place, outcome: InboxOutcome): void {
@@ -160,7 +186,25 @@ function openKey(): null | string {
 const readingKey = (): null | string => (document.hasFocus() ? openKey() : null)
 
 const placeOf = ({ owner, runtimeId, storedSessionId }: Turn): Place =>
-  locate(storedSessionId, runtimeSessionOwner(runtimeId) ?? owner)
+  locate(storedSessionId, runtimeSessionOwner(runtimeId) ?? owner, owner)
+
+const latest = ({ keys }: Place): InboxOutcome | undefined => newest($inboxOutcomes.get(), keys)
+
+const anyRecord = (match: (known: InboxOutcome) => unknown): boolean => Object.values($inboxOutcomes.get()).some(match)
+
+const readAtOf = ({ row }: Place): number | undefined => row?.last_read_at ?? undefined
+
+/** Whether its list calls the chat read, by someone who read it in another app since its record was made. A list from
+ *  before `turn` has no say about that one. */
+const readSince = (place: Place, { readAt = 0 }: InboxOutcome, turn = 0): boolean =>
+  !place.row?.unread && Number(readAtOf(place)) > readAt && (place.row?.runtime_generation ?? Infinity) >= turn
+
+/** The chat being read needs no label. It has one if it is marked unread after all. */
+function writeEnd(place: Place, { kind, runtimeId, turn }: TurnEnd): void {
+  const label = kind ?? undefined
+  const record = { at: Date.now(), readAt: readAtOf(place), session: runtimeId, turn }
+  write(place, readingKey() === place.key ? { ...record, was: label } : { ...record, kind: label })
+}
 
 /** The gateway runs this turn, so whatever came before it is over. */
 export function noteTurnRunning(running: Turn): void {
@@ -171,24 +215,24 @@ export function noteTurnRunning(running: Turn): void {
   }
 
   const place = placeOf(running)
-  const known = newest($inboxOutcomes.get(), place.keys)
+  const known = latest(place)
   const ended = known?.session === runtimeId ? (known.turn ?? -1) : -1
 
-  if (ended < turn - 1 || (ended === turn - 1 && known?.kind)) {
-    write(place, { at: Date.now(), session: runtimeId, turn: turn - 1 })
+  if (ended < turn - 1 || (ended === turn - 1 && (known?.kind || known?.was))) {
+    write(place, { at: Date.now(), readAt: readAtOf(place), session: runtimeId, turn: turn - 1 })
   }
 }
 
-/** The gateway ended a turn; `kind` is null when the user stopped it. The chat being read needs no label. */
-export function noteTurnEnded(end: Turn & { kind: InboxOutcomeKind | null }): void {
-  const { kind, runtimeId, turn } = end
+/** The gateway ended a turn. */
+export function noteTurnEnded(end: TurnEnd): void {
+  const { runtimeId, turn } = end
 
   if (!$inboxShowing.get()) {
     return
   }
 
   const place = placeOf(end)
-  const known = newest($inboxOutcomes.get(), place.keys)
+  const known = latest(place)
   const ended = known?.session === runtimeId ? known.turn : undefined
 
   // A turn's own later word may correct a label still showing, never bring back one already read.
@@ -196,24 +240,18 @@ export function noteTurnEnded(end: Turn & { kind: InboxOutcomeKind | null }): vo
     return
   }
 
-  write(place, {
-    at: Date.now(),
-    kind: kind && readingKey() !== place.key ? kind : undefined,
-    session: runtimeId,
-    turn: turn ?? ended
-  })
+  writeEnd(place, { ...end, turn: turn ?? ended })
 }
 
-/** A turn that the poll says is over, with the label for it. */
-type PolledEnd = Turn & { kind: InboxOutcomeKind; turn: number }
+/** The last turn of each idle chat, as its gateway's answer has it, by `sessionOwnerKey`. */
+export type ToldEnds = Map<string, TurnEnd & { turn: number }>
 
-/** The last one of each idle chat, by `sessionOwnerKey`. The poll can come before the list that says which chats are
- *  unread, and waits here for it. */
-const polledEnds = new Map<string, PolledEnd>()
+/** The polled agent's. The poll can come before the list that says which chats are unread, and waits here for it. */
+let polledEnds: ToldEnds = new Map()
 
 /** `session.active_list` names the last turn of an idle chat. That is news for one seen running before; for the
- *  others `labelUnread` tells. */
-export function noteTurnMissed(missed: Turn & { outcome: null | string | undefined }): void {
+ *  others `labelTold` tells. */
+export function noteTurnMissed(missed: Turn & { outcome: null | string | undefined }, told: ToldEnds): void {
   const { outcome, owner, runtimeId, storedSessionId, turn } = missed
 
   if (!outcome || turn === undefined || !$inboxShowing.get()) {
@@ -222,55 +260,124 @@ export function noteTurnMissed(missed: Turn & { outcome: null | string | undefin
 
   const kind = outcome === 'interrupted' ? null : outcome === 'failed' ? 'failed' : 'finished'
   const chat = named(storedSessionId, owner)
-  const key = chat && sessionOwnerKey(chat, storedSessionId)
 
-  if (key && kind) {
-    polledEnds.set(key, { kind, owner, runtimeId, storedSessionId, turn })
-  } else if (key) {
-    polledEnds.delete(key)
+  if (chat) {
+    told.set(sessionOwnerKey(chat, storedSessionId), { kind, owner, runtimeId, storedSessionId, turn })
   }
 
-  const isNews = (known?: InboxOutcome) => known?.session === runtimeId && turn > (known.turn ?? turn)
+  const isNews = (known: InboxOutcome) => known.session === runtimeId && turn > (known.turn ?? turn)
 
   // The poll names every idle chat, so the few records are asked before the chat is looked up.
-  if (Object.values($inboxOutcomes.get()).some(isNews) && isNews(newest($inboxOutcomes.get(), placeOf(missed).keys))) {
-    // A messaging chat's reply went to its own app, so nobody is owed a label here.
-    noteTurnEnded({ ...missed, kind: isMessagingCompletion(storedSessionId) ? null : kind })
-  }
-}
-
-function isUnread(row: SessionInfo): boolean {
-  const write = $unreadWriteGuard.get().get(row.id)
-
-  // A mark on its way can still be refused.
-  return (
-    !write?.pending &&
-    (guardedUnread(row, write) || $unreadFinishedSessionIds.get().some(id => sessionMatchesStoredId(row, id)))
-  )
-}
-
-/** Label the unread chats whose last turn the gateway says is over and nothing here has an account of: it ran while
- *  the app was closed, or for another one. */
-export function labelUnread(): void {
-  if (polledEnds.size === 0) {
+  if (!anyRecord(isNews)) {
     return
   }
 
-  for (const row of $sessions.get()) {
-    if (!isUnread(row) || isMessagingSource(row.source)) {
-      continue
-    }
+  const place = placeOf(missed)
+  const known = latest(place)
 
-    const keys = rowKeys(row)
-    const [end] = keys.flatMap(key => polledEnds.get(key) ?? []).sort((a, b) => b.turn - a.turn)
-    const known = newest($inboxOutcomes.get(), keys)
+  // One that its list calls read since has its label once that calls it unread, if this turn ended after.
+  if (known && isNews(known) && !readSince(place, known, turn)) {
+    // A messaging chat's reply went to its own app, so nobody is owed a label here.
+    writeEnd(place, { ...missed, kind: isMessagingCompletion(storedSessionId) ? null : kind })
+  }
+}
 
-    // It had its label then, or was read.
-    const accounted = end && known?.session === end.runtimeId && end.turn <= (known.turn ?? end.turn)
+/** The unread chats of which nobody here can say how their last turn ended (use-untold-turns.ts asks). */
+export const $untoldChats = atom<readonly SessionInfo[]>([])
 
-    if (end && !accounted) {
-      noteTurnEnded(end)
-    }
+/** What is known of how the last turn of a listed chat ended. */
+function lastTurn(row: SessionInfo) {
+  const place = placeOfRow(row)
+  const known = latest(place)
+  const [end] = place.keys.flatMap(key => polledEnds.get(key) ?? []).sort((a, b) => b.turn - a.turn)
+  const accounted = end && known?.session === end.runtimeId && end.turn <= (known.turn ?? end.turn)
+
+  return {
+    known,
+    /** Its end that nothing here has an account of yet: it ran while the app was closed, or for another one. */
+    news: accounted ? undefined : end,
+    place,
+    /** Whether that is the last one: with no word of its gateway, unless the list has counted another turn since. */
+    told: Boolean(end || (known && (known.turn ?? Infinity) >= (row.runtime_generation ?? 0)))
+  }
+}
+
+/** Label an unread chat, unless it has been read since that turn. Answers whether it is known how the turn ended. */
+function labelUnread(row: SessionInfo): boolean {
+  const { known, news, place, told } = lastTurn(row)
+
+  if (news) {
+    writeEnd(place, news)
+  } else if (known?.was && row.last_read_at === 0 && readingKey() !== place.key) {
+    // Only a person's mark says 0. A chat read here is unread in its list as well, until that has heard of it.
+    recallRowOutcome(row)
+  }
+
+  return told
+}
+
+function takeIfReadElsewhere(row: SessionInfo): void {
+  const place = placeOfRow(row)
+  const known = latest(place)
+
+  if (known && readSince(place, known, known.turn)) {
+    take(place)
+  }
+}
+
+// What the chats were last looked over for.
+let listed: readonly SessionInfo[] = []
+let marked: readonly string[] = []
+
+/** Goes over the listed chats once, for all that their list has to say of their labels. */
+function lookOver(): void {
+  const rows = $sessions.get()
+  const untold: SessionInfo[] = []
+  listed = rows
+  marked = $unreadFinishedSessionIds.get()
+
+  if ($inboxShowing.get()) {
+    const rowsOf = (ids: readonly string[]) => new Set(ids.flatMap(id => lineageAliases(id, rows)))
+    const writes = $unreadWriteGuard.get()
+    const running = rowsOf($workingSessionIds.get())
+    const unseen = rowsOf(marked)
+    const labels = anyRecord(({ kind }) => kind)
+
+    batch(() => {
+      for (const row of rows) {
+        const saving = writes.get(row.id)
+        const unread = guardedUnread(row, saving)
+
+        // A mark on its way can still be refused, and a list saved at the last quit is no word of its gateway.
+        if (saving?.pending || isSidebarSnapshotRow(row)) {
+          continue
+        }
+
+        if (labels && !unread && row.last_read_at) {
+          takeIfReadElsewhere(row)
+        }
+
+        const labelled = (unread || unseen.has(row.id)) && !isMessagingSource(row.source)
+
+        if (labelled && !labelUnread(row) && !running.has(row.id)) {
+          untold.push(row)
+        }
+      }
+    })
+  }
+
+  $untoldChats.set(stableArray($untoldChats.get(), untold))
+}
+
+/** A gateway has told of the last turns of an agent's chats. What the polled one told stands until its next word;
+ *  another agent's turns end unheard, and what it told may be over by the next list. */
+export function labelTold(told: ToldEnds, polled: boolean): void {
+  const kept = polledEnds
+  polledEnds = polled ? told : new Map([...kept, ...told])
+  lookOver()
+
+  if (!polled) {
+    polledEnds = kept
   }
 }
 
@@ -297,40 +404,69 @@ export function rekeyInboxOutcomes(from: AgentSidebarOwner, to?: AgentSidebarOwn
   }
 }
 
-function forget(id: string, owner: SessionOwnerScope = knownOwnerForSession(id)): null | TakenLabel {
-  // The watch runs with the Inbox off too, so that labels left from when it was on are not waiting when
-  // it comes back. With none to take away, a focus change must not cost a search of every chat.
-  if (!Object.values($inboxOutcomes.get()).some(known => known.kind)) {
-    return null
+/** Another turn of the chat runs: of the one before it nothing is left to say. */
+function forget(id: string): void {
+  if (!anyRecord(({ kind, was }) => kind || was)) {
+    return
   }
 
-  const place = locate(id, owner)
-  const outcome = newest($inboxOutcomes.get(), place.keys)
+  const place = locate(id, knownOwnerForSession(id))
+  const outcome = latest(place)
+
+  if (outcome?.kind || outcome?.was) {
+    write(place, { ...outcome, kind: undefined, was: undefined })
+  }
+}
+
+/** Reading takes a chat's label. The one on screen keeps it here meanwhile. */
+function take(place: Place): null | TakenLabel {
+  const outcome = latest(place)
 
   if (!outcome?.kind) {
     return null
   }
 
-  write(place, { ...outcome, kind: undefined })
+  const taken = { key: place.key, outcome }
+  write(place, { ...outcome, kind: undefined, was: outcome.kind })
 
-  return { key: place.key, outcome }
+  if (taken.key === openKey()) {
+    $kept.set(taken)
+  }
+
+  return taken
 }
 
 // The label taken in this very moment. `openSession` and the menu's Mark as read both take the chat's unread mark
 // away first, and with it the label, and only then say which of the two it is.
 let justTaken: null | TakenLabel = null
 
-/** Reading takes a chat's label. The one on screen keeps it here meanwhile. */
-function read(id: string, owner?: SessionOwnerScope): void {
-  const taken = forget(id, owner)
+function read(id: string, owner: SessionOwnerScope = knownOwnerForSession(id)): void {
+  // The watch runs with the Inbox off too, so that labels left from when it was on are not waiting when
+  // it comes back. With none to take away, a focus change must not cost a search of every chat.
+  const taken = anyRecord(({ kind }) => kind) ? take(locate(id, owner)) : null
 
   if (taken) {
     justTaken = taken
     queueMicrotask(() => (justTaken = null))
   }
+}
 
-  if (taken && taken.key === openKey()) {
-    $kept.set(taken)
+/** The user marked this chat unread, and it has the label back that reading took, if that is of its last turn. Returns
+ *  what takes it away again where the mark could not be saved, unless something newer happened to the chat. */
+export function recallRowOutcome(row: SessionInfo): () => void {
+  const { known, news, place, told } = lastTurn(row)
+
+  if (!known?.was || news || !told) {
+    return () => {}
+  }
+
+  const recalled = { ...known, kind: known.was, readAt: readAtOf(place), was: undefined }
+  write(place, recalled)
+
+  return () => {
+    if (latest(place) === recalled) {
+      write(place, known)
+    }
   }
 }
 
@@ -349,7 +485,7 @@ export function forgetRowOutcome(row: SessionInfo): () => void {
     const running = $workingSessionIds.get().includes(row.id)
     const opened = seenAt() !== seen || readingKey() === place.key
 
-    if (taken && !running && !opened && onlyRead(taken.outcome, newest($inboxOutcomes.get(), place.keys))) {
+    if (taken && !running && !opened && onlyRead(taken.outcome, latest(place))) {
       write(place, taken.outcome)
     }
   }
@@ -384,6 +520,13 @@ export function watchInboxOutcomes(): () => void {
     }
   }
 
+  // A list change also moves the unread marks, and both tell of it.
+  const onListed = () => {
+    if (listed !== $sessions.get() || marked !== $unreadFinishedSessionIds.get()) {
+      lookOver()
+    }
+  }
+
   const stops = [
     $focusedStoredSessionId.subscribe(() => {
       if ($kept.get() && $kept.get()?.key !== openKey()) {
@@ -391,11 +534,13 @@ export function watchInboxOutcomes(): () => void {
       }
 
       readOpenChat()
+      // One that was marked unread while it was open has its label from now on.
+      lookOver()
     }),
     $workingSessionIds.listen(next => {
       const started = next.filter(id => !working.includes(id))
       working = next
-      started.forEach(id => forget(id))
+      started.forEach(forget)
 
       if ($kept.get()) {
         started.forEach(id => dropKept(keyOf(id)))
@@ -406,13 +551,15 @@ export function watchInboxOutcomes(): () => void {
       unread = next
       // Coming on screen drops the unread mark even in a window nobody is looking at.
       gone.filter(id => document.hasFocus() || id !== $focusedStoredSessionId.get()).forEach(id => read(id))
-      labelUnread()
+      onListed()
     }),
-    $sessions.listen(labelUnread),
+    $sessions.listen(onListed),
+    $inboxShowing.listen(lookOver),
     // The user opened the chat, which comes on screen a few frames later.
     $userSessionOpenRevision.listen(() => justTaken && $kept.set(justTaken)),
     () => $kept.set(null),
-    () => polledEnds.clear()
+    () => $untoldChats.set([]),
+    () => (polledEnds = new Map())
   ]
 
   window.addEventListener('focus', readOpenChat)

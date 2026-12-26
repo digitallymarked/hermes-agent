@@ -713,6 +713,96 @@ it.each([
   expect(titles()).toEqual(['Order flour', 'Draw a logo'])
 })
 
+// ── What an agent was asked before ──────────────────────────────────────────────────────────────
+
+/** Every agent is asked for its projects, and answers with what it has now once the test lets it. */
+function askBefore() {
+  const { promise, resolve } = deferred<void>()
+
+  gateway.request.mockImplementation(async (...asked: Parameters<typeof answer>) => {
+    const said = await answer(...asked)
+
+    if (asked[2] === 'projects.list') {
+      await promise
+    }
+
+    return said
+  })
+  OWNERS.forEach(owner => void syncPortalAgentProjects(owner))
+  // The next test would wait for them.
+  onTestFinished(() => resolve())
+
+  return () => act(async () => resolve())
+}
+
+const REMOVALS = [
+  {
+    change: () => (choose('Delete project', 'Garden'), click('Delete')),
+    id: 'garden',
+    left: [],
+    of: 'ops',
+    what: 'deleted'
+  },
+  {
+    change: () => (choose('Delete project'), click('Delete for all agents')),
+    id: 'web',
+    left: [],
+    of: 'default',
+    what: 'deleted for all agents'
+  },
+  {
+    change: () => (choose('Delete project'), click('Remove from Hermes')),
+    id: 'web',
+    left: ['scout'],
+    of: 'default',
+    what: 'taken from its agent'
+  }
+]
+
+it.each(REMOVALS.flatMap(removal => [true, false].map(first => ({ ...removal, first }))))(
+  '$what, a project does not come back with an answer from before, whether that is first ($first) or last',
+  async ({ change, first, id, left, of }) => {
+    await mount({ by: of, id })
+    const answerNow = askBefore()
+    const saved = deferred<void>()
+    saving = () => saved.promise
+    change()
+    await rest()
+    expect(strip()).toBeNull()
+
+    const steps = [answerNow, () => act(async () => saved.resolve())]
+
+    for (const step of first ? steps : steps.reverse()) {
+      await step()
+      await rest()
+      expect(strip()).toBeNull()
+      expect(Object.keys(copies(id))).not.toContain(of)
+    }
+
+    await waitFor(() => expect(Object.keys(copies(id))).toEqual(left))
+  }
+)
+
+it.each(REMOVALS)(
+  'refused, one that was to be $what is back, though an answer from before came meanwhile',
+  async one => {
+    await mount({ by: one.of, id: one.id })
+    const before = copies(one.id)
+    const answerNow = askBefore()
+    const saved = deferred<void>()
+    refused = one.what === 'taken from its agent' ? 'projects.set_agents' : 'projects.delete'
+    saving = () => saved.promise
+    one.change()
+    await answerNow()
+    await rest()
+    expect(strip()).toBeNull()
+
+    await act(async () => saved.resolve())
+    await waitFor(() => expect(copies(one.id)).toEqual(before))
+    expect(strip()).not.toBeNull()
+  }
+)
+
 // ── Its folder ──────────────────────────────────────────────────────────────────────────────────
 
 it('a folder is attached for every agent, and choosing none changes nothing', async () => {

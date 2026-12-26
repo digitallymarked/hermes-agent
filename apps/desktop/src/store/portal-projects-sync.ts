@@ -25,7 +25,7 @@ import {
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
-import { portalSettleEpoch } from '@/store/portal-project-delta'
+import { portalSettleEpoch, whileLeaving, withoutLeaving, withoutSettled } from '@/store/portal-project-delta'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
   $portalAgentProjects,
@@ -276,6 +276,16 @@ export function portalOwnersOnConnection(owner: AgentSidebarOwner, agents: reado
   return [...names].map(profile => ({ connectionId: owner.connectionId, profile }))
 }
 
+/** Ask an agent for its projects once its gateway has answered a change to them. For the Inbox an answer from before
+ *  that is no answer to this, and is dropped as it comes. */
+function syncAfterChange(owner: AgentSidebarOwner): void {
+  if ($inboxShowing.get()) {
+    inFlightSync.delete(agentSidebarKey(owner))
+  }
+
+  void syncPortalAgentProjects(owner)
+}
+
 /** Re-read the project list for every agent sharing *owner*'s machine after a share/unshare. */
 function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly string[]): void {
   for (const affected of portalOwnersOnConnection(owner, agents)) {
@@ -283,7 +293,7 @@ function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly s
       refreshActiveProjectStores(owner)
     }
 
-    void syncPortalAgentProjects(affected)
+    syncAfterChange(affected)
   }
 }
 
@@ -806,25 +816,6 @@ async function agentSupportsProjectSessionsPaging(connectionId: null | string, p
   return gateway.projectSessionsPaging === true
 }
 
-/** The Inbox has a shelf for settled chats, so its project reads leave them out. An older backend refuses the
- *  unknown key; read this once its capabilities are in. */
-function withoutSettled(owner: AgentSidebarOwner): { settled?: 'exclude' } {
-  const gateway = $inboxShowing.get() ? gatewayRouteState?.(owner.connectionId, owner.profile)?.gateway : null
-
-  return gateway?.settledSessions === true ? { settled: 'exclude' } : {}
-}
-
-/** The Inbox and another sidebar change places: the pages read for the one are not the other's, which reads its own
- *  as it mounts. */
-export function forgetPortalProjectReads(): void {
-  const entries = Object.entries($portalProjectSessions.get()).map(
-    ([key, entry]) => [key, { ...entry, failed: false, loading: false, loadingMore: false, sessions: null }] as const
-  )
-
-  $portalProjectSessions.set(Object.fromEntries(entries))
-  $portalNoProjectPreviewSessions.set({})
-}
-
 function dropTombstonedPortalRows(
   rows: SessionInfo[],
   removalSnapshot: ReturnType<typeof captureSessionTombstoneGenerations>
@@ -1112,12 +1103,12 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       )
     ])
 
-    if (!isPortalSyncCurrent(owner, syncEpoch)) {
+    if (!isPortalSyncCurrent(owner, syncEpoch) || inFlightSync.get(key)?.epoch !== syncEpoch) {
       return
     }
 
     if (listResult.status === 'fulfilled') {
-      const projects = listResult.value?.projects ?? []
+      const projects = withoutLeaving(owner, listResult.value?.projects ?? [])
       mergeBackendPortalProjects(owner, projects)
       if (projects.some(project => Array.isArray(project.agents))) {
         recordPortalProjectSharingSupport(owner, true)
@@ -1125,7 +1116,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
     }
 
     if (treeResult.status === 'fulfilled') {
-      const allNodes = treeResult.value?.projects ?? []
+      const allNodes = withoutLeaving(owner, treeResult.value?.projects ?? [])
       const previewRows = allNodes.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])])
       observePortalBackendSessionsSupport(owner, previewRows)
       const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
@@ -1366,7 +1357,7 @@ export function deletePortalProjectSynced(
 
   const sharedAgents = project.agents ?? []
 
-  void requestGatewayForAgent(
+  const removal = requestGatewayForAgent(
     owner.connectionId,
     owner.profile,
     'projects.delete',
@@ -1375,11 +1366,15 @@ export function deletePortalProjectSynced(
     undefined,
     { spawnPriority: 'foreground' }
   )
+
+  void whileLeaving(owner, project.id, removal)
     .then(() => {
       refreshActiveProjectStores(owner)
 
       if (sharedAgents.length > 1) {
         refreshSharedProjectAgents(owner, sharedAgents)
+      } else if ($inboxShowing.get()) {
+        syncAfterChange(owner)
       }
     })
     .catch(err => {
@@ -1480,13 +1475,14 @@ export function setPortalProjectAgentsSynced(
   const ownerProfile = owner.profile.trim().toLowerCase()
 
   patchPortalProject(owner, project.id, { agents: nextAgents })
+  const stays = nextAgents.some(agent => agent.trim().toLowerCase() === ownerProfile)
 
-  if (!nextAgents.some(agent => agent.trim().toLowerCase() === ownerProfile)) {
+  if (!stays) {
     deletePortalProject(owner, project.id)
     dropPortalProjectSessions(owner, project.id)
   }
 
-  void requestGatewayForAgent(
+  const change = requestGatewayForAgent(
     owner.connectionId,
     owner.profile,
     'projects.set_agents',
@@ -1495,6 +1491,8 @@ export function setPortalProjectAgentsSynced(
     undefined,
     { spawnPriority: 'foreground' }
   )
+
+  void (stays ? change : whileLeaving(owner, project.id, change))
     .then(() => {
       recordPortalProjectSharingSupport(owner, true)
       refreshSharedProjectAgents(owner, sharingAgents)

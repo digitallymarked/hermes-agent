@@ -55,7 +55,7 @@ interface RosterSource {
   owner: SessionOwnerScope
 }
 
-const routeOf = (owner: SessionOwnerScope) =>
+export const routeOf = (owner: SessionOwnerScope) =>
   isSessionOwnerRoute(owner)
     ? gatewayRouteState(owner.connectionId, owner.profile)
     : gatewayRouteState(null, String(owner ?? ''))
@@ -80,7 +80,7 @@ function rowCoverIds(row: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' 
   return [...ids]
 }
 
-function ownerForSidebarRow(row: SessionInfo): SessionOwnerScope {
+export function ownerForSidebarRow(row: SessionInfo): SessionOwnerScope {
   const connectionId = row.connection_id?.trim()
   const profile = row.profile?.trim()
 

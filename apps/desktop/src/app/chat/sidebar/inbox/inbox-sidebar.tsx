@@ -48,8 +48,10 @@ import { InboxAgents } from './inbox-agents'
 import { useInboxCopy } from './inbox-copy'
 import { InboxList, type InboxPager } from './inbox-list'
 import { arrangeInbox } from './inbox-model'
+import { startOver } from './inbox-new-chat'
 import { useProjectFilter } from './inbox-project-filter'
 import { InboxScopeHeader } from './inbox-project-header'
+import { $heldChat, InboxRenameDialog } from './inbox-row-questions'
 import { clearInboxSelection } from './inbox-selection'
 import { InboxSelectionBar, useStripClicks } from './inbox-selection-bar'
 import { InboxSettledShelf } from './inbox-settled-shelf'
@@ -135,11 +137,6 @@ function useGoneProject(chosen: InboxProject | null, shown: ReturnType<typeof us
   }, [gone])
 }
 
-const startOver = () => {
-  clearInboxSelection()
-  clearProject()
-}
-
 const settledDay = (row: SessionInfo) => Number(row.settled_at) * 1000
 
 /** The paging of whatever the list shows: a search's hits, the shown project's chats, or every agent's. */
@@ -185,6 +182,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const dots = useStore($sessionDotStateById)
   const outcomes = useStore($shownOutcomes)
   const turns = useStore($inboxTurns)
+  const held = useStore($heldChat)
   // Whose a turn is can come out after the turn itself, and moves its chat between the sections.
   useStore($runtimeSessionOwnersVersion)
   const settlingPossible = useStore($settlingPossible)
@@ -212,6 +210,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const inbox = arrangeInbox({
     archived: showArchived,
     dots,
+    held,
     listed: row => Boolean(row.provisional || keys) || !hiddenAgents.includes(sessionAgentKey(row, agents.owner)),
     outcomes,
     pinned: pinned.filter(inScope),
@@ -372,6 +371,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
           <InboxAgents agents={agents.agents} />
         </div>
       </SidebarContent>
+      <InboxRenameDialog />
       <ProjectDialog />
       <PortalCreateProjectDialog />
       <WorktreeDialog />

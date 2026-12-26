@@ -1785,6 +1785,29 @@ describe('settled chats in the lists', () => {
   })
 })
 
+// None of it shows on the row, but the Inbox files the chat by it.
+describe('a refresh that says only that a chat was read, marked unread or done with a turn', () => {
+  const quiet = { last_read_at: 40, runtime_revision: 4, unread: false }
+
+  afterEach(() => $inboxSidebarChoice.set(null))
+
+  it.each([
+    ['read', { last_read_at: 50 }],
+    ['marked unread', { last_read_at: 0, unread: true }],
+    ['done with a turn', { runtime_revision: 5 }]
+  ])('%s: reaches the list with the Inbox on, and leaves it alone otherwise', async (_what, marks) => {
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    listSidebarSessions.mockImplementation(async () => sidebar({ sessions: [row('chat', { ...quiet, ...marks })] }))
+
+    for (const inbox of [true, false]) {
+      await act(async () => setInboxSidebar(inbox))
+      setSessions([row('chat', quiet)])
+      await act(() => result.current.refreshSessions())
+      expect($sessions.get()).toEqual([row('chat', inbox ? { ...quiet, ...marks } : quiet)])
+    }
+  })
+})
+
 describe('HADESK-439: settled empty lists do not flash loading skeletons on idle background refreshes', () => {
   it('keeps $sessionsLoading false on subsequent refreshes after a scope has settled live empty', async () => {
     setConnection({

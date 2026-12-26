@@ -65,6 +65,7 @@ The chat sidebar starts as one list of every agent's chats, labelled with their 
 chats that need your input, unread ones whose last turn finished or failed, the others by recent activity,
 running ones, then what you settled and your agents. A turn that ran while the app was closed counts too, as
 long as its gateway still tells how it ended; other unread chats, and messaging ones, stay among the others.
+So does a chat you have read in another app.
 One chat is open at a time: one you open from the list, the command palette, a notification or a link takes
 the place of the open one, whose turn goes on, and Back returns to it.
 
@@ -282,7 +283,7 @@ Sidebar selection follows the focused chat pane. Opening or focusing a session t
 
 ### Chat
 
-Right-click a chat and choose **Mark as unread** or **Mark as read**. The sidebar updates immediately, even on a slow connection. If the save fails, the previous mark returns and you see an error.
+Right-click a chat and choose **Mark as unread** or **Mark as read**. The sidebar updates immediately, even on a slow connection. If the save fails, the previous mark returns and you see an error. In [one list of chats](#agent-workspace), a chat you mark unread is back among the finished ones, if its gateway has told how its last turn ended.
 
 The center of the app. You get:
 
@@ -397,7 +398,7 @@ The **Artifacts** view collects what your sessions generate — **images, files,
 
 The app is built for working on several things at once:
 
-- **Tabs** — **Cmd/Ctrl+T** opens a new session tab; **Ctrl+Tab** / **Ctrl+Shift+Tab** cycle sessions, and **Ctrl+1…9** jump to a recent session by position. **Cmd/Ctrl+W** closes the focused tab — except over an interactive terminal, where it keeps its shell meaning (word erase) — and **Cmd/Ctrl+Shift+T** reopens the last closed one. With one list of chats, the [default sidebar](#agent-workspace), chats have no tabs unless you split the chat area: **Cmd/Ctrl+T** starts a new chat in place of the open one, and **Cmd/Ctrl+W** leaves a blank one there.
+- **Tabs** — **Cmd/Ctrl+T** opens a new session tab; **Ctrl+Tab** / **Ctrl+Shift+Tab** cycle sessions, and **Ctrl+1…9** jump to a recent session by position. **Cmd/Ctrl+W** closes the focused tab — except over an interactive terminal, where it keeps its shell meaning (word erase) — and **Cmd/Ctrl+Shift+T** reopens the last closed one. With one list of chats, the [default sidebar](#agent-workspace), chats have no tabs unless you split the chat area: **Cmd/Ctrl+T** starts a new chat in place of the open one, and **Cmd/Ctrl+W** leaves a blank one there. In a split chat area, **Close pane** then closes the chats of that pane, and what runs in them goes on.
 - **Multiple windows** — **Cmd/Ctrl+Shift+N** opens a new window, and any session can be popped out via its context menu (**New window**) or from the command palette. A popped-out window renders that single chat without the global sidebar — handy for parking a long-running session on another monitor. Live agent output streams into every window showing the session.
 - **Panes** — **Cmd/Ctrl+B** toggles the left sidebar, **Cmd/Ctrl+J** the right one, and **Cmd/Ctrl+\\** swaps which side the sidebars sit on.
 

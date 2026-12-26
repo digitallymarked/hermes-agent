@@ -22,7 +22,7 @@ import { computed, type ReadableAtom } from 'nanostores'
 import { capabilityScoped, getApiRequestConnection } from '@/api/client'
 import { mutateSessionFenced } from '@/api/sessions'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
-import { openSession, type OpenSessionIntent } from '@/app/open-session'
+import { hidesChatTabs, openSession, type OpenSessionIntent } from '@/app/open-session'
 import { $activeOverviewKey, $overviewPaneVisible, toggleOverviewPane } from '@/app/redesign/developer-tool-panel'
 import { syncWorkspaceRoute } from '@/app/routes'
 import type { ClientSessionState } from '@/app/types'
@@ -1153,19 +1153,22 @@ export const host = {
         return
       }
 
-      publishWorkspaceScope('bots', options.workspaceOwnerKey, { kind: 'route', route: { ...profile } })
+      // Where a tab would not show, it starts in the open chat's place, below.
+      if (!hidesChatTabs()) {
+        publishWorkspaceScope('bots', options.workspaceOwnerKey, { kind: 'route', route: { ...profile } })
 
-      const openTab = $newSessionTabAction.get()
+        const openTab = $newSessionTabAction.get()
 
-      if (!openTab) {
-        notify({ kind: 'error', message: 'Update Hermes Desktop to open another bot chat.' })
+        if (!openTab) {
+          notify({ kind: 'error', message: 'Update Hermes Desktop to open another bot chat.' })
+
+          return
+        }
+
+        openTab()
 
         return
       }
-
-      openTab()
-
-      return
     }
 
     if (profile && typeof profile !== 'string') {

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { ambientOwnerConnectionId } from '@/api/client'
 import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, type SessionInfo } from '@/hermes'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
-import { sameCronSignature } from '@/lib/session-signatures'
+import { sameCronSignature, sameTurnsRead } from '@/lib/session-signatures'
 import {
   allMessagingSessionSourceIds,
   isMessagingSource,
@@ -24,11 +24,8 @@ import {
   SIDEBAR_FILTERED_PAGE_SIZE,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
-import {
-  captureMembershipWriteEpoch,
-  forgetPortalProjectReads,
-  keepLandedPortalMemberships
-} from '@/store/portal-projects-sync'
+import { forgetPortalProjectReads } from '@/store/portal-project-delta'
+import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $messagingSessions,
@@ -769,6 +766,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
             // Even a display-identical live row must replace a provisional snapshot row.
             return sameCronSignature(previous, next) &&
+              (!$inboxShowing.get() || sameTurnsRead(previous, next)) &&
               previous.every((row, index) => isSidebarSnapshotRow(row) === isSidebarSnapshotRow(next[index]))
               ? previous
               : next

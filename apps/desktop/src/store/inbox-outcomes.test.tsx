@@ -10,7 +10,14 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { $inboxSidebarChoice, setInboxSidebar } from './chat-inbox'
-import { $inboxOutcomes, $shownOutcomes, forgetRowOutcome, rowOutcome, watchInboxOutcomes } from './inbox-outcomes'
+import {
+  $inboxOutcomes,
+  $shownOutcomes,
+  forgetRowOutcome,
+  recallRowOutcome,
+  rowOutcome,
+  watchInboxOutcomes
+} from './inbox-outcomes'
 import {
   $selectedStoredSessionId,
   $sessions,
@@ -28,6 +35,7 @@ import {
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope
 } from './session-states'
+import { hydrateSidebarSnapshot, saveSidebarSnapshot } from './sidebar-snapshot'
 
 const chat = (id: string, extra = {}) =>
   makeSessionInfo({ id, message_count: 1, profile: 'default', title: id, ...extra })
@@ -275,6 +283,141 @@ describe('a turn that no window here saw run', () => {
     told()
     expect(label()).toBeUndefined()
   })
+
+  it('has none in a list saved at the last quit, which is no word of its gateway', () => {
+    $sessions.set([])
+    saveSidebarSnapshot('test', [chat('s1', { unread: true })])
+    hydrateSidebarSnapshot('test')
+    tell('completed')()
+    expect([$sessions.get()[0]?.unread, label()]).toEqual([true, undefined])
+
+    list({ unread: true })()
+    expect(label()).toBe('finished')
+  })
+
+  it('is looked for in one go over the list, however many chats a change makes unread', () => {
+    let looks = 0
+    const rows = (message_count: number) =>
+      Array.from({ length: 300 }, (_, at) =>
+        Object.defineProperty(chat(`many-${at}`, { message_count }), 'unread', { get: () => void (looks += 1) })
+      )
+    tell('completed')()
+    $sessions.set(rows(1))
+    looks = 0
+    $sessions.set(rows(2))
+    expect($unreadFinishedSessionIds.get()).toHaveLength(300)
+    expect(looks).toBeLessThanOrEqual(300)
+  })
+})
+
+describe('a chat that is read in another app', () => {
+  const list = (row: object) => $sessions.set([chat('s1', { runtime_generation: 5, ...row })])
+  const shown = () => rowOutcome($shownOutcomes.get(), chat('s1'))
+
+  it('loses its label as its list says so, whoever told of the turn', () => {
+    list({ last_read_at: 100, unread: true })
+    snapshot({ status: 'idle', turn: 5, turn_outcome: 'completed' })
+    expect(label()).toBe('finished')
+    list({ last_read_at: 200, unread: false })
+    expect(label()).toBeUndefined()
+
+    start(6)
+    end(6)
+    // The list was read before that turn, and so was the chat.
+    list({ last_read_at: 200, unread: false })
+    expect(label()).toBe('finished')
+    list({ last_read_at: 300, runtime_generation: 6, unread: false })
+    expect(label()).toBeUndefined()
+  })
+
+  it('keeps it where its gateway does not follow who reads it', () => {
+    start(5)
+    end(5)
+    list({ last_read_at: null, unread: false })
+    expect(label()).toBe('finished')
+  })
+
+  it('keeps the label of a turn that ended since', () => {
+    list({ last_read_at: 100, unread: true })
+    start(5)
+    end(5)
+    start(6)
+    end(6, 'error')
+    list({ last_read_at: 200, unread: false })
+    expect(label()).toBe('failed')
+  })
+
+  it('keeps it while it is open here, until the reader goes on', () => {
+    list({ last_read_at: 100, unread: true })
+    vi.mocked(window.document.hasFocus).mockReturnValue(false)
+    $selectedStoredSessionId.set('s1')
+    start(5)
+    end(5)
+    list({ last_read_at: 200, unread: false })
+    expect([label(), shown()]).toEqual([undefined, 'finished'])
+
+    $selectedStoredSessionId.set(null)
+    expect(shown()).toBeUndefined()
+  })
+})
+
+describe('Mark as unread', () => {
+  const markElsewhere = () => $sessions.set([chat('s1', { last_read_at: 0, unread: true })])
+
+  beforeEach(() => {
+    start(5)
+    end(5, 'error')
+    read()
+  })
+
+  it('brings the label back that reading took, unless it could not be saved', () => {
+    const undo = recallRowOutcome(chat('s1'))
+    expect(label()).toBe('failed')
+    undo()
+    expect(label()).toBeUndefined()
+  })
+
+  it.each([
+    ['in another app', () => {}],
+    ['in another app, with this one closed', reload]
+  ])('does so %s too', (_where, meanwhile) => {
+    meanwhile()
+    markElsewhere()
+    expect(label()).toBe('failed')
+
+    // It is read like any other.
+    read()
+    $sessions.set([chat('s1', { last_read_at: 200, unread: false })])
+    expect(label()).toBeUndefined()
+  })
+
+  it('waits for the reader to leave the chat', () => {
+    $selectedStoredSessionId.set('s1')
+    markElsewhere()
+    expect(label()).toBeUndefined()
+    $selectedStoredSessionId.set(null)
+    expect(label()).toBe('failed')
+  })
+
+  it.each([
+    ['the user stopped its last turn', () => (start(6), end(6, 'interrupted'))],
+    ['nobody told how its last turn ended', () => (start(6), reload())]
+  ])('leaves a chat without a label where %s', (_why, happens) => {
+    happens()
+    recallRowOutcome(chat('s1'))
+    markElsewhere()
+    expect(label()).toBeUndefined()
+  })
+
+  it('does not bring the label of an older turn back, where its list has counted another since', () => {
+    const later = { runtime_generation: 6, unread: true }
+    recallRowOutcome(chat('s1', later))
+    $sessions.set([chat('s1', { ...later, last_read_at: 0 })])
+    expect(label()).toBeUndefined()
+
+    snapshot({ status: 'idle', turn: 6, turn_outcome: 'completed' })
+    expect(label()).toBe('finished')
+  })
 })
 
 describe('reading', () => {
@@ -520,6 +663,21 @@ describe('whose label it is', () => {
     poll({ status: 'idle', turn: 5, turn_outcome: 'failed' })
     expect(label(there)).toBe('failed')
     expect(label(here)).toBeUndefined()
+  })
+
+  it('belongs to the agent whose gateway told of the turn, whichever one a later event of that id is from', () => {
+    const copy = (connection_id: string, extra = {}) => chat('copied', { connection_id, ...extra })
+    $sessions.set([copy('local'), copy('studio')])
+    rehydrateLiveSessionStatuses(
+      { sessions: [{ id: 'copied', session_key: 'copied', status: 'idle', turn: 5, turn_outcome: 'failed' }] },
+      Date.now(),
+      'default',
+      undefined,
+      'local'
+    )
+    recordSessionEventScope({ connectionId: 'studio', profile: 'default', session_id: 'copied' })
+    $sessions.set([copy('local', { unread: true }), copy('studio')])
+    expect([label(copy('local')), label(copy('studio'))]).toEqual(['failed', undefined])
   })
 })
 

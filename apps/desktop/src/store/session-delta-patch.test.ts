@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { resetLiveSync } from '@/store/live-sync'
 import {
@@ -535,6 +536,22 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
 
     expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect($sessions.get().find(r => r.id === 's-mark-read')?.unread).toBe(false)
+  })
+
+  // None of it shows on the row, but the Inbox files the chat by it.
+  it.each([{ last_read_at: 1100 }, { runtime_revision: 5 }])('tells the Inbox, and it alone, of %o', async marks => {
+    const quiet = { id: 's-quiet', last_read_at: 1050, runtime_revision: 4, unread: false }
+    const entry = { connectionId: null, deletedIds: new Set<string>(), fullRefresh: false, profile: 'default', treeChanged: false }
+    getSessionMock.mockResolvedValue(makeSession({ ...quiet, ...marks }))
+
+    for (const inbox of [true, false]) {
+      setInboxSidebar(inbox)
+      setSessions([makeSession(quiet)])
+      await applySessionsChangeDelta([{ ...entry, sessionIds: new Set(['s-quiet']) }], 'local')
+      expect($sessions.get()[0]).toMatchObject(inbox ? marks : quiet)
+    }
+
+    $inboxSidebarChoice.set(null)
   })
 
   it('promotes a project member outside the preview window into previewSessions and updates lastActive on unhydrated trees', async () => {

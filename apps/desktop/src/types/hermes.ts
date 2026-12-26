@@ -9,6 +9,7 @@ import type {
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
 
+import type { SessionMarks } from './session-marks'
 import type { CatalogManagedInstallation, CatalogProvider } from './skill-catalog'
 
 export type StoredToolCallLabels = Record<string, ToolLabel[]>
@@ -666,7 +667,7 @@ export type ProjectMembershipEdit =
   | { state: 'detached' }
   | { state: 'auto' }
 
-export interface SessionInfo {
+export interface SessionInfo extends SessionMarks {
   archived?: boolean
   cwd?: null | string
   /** Git branch checked out in {@link cwd} when the session started/resumed.
@@ -764,10 +765,6 @@ export interface SessionInfo {
    *  explicitly marked unread or a response arrived after it was last read.
    *  Undefined against a backend predating the flag; treat as read. */
   unread?: boolean
-  /** When the user settled the chat (epoch seconds); null when not. Later activity or a pin makes it active again. */
-  settled_at?: null | number
-  /** The project whose settling put the chat away, which is what its Reopen brings back. */
-  settled_with?: null | string
   preview: null | string
   source: null | string
   started_at: number

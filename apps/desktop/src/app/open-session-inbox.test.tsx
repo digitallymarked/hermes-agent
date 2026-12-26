@@ -10,11 +10,14 @@ import * as model from '@/components/pane-shell/tree/model'
 import { registerUntabbedPanes } from '@/components/pane-shell/tree/pane-handlers'
 import * as tree from '@/components/pane-shell/tree/store'
 import { resetTabOpenersForTests } from '@/components/pane-shell/tree/tab-opener'
+import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib/registry'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { isMacPlatform } from '@/lib/platform'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
-import { $freshSessionRequest } from '@/store/profile'
+import { host } from '@/sdk'
+import { $inboxProject, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
+import { $defaultProfileRoute } from '@/store/default-profile'
+import { $freshSessionRequest, $newChatRoute } from '@/store/profile'
 import { $selectedStoredSessionId, $sessionResumeRequest, setSelectedStoredSessionId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import {
@@ -32,6 +35,8 @@ import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
 import { closeActiveTab } from './chat/close-tab'
 import { openNewSessionTab, openNewSessionTabFor, stackNewChat } from './chat/new-session-tab'
 import { stackSessionTilesIntoMain } from './chat/session-tile'
+import { InboxNewChatCommand } from './chat/sidebar/inbox/inbox-new-chat'
+import { $inboxSelection, setInboxSelected } from './chat/sidebar/inbox/inbox-selection'
 import { useKeybinds } from './hooks/use-keybinds'
 import { openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
 import { chatsWithoutTab } from './redesign/portal-zone-stripless'
@@ -136,6 +141,7 @@ beforeEach(async () => {
     <HashRouter>
       <StableNavigateProvider>
         <Router />
+        <InboxNewChatCommand />
         <BranchForkMarker fork={fork} />
       </StableNavigateProvider>
     </HashRouter>
@@ -349,7 +355,13 @@ describe('a new chat', () => {
     release = claimSimplifiedNewSession(startNewChat)
   })
 
-  afterEach(() => release())
+  afterEach(() => {
+    release()
+    setInboxSelected([])
+    $inboxProject.set(null)
+    $defaultProfileRoute.set(null)
+    $newChatRoute.set(null)
+  })
 
   it.each([
     { how: '⌘T', ask: () => openNewSessionTab(openTile) },
@@ -361,6 +373,54 @@ describe('a new chat', () => {
     setInboxSidebar(false)
     act(ask)
     expect(calls()).toEqual([1, 1])
+  })
+
+  it.each([
+    { how: '⌘T', ask: () => openNewSessionTab(openTile) },
+    { how: '⌘N', ask: () => void pressMod('KeyN', 'n') }
+  ])('by $how is that too while the sidebar is put away, as in a narrow window', ({ ask }) => {
+    release()
+    const asked = $freshSessionRequest.get()
+    act(() => $defaultProfileRoute.set(studio))
+    $inboxProject.set({ owner: studio, projectId: 'p1' })
+    setInboxSelected(['picked'])
+
+    act(ask)
+    expect(openTile).not.toHaveBeenCalled()
+    expect(commands.startFreshSession).not.toHaveBeenCalled()
+    expect([$freshSessionRequest.get() - asked, $newChatRoute.get()]).toEqual([1, studio])
+    expect([$inboxProject.get(), $inboxSelection.get().keys.size]).toEqual([null, 0])
+  })
+
+  describe('that names its agent', () => {
+    const writer = { connectionId: 'studio', mode: 'remote' as const, profile: 'writer', targetProfile: 'writer' }
+    const ask = () =>
+      act(() => void host.newChat(writer, { workspaceMode: 'bots', workspaceOwnerKey: 'studio::writer' }))
+
+    beforeEach(() => {
+      $newChatRoute.set(null)
+      tree.$newSessionTabAction.set(() => openNewSessionTab(openTile))
+    })
+
+    afterEach(() => {
+      tree.$newSessionTabAction.set(null)
+      setWorkspaceScope('sessions')
+    })
+
+    it('starts with that agent in the place of the open chat', () => {
+      ask()
+      expect([calls(), $newChatRoute.get()]).toEqual([[0, 0], writer])
+    })
+
+    it.each([
+      { where: 'beside another chat', when: () => openSessionTile('beside', 'right') },
+      { where: 'with the Inbox off', when: () => setInboxSidebar(false) }
+    ])('starts with that agent as a tab $where', ({ when }) => {
+      act(when)
+      ask()
+      expect(calls()).toEqual([0, 1])
+      expect(openTile).toHaveBeenCalledWith('center', expect.objectContaining({ route: writer }))
+    })
   })
 
   it('dropped onto a page beside the chat opens there, where it has a tab', () => {

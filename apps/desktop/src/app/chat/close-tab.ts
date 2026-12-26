@@ -54,15 +54,17 @@ function promotedTileOwnerRoute(storedSessionId: string): SessionOwnerRoute | un
  *
  * Where the stacked chats have no tabs to show them (`hidesChatTabs`) none shifts
  * in, and one that is over main gives way to it and stays stacked.
+ *
+ * `beside`: the chat to shift in, instead of the next one.
  */
-export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession): boolean {
+export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession, beside?: string): boolean {
   const tabsHidden = hidesChatTabs()
   const covered = tabsHidden && $focusedSessionIsTile.get()
 
   // Order matters — close the tile FIRST so the selection homes to the
   // workspace instead of re-fronting the tile.
   if (loadSessionIntoWorkspace && !tabsHidden) {
-    const next = nextSessionTileForWorkspace()
+    const next = beside ?? nextSessionTileForWorkspace()
 
     if (next) {
       const ownerRoute = promotedTileOwnerRoute(next)
