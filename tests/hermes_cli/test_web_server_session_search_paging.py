@@ -117,7 +117,7 @@ def test_a_paged_row_says_which_project_it_is_in_and_whether_it_is_settled(homes
     [row] = _search("comet", offset=0)["results"]
 
     listed = store.sessions.summary("filed").as_list_row()
-    keys = ("cwd", "git_repo_root", "project_id", "settled_at")
+    keys = ("cwd", "git_repo_root", "project_id", "settled_at", "settle_revision", "runtime_generation", "runtime_revision")
     assert {key: row[key] for key in keys} == {key: listed[key] for key in keys}
     assert row["cwd"] == "/work/site"
     assert row["pinned"] is False

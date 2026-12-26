@@ -258,6 +258,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     prompt_cache_clock TEXT,
     project_id TEXT,
     settled_at REAL,
+    settle_revision INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id),
     FOREIGN KEY (system_prompt_hash) REFERENCES system_prompts(hash)
 );

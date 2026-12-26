@@ -35,6 +35,7 @@ from ..conversation._store.portability import _SQLITE_INT_MAX, _SQLITE_INT_MIN
 from ..conversation._store.retirement import retired_in
 from ..conversation._store.rules import coerce_epoch
 from ..conversation._store.sessions import get_session, search_sessions
+from ..conversation._store.settled import align_mark, drop_ended_marks
 from ..conversation.messages import _transcript_row
 
 _IMPORT_SESSION_TEXT_FIELDS = (
@@ -60,7 +61,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            billing_provider, billing_base_url, billing_mode,
                            estimated_cost_usd, actual_cost_usd, cost_status, cost_source,
                            pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden,
-                           project_id, settled_at
+                           project_id, settled_at, settle_revision
                        )
                        VALUES (
                            :id, :source, :user_id, :model, :model_config,
@@ -72,7 +73,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            :estimated_cost_usd, :actual_cost_usd, :cost_status,
                            :cost_source, :pricing_version, :title,
                            :api_call_count, :archived, :auto_archived, :pinned, :hidden,
-                           :project_id, :settled_at
+                           :project_id, :settled_at, :settle_revision
                        )"""
 # Columns copied verbatim from the payload; typed columns are converted below.
 _IMPORT_PASSTHROUGH_COLS = (
@@ -81,6 +82,7 @@ _IMPORT_PASSTHROUGH_COLS = (
 )
 _IMPORT_INT_COLS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "api_call_count",
+    "settle_revision",
 )
 _IMPORT_FLOAT_COLS = ("ended_at", "estimated_cost_usd", "actual_cost_usd", "settled_at")
 # Flags a restore must keep: pinned/hidden/auto_archived drive the prune, listings and resume-unarchive.
@@ -93,6 +95,7 @@ def _export_row(session: dict[str, Any]) -> SessionExportRow:
     """The contract record of one session row dict (the ``get_session`` / ``search_sessions`` shape). Both read
     ``s.*``, so a column a reader's store lacks (``missing_session_columns``) has no key: it exports as unset."""
     columns: dict[str, Any] = {column: session.get(column) for column in _EXPORT_COLUMNS}
+    columns["settle_revision"] = columns["settle_revision"] or 0
     return SessionExportRow(
         **columns, last_active=session.get("last_active"),
         reset_from=session.get("_reset_from"), branched_from=session.get("_branched_from"),
@@ -450,6 +453,7 @@ class SessionPortability:
                        include_inactive: bool = False) -> SessionExport:
         messages = get_messages(holder, session["id"], include_inactive=include_inactive,
                                 include_compacted=include_compacted)
+        drop_ended_marks(holder, [session])
         return SessionExport(session=_export_row(session), messages=tuple(map(_transcript_row, messages)))
 
     @classmethod
@@ -499,6 +503,7 @@ class SessionPortability:
                 messages_by_session[row["session_id"]].append(
                     _row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True)
                 )
+        drop_ended_marks(holder, sessions)
         return tuple(SessionExport(session=_export_row(session),
                                    messages=tuple(map(_transcript_row, messages_by_session[session["id"]])))
                      for session in sessions)
@@ -541,9 +546,11 @@ class SessionPortability:
                 if parent_id:
                     parent_updates.append((session_id, parent_id))
                 imported_ids.append(SessionId(session_id))
+            detached = _attach_import_parents(conn, parent_updates)
+            for session_id in imported_ids:
+                align_mark(conn, session_id)
             return ImportResult(
-                ok=True, imported=len(imported_ids), skipped=len(skipped_ids),
-                detached=_attach_import_parents(conn, parent_updates),
+                ok=True, imported=len(imported_ids), skipped=len(skipped_ids), detached=detached,
                 imported_ids=tuple(imported_ids), skipped_ids=tuple(skipped_ids),
             )
 

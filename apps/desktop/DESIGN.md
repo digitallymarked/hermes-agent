@@ -437,7 +437,9 @@ them while chats are picked, so a tap can only pick. A chat that Settle would le
 waiting, pinned) cannot be picked, and picks are of one side of Settled, so the strip for them is a count,
 one verb and ×. It stands in the place of New chat, or of the search field, at their height
 (`--portal-row-panel`), and nothing under it moves. In the narrowest sidebars the verb drops its icon and
-the count's words, never its number, end in an ellipsis.
+the count's words, never its number, end in an ellipsis. Settle and Reopen take a chat as it was seen: one that
+ran or was archived since, or left the project the list is narrowed to, stays as it is, and the notice counts it.
+Undo takes back that one settle or reopen, and nothing that came after it.
 
 That list narrows to one project at a time. The Filters menu gives it one line, the first, which ends in the
 project's name or All, so the menu is as tall and as wide with 240 projects as with one; the projects are in

@@ -28,6 +28,7 @@ from session_rules.turns import TYPED_ASK
 
 from . import _turn_policy as policy
 from .messages_base import MessageBase
+from .settled import bring_back
 from .transcript_store import (
     _LIVE_MISSING_METADATA,
     _METADATA_FIELDS,
@@ -152,6 +153,7 @@ class MessageWritesMixin(MessageBase):
         message = replace(message, tool_call_uids=None, tool_call_uid=None, absorbed_message_uids=(), data_use=())
         with self._write_transaction(scope):
             self._write_guards(scope, session_id, turn_lease_holder=turn_lease_holder, ttl=turn_lease_ttl_seconds)
+            bring_back(self._backend, scope, session_id)
             return MessageId(insert_rows(self._ns(scope), self._created(scope, session_id), [message], keep_reasoning=True)[0].id)
 
     def append_batch(self, session_id: SessionId, messages: Sequence[NewMessage], *,
@@ -201,6 +203,8 @@ class MessageWritesMixin(MessageBase):
                 # A rewrite in place is not an insert: the counters keep the calls they counted.
                 transcript.counter_skew_tool_calls += calls_before - len(target.message.tool_calls)
         inserted = iter(insert_rows(self._ns(scope), transcript, fresh))
+        if fresh:
+            bring_back(self._backend, scope, session_id)
         return [outcome if outcome is not None else _row_outcome(next(inserted), RowDisposition.APPENDED) for outcome in resolved]
 
     def _append_detached(self, scope: ProfileScope, session_id: SessionId, content: str, display_kind: str, metadata: Mapping[str, JsonValue],
@@ -212,6 +216,7 @@ class MessageWritesMixin(MessageBase):
         message = NewMessage(role="user", content=content, timestamp=time.time(), display_kind=display_kind, display_metadata=dict(metadata))
         with self._write_transaction(scope):
             self._write_guards(scope, session_id, reject_live=("turn",))
+            bring_back(self._backend, scope, session_id)
             return MessageId(insert_rows(self._ns(scope), self._created(scope, session_id), [message], keep_reasoning=True)[0].id)
 
     def _attempt_request(self, session_id: SessionId, message_uid: str) -> Optional[_StoredRow]:
@@ -283,6 +288,8 @@ class MessageWritesMixin(MessageBase):
                 for row in live[len(kept):]:
                     row.visibility = RowVisibility.REWOUND
             inserted = insert_rows(self._ns(scope), transcript, messages[len(kept):])
+            if inserted:
+                bring_back(self._backend, scope, session_id)
         # A kept row is stamped with only its stored id and uid: its stamp has no snapshot.
         return ReplaceResult(rows=(*(replace(row_stamp(row), db_row_snapshot=None) for row in kept), *(row_stamp(row) for row in inserted)))
 

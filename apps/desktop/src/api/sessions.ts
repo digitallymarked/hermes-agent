@@ -489,12 +489,12 @@ export function mutateSessionFenced<T>(
 }
 
 function sessionMutationScope(id: string, profile?: ProfileScope) {
-  const pinned = Boolean(profile && typeof profile === 'object' && profile.pinnedRoute)
+  const pinned = profile && typeof profile === 'object' && profile.pinnedRoute ? profile : null
+  const expectedTransferSource = pinned?.expectedTransferSource
 
   return {
-    connectionId: pinned
-      ? ((profile as { connectionId?: null | string }).connectionId ?? null)
-      : getApiRequestConnection(),
+    connectionId: pinned ? (pinned.connectionId ?? null) : getApiRequestConnection(),
+    ...(expectedTransferSource ? { expectedTransferSource } : {}),
     ...sessionScoped(profile),
     ...sessionMutationOwnerPin(id, profile)
   }
@@ -505,10 +505,12 @@ export async function mutateSessionHttp<T>(
   method: 'DELETE' | 'PATCH',
   payload: Record<string, unknown>,
   profile?: ProfileScope,
-  beforeSend?: (identity: Partial<SessionMutationIdentity>) => void,
+  // `snapshot`: what this attempt read; none for one whose earlier try may have been saved already.
+  beforeSend?: (identity: Partial<SessionMutationIdentity>, snapshot?: SessionMutationSnapshot) => void,
   revalidate?: () => Promise<void>,
   after?: Promise<unknown>
 ): Promise<T> {
+  let snapshot: SessionMutationSnapshot | undefined
   // Null is the window's v1 route (its primary, local or remote); defaulting it to
   // the registry's 'local' source would pin a remote primary's edits to this machine.
   const scope = sessionMutationScope(id, profile)
@@ -524,7 +526,7 @@ export async function mutateSessionHttp<T>(
       await revalidate()
     }
 
-    beforeSend?.(identity)
+    beforeSend?.(identity, snapshot)
 
     if (method === 'DELETE') {
       const params = new URLSearchParams(query)
@@ -553,7 +555,8 @@ export async function mutateSessionHttp<T>(
 
   return mutateSessionFenced(
     key,
-    () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }),
+    async () =>
+      (snapshot = await hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` })),
     send
   )
 }
@@ -577,32 +580,43 @@ export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: Pr
 }
 
 export interface SettleEdit {
-  /** Reopen only while this is still when the chat was settled. */
-  expected_settled_at?: number
+  /** A pin goes off with the settle, and back on with the reopen that takes it back, in the one write. */
+  pinned?: boolean
+  /** Settle only a chat that has run no turn since its row counted this many (`runtime_generation`). */
+  seen_generation?: number
+  /** Only while this is the chat's last settle or reopen, and it has not been used since. */
+  settle_revision?: number
   settled: boolean
 }
 
 /** What a settle or reopen did. */
 export interface SettleReceipt {
-  execution_generation: number
+  /** Names the chat's last settle or reopen, this one or a later one, for taking it back. */
+  settle_revision: number
   /** When the chat is settled as of now, whoever settled it; null while it is open. */
   settled_at: null | number
   /** Whether this write is what made it so. */
   settled_changed: boolean
 }
 
-/** `generation`: only while the chat has run no turn since that one. */
-export function setSessionSettledRemote(
+/** `stands` is asked right before the edit leaves, with the chat as its gateway has it; none leaves where it does not. */
+export async function setSessionSettledRemote(
   id: string,
   edit: SettleEdit,
   profile: ProfileScope,
-  generation?: number
+  stands: (chat?: SessionMutationSnapshot) => boolean
 ): Promise<SettleReceipt> {
-  return mutateSessionHttp(id, 'PATCH', { ...edit }, profile, identity => {
-    if (generation !== undefined && identity.expected_generation !== generation) {
-      throw new Error('stale_generation: the chat has run since')
+  const receipt = await mutateSessionHttp<Partial<SettleReceipt>>(id, 'PATCH', { ...edit }, profile, (_, chat) => {
+    if (!stands(chat)) {
+      throw new Error('stale_generation: the chat is no longer the one that was picked')
     }
   })
+
+  if (typeof receipt.settled_changed !== 'boolean' || typeof receipt.settle_revision !== 'number') {
+    throw new Error('The gateway did not say what became of the chat')
+  }
+
+  return receipt as SettleReceipt
 }
 
 export function setSessionUnreadRemote(

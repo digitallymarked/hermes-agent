@@ -136,9 +136,14 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     from ..conversation._store.compression import _compression_tip_on
     from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
     from ..conversation._store.titles import _retire_canonical_bot_chat_in_transaction, _set_session_title_in_transaction, sanitize_title
-    affected = set()
-    result = {}
-    edits, settle = _split_settle(payload)
+    edits = dict(payload)
+    settle = {key: edits.pop(key) for key in SETTLE_FIELDS if key in edits}
+    affected, result = set(), {}
+    if settle:
+        # First: what it names is checked before any flag is touched, and a pin beside it would end the mark.
+        affected, result = _settle(holder, conn, session_id, settle, unpins=edits.get('pinned') is False)
+        if len(settle) > 1 and not affected:
+            return affected, result
     for key, value in edits.items():
         if key == 'voice_chat':
             affected.update(_mark_voice_chat(conn, _compression_tip_on(holder, conn, session_id)))
@@ -177,49 +182,36 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
                 # Desktop's Archive is this sidebar write: it retires the canonical Bot Chat like set_archived.
                 affected.update(_retire_canonical_bot_chat_in_transaction(holder, conn, session_id))
             result[key] = value
-    if settle:
-        # Last: a pin the same command takes off is off by now.
-        moved, settled = _set_settled(holder, conn, session_id, settle)
-        affected.update(moved)
-        result.update(settled)
     return affected, result
 
 
-def _split_settle(payload):
-    """The payload's other edits, and its settle or reopen with what qualifies it."""
-    edits = dict(payload)
-    return edits, {key: edits.pop(key) for key in SETTLE_FIELDS if key in edits}
-
-
-def _set_settled(holder, conn, session_id, settle):
+def _settle(holder, conn, session_id, settle, *, unpins):
     """The settle or reopen of ``persistence.authority.runtime.Sidebar``: ``(ids written, receipt fields)``."""
-    from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
-    from ..conversation._store.sql_common import _sql_session_last_active
-    write = partial(_set_lineage_column_in_transaction, holder, conn, 'settled_at', session_id)
-    lineage = conn.execute(
-        _LINEAGE_CTE_SQL + f"SELECT s.id, s.settled_at, s.pinned, s.archived, {_sql_session_last_active('s')} AS last_active "
-        'FROM sessions s WHERE s.id IN (SELECT id FROM lineage)', (session_id, session_id)).fetchall()
-    mark = max((row['settled_at'] for row in lineage if row['settled_at'] is not None), default=None)
-    last_active = max((row['last_active'] for row in lineage if row['last_active'] is not None), default=0.0)
-    settled = mark is not None and last_active <= mark and not any(row['pinned'] for row in lineage)
-    moved = []
-    if settle['settled'] and not settled:
-        _require_settleable(holder, conn, session_id, lineage)
-        # A message can carry a time ahead of this clock, and a mark before the last activity would settle nothing.
-        mark, settled = max(time.time(), last_active), True
-        moved = write(mark)
-    elif settled and not settle['settled'] and settle.get('expected_settled_at', mark) == mark:
-        moved, settled = write(None), False
-    return moved, {'settled': settled, 'settled_at': mark if settled else None, 'settled_changed': bool(moved)}
+    from ..conversation._store.settled import chat_ids, listed_chat, set_mark
+    ids, chat = chat_ids(conn, session_id), listed_chat(conn, session_id)
+    counts = conn.execute('SELECT runtime_generation, settle_revision FROM sessions '
+                          'WHERE id IN (SELECT value FROM json_each(?))', (json.dumps(ids),)).fetchall()
+    wanted, settled, at, revision = settle['settled'], bool(chat['settled']), chat['settled_at'], chat['settle_revision']
+    moves = (wanted is not settled and settle.get('settle_revision', revision) == revision
+             and not (len(settle) > 1 and chat['archived']))
+    if moves and wanted:
+        _require_settleable(holder, conn, ids, chat, unpins)
+        moves = settle.get('seen_generation') in (None, *(row['runtime_generation'] for row in counts))
+        # The lists compare the two, and a message can carry a time ahead of this clock.
+        at = max(time.time(), chat['last_active'] or 0.0)
+    if moves:
+        settled, revision = wanted, max(abs(row['settle_revision']) for row in counts) + 1
+        set_mark(conn, ids, at if settled else None, revision)
+    return set(ids if moves else ()), {'settled': settled, 'settled_at': at if settled else None,
+                                       'settle_revision': revision, 'settled_changed': moves}
 
 
-def _require_settleable(holder, conn, session_id, lineage):
+def _require_settleable(holder, conn, ids, chat, unpins):
     from ._runtime_guards import require_idle
-    from ..conversation._store.local import owned_lineage_ids
     for flag in ('pinned', 'archived'):
-        if any(row[flag] for row in lineage):
+        if chat[flag] and not (unpins and flag == 'pinned'):
             raise AuthorityRefusal(f'session_{flag}', field='settled')
-    require_idle(holder, conn, list(dict.fromkeys([*(row['id'] for row in lineage), *owned_lineage_ids(conn, session_id)])))
+    require_idle(holder, conn, ids)
 
 
 def _delete(holder, conn, session_id, payload, *, media_root, owner):
@@ -335,6 +327,9 @@ def _import(holder, conn, session_id, payload, *, owner, memberships):
         or not bindings_agree(history_binding(conn, parent), history_binding(conn, sid), owner))]
     parents = [link for link in parents if link not in foreign]
     detached = _attach_import_parents(conn, parents) + len(foreign)
+    from ..conversation._store.settled import align_mark
+    for sid in imported:
+        align_mark(conn, sid)
     return set(imported), {'ok': True, 'imported': len(imported), 'skipped': len(skipped),
         'imported_ids': imported, 'skipped_ids': skipped, 'detached': detached, 'errors': []}
 

@@ -65,11 +65,11 @@ __all__ = [
     "parse_project_membership",
 ]
 
-#: The sidebar metadata fields and their exact value types.
-METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden": bool, "pinned": bool, "unread": bool, "settled": bool}
+#: ``settled``, and what the caller saw of the chat where the edit is only for that, as ``sidebar`` takes them.
+SETTLE_FIELDS: Mapping[str, type] = {"settled": bool, "settle_revision": int, "seen_generation": int}
 
-#: ``settled`` and what may qualify it, as ``sidebar`` takes them. They are one edit.
-SETTLE_FIELDS = ("settled", "expected_settled_at")
+#: The sidebar metadata fields and their exact value types.
+METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden": bool, "pinned": bool, "unread": bool, **SETTLE_FIELDS}
 
 #: The rewind refusal's ``detail`` for a target compaction summarized; clients match the ``compacted:`` prefix.
 COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when the session was compressed"
@@ -331,7 +331,9 @@ def parse_project_membership(value: Any) -> ProjectMembership:
 class Sidebar(_Command):
     """``sidebar``: any of the :data:`METADATA_FIELDS` plus ``project_membership``; ``archived=True`` retires the canonical Bot Chat as ``SessionRepository.set_archived`` does.
 
-    A settle is checked in the write, so that it takes back nothing another client did since the caller looked. ``settled=True`` puts the chat away: ``session_pinned`` for a pinned one, unless the same command takes the pin off, ``session_archived`` for an archived one, the idle check's refusals over queued or running work; a chat that is settled already keeps its mark. ``settled=False`` brings it back; with ``expected_settled_at``, only while that is its mark. The receipt has ``settled`` and ``settled_at`` as they are after the command, and in ``settled_changed`` whether it was this command that moved the chat."""
+    ``settled=True`` puts the chat away: ``session_pinned`` for a pinned one, unless the same command takes the pin off, ``session_archived`` for an archived one, the idle check's refusals over queued or running work; a chat that is settled already keeps its mark. ``settled=False`` brings it back. Each that moves the chat gives it the next ``settle_revision``, and new activity ends the last.
+
+    An edit can name what the caller saw. With ``settle_revision`` it takes back that settle or reopen, and with ``seen_generation`` it settles a chat whose row counted that many turns; where the chat has moved on since, or was archived, none of the command is applied. The receipt has ``settled``, ``settled_at`` and ``settle_revision`` as they are now, and in ``settled_changed`` whether it was this command that moved the chat."""
 
     title: str | None = None
     archived: bool | None = None
@@ -339,7 +341,8 @@ class Sidebar(_Command):
     pinned: bool | None = None
     unread: bool | None = None
     settled: bool | None = None
-    expected_settled_at: float | None = None
+    settle_revision: int | None = None
+    seen_generation: int | None = None
     project_membership: ProjectMembership | None = None
     operation: ClassVar[str] = "sidebar"
     _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread", *SETTLE_FIELDS)
@@ -418,16 +421,18 @@ def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationComman
 
 
 def _settles_consistently(payload: dict[str, Any]) -> bool:
-    """False when the payload's ``settled`` contradicts itself: a chat put away and kept in view at once, or ``expected_settled_at`` without the reopen it is for."""
-    settled = payload.get("settled")
+    """False when the payload's ``settled`` contradicts itself: a chat put away and kept in view at once, or what the caller saw without the settle or reopen it is for. That may leave the whole command undone, so no edit but the pin's goes with it."""
+    settled, seen = payload.get("settled"), [payload[key] for key in ("settle_revision", "seen_generation") if key in payload]
     if settled is True and (payload.get("pinned") is True or payload.get("archived") is True):
         return False
-    return "expected_settled_at" not in payload or (settled is False and type(payload["expected_settled_at"]) in (int, float))
+    return not seen or (
+        set(payload) <= {*SETTLE_FIELDS, "pinned"} and settled in ((True,) if "seen_generation" in payload else (True, False))
+        and all(isinstance(value, int) and value >= 0 for value in seen))
 
 
 def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     required = {"rename": {"title"}, "archive": {"archived"}}
-    allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership", *SETTLE_FIELDS}
+    allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership"}
     if operation == "sidebar":
         valid = bool(payload) and not set(payload) - allowed_sidebar and _settles_consistently(payload)
     elif operation == "rename" and "voice_chat" in payload:
@@ -443,14 +448,14 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     if not valid:
         raise AuthorityRefusal("invalid_params")
     membership = parse_project_membership(payload["project_membership"]) if "project_membership" in payload else None
-    scalars = {key: value for key, value in payload.items() if key in METADATA_FIELDS}
+    scalars = {key: value for key, value in payload.items() if key not in {"project_membership", "voice_chat"}}
     if any(type(value) is not METADATA_FIELDS[key] for key, value in scalars.items()):
         raise AuthorityRefusal("invalid_params")
     if operation == "rename":
         return Rename(scalars["title"], payload.get("voice_chat"))
     if operation == "archive":
         return Archive(scalars["archived"])
-    return Sidebar(**scalars, expected_settled_at=payload.get("expected_settled_at"), project_membership=membership)
+    return Sidebar(**scalars, project_membership=membership)
 
 
 # The operations with their own payload rule; every other one is a metadata edit (``rename``, ``archive``, ``sidebar``) or refused.

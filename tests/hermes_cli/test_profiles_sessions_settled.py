@@ -39,13 +39,33 @@ def test_a_settle_answers_what_it_did_and_an_undo_only_takes_back_that(client):
     mine = _edit(client, "done", settled=True).json()
     assert (mine["settled"], mine["settled_changed"]) == (True, True)
     [row] = client.get("/api/profiles/sessions", params={"settled": "only"}).json()["sessions"]
-    assert row["settled_at"] == mine["settled_at"]
+    assert (row["settled_at"], row["settle_revision"]) == (mine["settled_at"], mine["settle_revision"])
 
-    # Another window has settled it since: the time an undo names is no longer the chat's.
+    # Another window has settled it since: the settle an undo names is no longer the chat's.
     assert _edit(client, "done", settled=False).json()["settled_changed"] is True
-    theirs = _edit(client, "done", settled=True).json()["settled_at"]
-    assert _edit(client, "done", settled=False, expected_settled_at=mine["settled_at"]).json()["settled_changed"] is False
-    assert _edit(client, "done", settled=False, expected_settled_at=theirs).json()["settled_changed"] is True
+    theirs = _edit(client, "done", settled=True).json()
+    late = _edit(client, "done", settled=False, settle_revision=mine["settle_revision"]).json()
+    assert (late["settled_changed"], late["settled"], late["settle_revision"]) == (False, True, theirs["settle_revision"])
+    assert _edit(client, "done", settled=False, settle_revision=theirs["settle_revision"]).json()["settled_changed"] is True
+
+
+def test_a_settle_takes_the_pin_off_and_its_undo_puts_it_back_in_the_same_edit(client):
+    _edit(client, "done", pinned=True)
+    settled = _edit(client, "done", settled=True, pinned=False).json()
+    assert client.get("/api/sessions/done").json()["pinned"] == 0
+
+    undone = _edit(client, "done", settled=False, pinned=True, settle_revision=settled["settle_revision"]).json()
+
+    assert (undone["settled"], undone["settled_changed"]) == (False, True)
+    assert client.get("/api/sessions/done").json()["pinned"] == 1
+
+
+def test_a_settle_names_the_turns_its_row_had_run(client):
+    row = client.get("/api/sessions/done").json()
+
+    unseen = _edit(client, "done", settled=True, seen_generation=row["runtime_generation"] + 1).json()
+    assert (unseen["settled"], unseen["settled_changed"]) == (False, False)
+    assert _edit(client, "done", settled=True, seen_generation=row["runtime_generation"]).json()["settled_changed"] is True
 
 
 def test_a_settle_over_a_pin_and_one_that_contradicts_itself_are_refused(client):
@@ -56,9 +76,6 @@ def test_a_settle_over_a_pin_and_one_that_contradicts_itself_are_refused(client)
     contradiction = _edit(client, "done", settled=True, pinned=True)
     assert (contradiction.status_code, contradiction.json()["detail"]) == (400, "invalid_params")
     assert client.get("/api/profiles/sessions", params={"settled": "only"}).json()["sessions"] == []
-
-    # A client that sends the pin's removal along still settles a pinned chat in one edit.
-    assert _edit(client, "done", settled=True, pinned=False).json()["settled_changed"] is True
 
 
 def test_a_settled_chat_leaves_the_sidebar_page_and_is_listed_as_settled(client):

@@ -272,6 +272,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
       ]
   const selection = useInboxSelection({
     ...shared,
+    inProject: narrowed,
     listRef,
     onReopened: row => search.saveHit(row, { settled_at: null }),
     rows: screenRows,

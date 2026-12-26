@@ -49,6 +49,7 @@ from persistence.sqlite.conversation._store.rules import (
     CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID,
     _sanitize_surrogates, coerce_epoch, lift_data_use,
 )
+from persistence.sqlite.conversation._store.settled import RETURNING_MARK_SQL, bring_back, says_nothing
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
 
 
@@ -311,16 +312,13 @@ def _decoded_repair_row(holder: StoreHolder, row) -> dict[str, Any]:
 
 
 def _bump_session_counters(conn, session_id: str, inserted: int, tool_calls: int, *, unit: bool) -> None:
-    """Bump sessions.* counters after an insert; *unit* bakes the ``+ 1`` literal into the SQL."""
+    """Bump sessions.* counters after an insert, which brings a settled chat back; *unit* bakes the ``+ 1`` literal into the SQL."""
     inc, params = ("1", ()) if unit else ("?", (inserted,))
     if tool_calls > 0:
-        conn.execute(
-            f"""UPDATE sessions SET message_count = message_count + {inc},
-                       tool_call_count = tool_call_count + ? WHERE id = ?""",
-            (*params, tool_calls, session_id))
-    elif inserted > 0:
-        conn.execute(
-            f"UPDATE sessions SET message_count = message_count + {inc} WHERE id = ?", (*params, session_id))
+        inc, params = f"{inc}, tool_call_count = tool_call_count + ?", (*params, tool_calls)
+    if tool_calls > 0 or inserted > 0:
+        bring_back(conn, session_id, conn.execute(
+            f"UPDATE sessions SET message_count = message_count + {inc} WHERE id = ?{RETURNING_MARK_SQL}", (*params, session_id)).fetchone())
 
 
 def append_message(
@@ -704,8 +702,9 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
     for msg in messages[kept:]:
         _new_occurrence_slot(conn, msg["_row_id"])
     link_legacy_display_copies(conn, session_id, (links, []))
-    conn.execute(f"{_SET_COUNTERS_SQL} WHERE id = ?",
-                 (kept + inserted, kept_tool_calls + inserted_tool_calls, session_id))
+    counted = conn.execute(f"{_SET_COUNTERS_SQL} WHERE id = ?{RETURNING_MARK_SQL}",
+                           (kept + inserted, kept_tool_calls + inserted_tool_calls, session_id)).fetchone()
+    bring_back(conn, session_id, counted if inserted else None)
 
 
 def _row_identity(role: str, content: Any, tool_call_id: Any, tool_calls: Any) -> tuple:
@@ -880,6 +879,7 @@ def archive_and_compact(holder: StoreHolder, session_id: str, compacted_messages
         unresolved_held=unresolved_held, held_for_cas=held_for_cas, system_prompt=system_prompt), compacted_messages)
 
 
+@says_nothing
 def _archive_and_compact_on_conn(
         holder: StoreHolder, conn, session_id: str, compacted_messages: list[dict[str, Any]], *,
         model_config_patch: Optional[dict[str, Any]] = None, watermark: Optional[int] = None,

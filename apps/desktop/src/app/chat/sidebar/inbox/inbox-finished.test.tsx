@@ -64,6 +64,7 @@ const chats = [
 
 /** What the backend waits for before it answers a write. */
 let saving: () => Promise<unknown>
+let writes = 0
 
 async function api(request: { body?: { settled?: boolean; title?: string }; method?: string; path: string }) {
   const { body, method, path } = request
@@ -80,7 +81,9 @@ async function api(request: { body?: { settled?: boolean; title?: string }; meth
       renamed(id, body.title)
     }
 
-    return { settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
+    writes += 1
+
+    return { settle_revision: writes, settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
   }
 
   return { exists: true, runtime_generation: 0, runtime_revision: 0, session_id: id, sessions: [], total: 0 }

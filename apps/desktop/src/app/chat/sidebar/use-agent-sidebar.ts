@@ -534,7 +534,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
     loadingMore,
     loadMore,
     resumePinned,
-    setPinned: pinWrites.setPinned,
     ordering,
     turnActivity,
     statusFilter,

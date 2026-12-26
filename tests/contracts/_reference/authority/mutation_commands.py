@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import time
-from typing import Any, Iterator, Mapping
+from typing import Any, Mapping
 
 from persistence.authority.bindings import local_session_id
 from persistence.authority.runtime import COMPACTED_TARGET_DETAIL, SETTLE_FIELDS, MutationCommand, PreparedMutation, parse_project_membership
@@ -23,13 +23,12 @@ from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
 
 from .._authority import session_runtime
-from ..conversation import _turn_policy as policy
+from ..conversation import _turn_policy as policy, settled
 from ..conversation.lineage import compression_tip
 from ..conversation.transcript_store import _messages_namespace, _replay_dict, advance_conversation_generation, insert_rows
 from . import admissions_rows as rows
 from . import mutation_guards as guards
 from .bindings import binding_text
-from .bindings_lineage import local_lineage_owner
 
 #: Meta key prefixes of the deferred-pick slot and of a viewer close.
 DEFERRED_PICK_PREFIX = "gateway.deferred_pick.v1."
@@ -40,49 +39,39 @@ def _ctx(repo: Any) -> tuple[Any, dict[str, Any], dict[str, Any]]:
     return repo._backend, repo._state().snapshot, repo._tables()
 
 
-def _require_settleable(repo: Any, session_id: str, lineage: list[str]) -> None:
-    """A pin, an archive, or queued or running work on any segment of the chat refuses the settle."""
+def _settle(repo: Any, session_id: str, settle: Mapping[str, Any], unpins: bool) -> tuple[set[str], dict[str, Any]]:
+    """The settle or reopen handler: ``(ids written, receipt fields)``. A pin, an archive, or queued or running work refuses a settle; a chat that has moved on from what the edit names is left as it is."""
     store, authority, tables = _ctx(repo)
-    for flag in ("pinned", "archived"):
-        if any(tables["sessions"][sid][flag] for sid in lineage):
-            raise AuthorityRefusal(f"session_{flag}", field="settled")
-    owner = local_lineage_owner(authority["meta"], tables["sessions"], session_id)
-    receipt = rows.local_receipt(authority, owner) or {}
-    guards.require_idle(store, authority, tables, list(dict.fromkeys([*lineage, owner, *receipt.get("lineage", ())])))
-
-
-def _set_settled(repo: Any, session_id: str, settle: Mapping[str, Any]) -> tuple[list[str], dict[str, Any]]:
-    """The settle or reopen handler: ``(ids written, receipt fields)``."""
-    store, _authority, tables = _ctx(repo)
-    sessions, table = store.sessions, tables["sessions"]
-    lineage = sessions._lineage_ids(table, session_id)
-    segments = [table[sid] for sid in lineage]
-    mark = max((row["settled_at"] for row in segments if row["settled_at"] is not None), default=None)
-    last_active = max(sessions._last_active(store.scope, row) or 0.0 for row in segments)
-    settled = mark is not None and last_active <= mark and not any(row["pinned"] for row in segments)
-    moved: list[str] = []
-    if settle["settled"] and not settled:
-        _require_settleable(repo, session_id, lineage)
-        mark, settled = max(time.time(), last_active), True
-        moved = sessions._set_lineage_flag(store.scope, SessionId(session_id), {"settled_at": mark})
-    elif settled and not settle["settled"] and settle.get("expected_settled_at", mark) == mark:
-        moved, settled = sessions._set_lineage_flag(store.scope, SessionId(session_id), {"settled_at": None}), False
-    return moved, {"settled": settled, "settled_at": mark if settled else None, "settled_changed": bool(moved)}
-
-
-def _edits(payload: Mapping[str, Any]) -> Iterator[tuple[str, Any]]:
-    """The payload's edits in the order they are written: the settle last, with what qualifies it."""
-    settle = {key: payload[key] for key in SETTLE_FIELDS if key in payload}
-    yield from ((key, value) for key, value in payload.items() if key not in settle)
-    if settle:
-        yield "settled", settle
+    chat, segments = settled.listed_row(store, store.scope, session_id), settled.chat_rows(store, store.scope, session_id)
+    wanted, now, at, revision = settle["settled"], settled.is_settled(store, store.scope, chat), chat["settled_at"], chat["settle_revision"]
+    moves = wanted is not now and settle.get("settle_revision", revision) == revision and not (len(settle) > 1 and chat["archived"])
+    if moves and wanted:
+        for flag in ("pinned", "archived"):
+            if chat[flag] and not (unpins and flag == "pinned"):
+                raise AuthorityRefusal(f"session_{flag}", field="settled")
+        guards.require_idle(store, authority, tables, [row["session_id"] for row in segments])
+        turns = {session_runtime(authority, SessionId(row["session_id"]))["generation"] for row in segments}
+        moves = settle.get("seen_generation") in (None, *turns)
+        at = max(time.time(), settled.last_active(store, store.scope, chat))
+    if moves:
+        now, revision = wanted, max(abs(row["settle_revision"]) for row in segments) + 1
+        settled.set_mark(segments, at if now else None, revision)
+    ids = {row["session_id"] for row in segments} if moves else set()
+    return ids, {"settled": now, "settled_at": at if now else None, "settle_revision": revision, "settled_changed": moves}
 
 
 def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[set[str], dict[str, Any]]:
     store = repo._backend
     affected: set[str] = set()
     result: dict[str, Any] = {}
-    for key, value in _edits(payload):
+    settle = {key: payload[key] for key in SETTLE_FIELDS if key in payload}
+    if settle:
+        affected, result = _settle(repo, session_id, settle, payload.get("pinned") is False)
+        if len(settle) > 1 and not affected:
+            return affected, result
+    for key, value in payload.items():
+        if key in settle:
+            continue
         if key == "title":
             # The listing shows a compressed conversation under its live tip's title, so the rename lands there; every
             # segment can rename that tip, so a committed write advances the whole lineage's revision.
@@ -106,18 +95,14 @@ def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[s
             result["project_membership"] = membership.to_wire()
             result["project_id"] = stored
             continue
-        if key == "settled":
-            moved, settle = _set_settled(repo, session_id, value)
-            affected.update(moved)
-            result.update(settle)
-            continue
         column = "last_read_at" if key == "unread" else key
         values: dict[str, Any] = {column: (0.0 if value else time.time()) if key == "unread" else bool(value)}
         if key == "archived":
             values["auto_archived"] = False
+        written = store.sessions._set_lineage_flag(store.scope, SessionId(session_id), values)
+        affected.update(written)
         if key == "pinned" and value:
-            values["settled_at"] = None
-        affected.update(store.sessions._set_lineage_flag(store.scope, SessionId(session_id), values))
+            settled.pin_ends_mark(store.sessions._table(store.scope)[sid] for sid in written)
         if key == "archived" and value:
             affected.update(store.sessions._retire_canonical_bot_chat(store.scope, session_id))
         result[key] = value
@@ -237,6 +222,8 @@ def _import(repo: Any, session_id: str, payload: Mapping[str, Any], owner: Any) 
         meta.get(_history_key(parent)) is None
         or not bindings_agree(binding_text(meta.get(_history_key(parent))), binding_text(meta.get(_history_key(sid))), owner))]
     detached = store.maintenance._attach_parents(sessions, [link for link in parents if link not in foreign]) + len(foreign)
+    for sid in imported:
+        settled.align_mark(store, store.scope, sid)
     return set(imported), {"ok": True, "imported": len(imported), "skipped": len(skipped), "imported_ids": imported, "skipped_ids": skipped,
                            "detached": detached, "errors": []}
 

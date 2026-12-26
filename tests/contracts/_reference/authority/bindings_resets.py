@@ -15,6 +15,7 @@ from session_rules.surfaces import created_surface
 
 from ..conversation.sessions import blank_session_row
 from ..conversation.sessions_titles_config import sync_lineage_markers
+from ..conversation.settled import bring_back
 from .bindings_lineage import (
     LEGACY_PREFIX,
     RECEIPT_PREFIX,
@@ -175,6 +176,7 @@ class LineageWriteVerbs:
             child_id = str(entry["session_id"])
             if child_id in sessions:
                 raise PermanentStoreError("UNIQUE constraint failed: sessions.id")
+            bring_back(handle, scope, str(parent_session_id), sessions)
             sessions[child_id] = _reset_child(handle, parent, child_id, receipt["policy"])
             parent.update(ended_at=datetime.now(UTC), end_reason="session_reset")
             advance_conversation_generation(_StagedView(handle, scope, staged.scope), scope, str(parent_session_id), "session_reset")

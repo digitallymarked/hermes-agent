@@ -310,6 +310,14 @@ function lastTurn(row: SessionInfo) {
   }
 }
 
+/** How many turns of a chat have been seen here: what its row counts, or the turn heard to end since that was read. */
+export function turnsSeen(row: SessionInfo): number | undefined {
+  const known = newest($inboxOutcomes.get(), rowKeys(row))
+  const heardSince = known?.turn !== undefined && known.revision === (row.runtime_revision ?? null)
+
+  return heardSince ? Math.max(known.turn!, row.runtime_generation ?? 0) : row.runtime_generation
+}
+
 /** Label an unread chat, unless it has been read since that turn. Answers whether it is known how the turn ended. */
 function labelUnread(row: SessionInfo): boolean {
   const { known, news, place, told } = lastTurn(row)

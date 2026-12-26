@@ -43,6 +43,7 @@ from ._store.portability import (
 )
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
+from ._store.settled import drop_ended_marks
 from ._store.sql_common import _sql_session_last_active
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
@@ -226,6 +227,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
         settled_at=row.get("settled_at"),
+        settle_revision=int(row.get("settle_revision") or 0),
         fork_after_row_id=(
             fid
             if isinstance(
@@ -978,6 +980,7 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             row = get_session_rich_row(holder, session_id, compact_rows=compact_rows)
+            drop_ended_marks(holder, [row] if row else [])
         return _list_entry(holder, row, compact=compact_rows) if row else None
 
     def search_by_id(

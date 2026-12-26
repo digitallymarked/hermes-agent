@@ -56,6 +56,8 @@ const chats = [
 ]
 
 const web = { owner: { connectionId: 'local', profile: 'default' }, projectId: 'web' }
+/** The chats that the backend has filed there. */
+const inWeb = ['deep', 'header', 'notes']
 const defaultKey = agentSidebarKey(web.owner)
 const scoutKey = agentSidebarKey({ connectionId: 'local', profile: 'scout' })
 const done = (row: ReturnType<typeof chat>, settled_at: number) => ({ ...row, settled_at })
@@ -71,6 +73,7 @@ let refused = new Set<string>()
 let refusal = ''
 /** What the backend waits for before it answers a settle or a reopen. */
 let saving: () => Promise<unknown> = async () => {}
+let writes = 0
 
 const shelve = (...rows: ReturnType<typeof chat>[]) => {
   shelfRows = rows
@@ -90,7 +93,9 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
       throw new Error(refusal)
     }
 
-    return { settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
+    writes += 1
+
+    return { settle_revision: writes, settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
   }
 
   if (url.pathname === '/api/sessions/search') {
@@ -114,7 +119,17 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
     return row
   }
 
-  return { exists: true, runtime_generation: 0, runtime_revision: 0, session_id: id, sessions: [], total: 0 }
+  const project_id = inWeb.includes(id) ? 'web' : null
+
+  return {
+    exists: true,
+    project_id,
+    runtime_generation: 0,
+    runtime_revision: 0,
+    session_id: id,
+    sessions: [],
+    total: 0
+  }
 }
 
 /** The Filters menu, and the list of projects beside its Project line. */
@@ -586,7 +601,7 @@ it('a new message brings back that chat, not the ones settled with it', () => {
   $settledShelfOpen.set(true)
   mount()
 
-  act(() => $sessions.set([chats[0], chats[3], { ...done(chats[1], 900), last_active: 1_000 }]))
+  act(() => $sessions.set([chats[0], chats[3], { ...chats[1], last_active: 1_000, settle_revision: -1 }]))
 
   expect(titlesIn(list())).toEqual(['Fix the header', 'Plan the trip', 'Compare engines'])
   expect(titlesIn(region('Settled')!)).toEqual(['Write the notes'])

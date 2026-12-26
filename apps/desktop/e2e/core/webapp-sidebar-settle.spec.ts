@@ -130,6 +130,7 @@ test('chats settle alone or together, and come back by Undo, by Reopen or by bei
       provider.script('U1-back', [{ text: ['Picking this back up.'] }])
       await send(page, 'U1-back one more thing')
       await expect(page.getByText('Picking this back up.')).toBeVisible()
+      expect(settled()).toEqual([])
       await expect(chat(list(page), 'Plan the trip')).toBeVisible()
       await expect(shelf(page)).toHaveCount(0)
     } finally {

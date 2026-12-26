@@ -14,6 +14,7 @@ from persistence.sqlite.conversation._store.compaction_display import carried_te
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, _stamp_compaction_summary_timestamps
+from persistence.sqlite.conversation._store.settled import bring_back, says_nothing
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
@@ -319,6 +320,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     # Compression continuations and forks/branches carry the parent's explicit project membership;
     # /new resets start unassigned. Forks stay in their own lineage so later filing is independent.
     inherit_project = "_reset_from" not in (model_config or {})
+    if not inherit_project:
+        bring_back(conn, parent_session_id, parent)  # a reset goes on with the same chat in the child
     conn.execute(
         """INSERT INTO sessions (
                    id, source, created_source, model, model_config, system_prompt,
@@ -326,8 +329,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
                    parent_session_id, cwd, git_branch, git_repo_root,
                    profile_name, user_id, session_key, chat_id, chat_type,
                    thread_id, display_name, origin_json, pinned, started_at,
-                   archived, auto_archived, project_id
-                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   archived, auto_archived, project_id, settled_at, settle_revision
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             child_session_id, source, created_source, model, json.dumps(model_config) if model_config else None,
             system_prompt_hash, parent["tool_names"], parent_session_id, cwd or parent["cwd"], parent["git_branch"],
@@ -341,7 +344,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
             # archived (a mixed lineage let the sweep re-stamp its fresh tip as auto-archived).
             (parent["archived"] or 0) if continuation else 0,
             (parent["auto_archived"] or 0) if continuation else 0,
-            parent["project_id"] if inherit_project else None),
+            parent["project_id"] if inherit_project else None,
+            *((parent["settled_at"], parent["settle_revision"]) if continuation else (None, 0))),
     )
 
 
@@ -378,6 +382,7 @@ def publish_compression_child(
         excluded_tail_ids=excluded_tail_ids, excluded_tail_uids=excluded_tail_uids), messages)
 
 
+@says_nothing
 def _publish_compression_child_on_conn(
         holder: StoreHolder, conn, *, parent_session_id: str, child_session_id: str, source: str,
         messages: list[dict[str, Any]], model: str | None = None, model_config: dict[str, Any] | None = None,
@@ -408,7 +413,7 @@ def _publish_compression_child_on_conn(
                       user_id, session_key, chat_id, chat_type,
                       thread_id, display_name, origin_json, profile_name, tool_names,
                       archived, auto_archived, pinned, model_config, created_source,
-                      project_id
+                      project_id, settled_at, settle_revision
                FROM sessions WHERE id = ?""",
         (parent_session_id,),
     ).fetchone()

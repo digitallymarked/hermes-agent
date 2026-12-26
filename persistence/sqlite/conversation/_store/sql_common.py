@@ -254,18 +254,6 @@ _CHAIN_MAX_SQL = f"""
                 )"""
 
 
-def _settled_clause(settled: str, last_active_sql: str, settled_at: str = "s.settled_at") -> str:
-    """The listing predicate of ``SessionQuery.settled`` ("" for ``include``). SQLite stops at the first false
-    term, so only a row carrying a mark pays for *last_active_sql*. *settled_at*: ``NULL`` in a store without marks.
-    A chat with no trusted time ranks at the window's floor, as in the write that settles it: with NULL it would be
-    in neither view."""
-    if settled == "include":
-        return ""
-    is_settled = (f"({settled_at} IS NOT NULL AND s.pinned = 0"
-        f" AND COALESCE({last_active_sql}, {EPOCH_MIN!r}) <= {settled_at})")
-    return is_settled if settled == "only" else f"NOT {is_settled}"
-
-
 # Cap on user-controlled FTS5 query input before sanitizer processing.
 MAX_FTS5_QUERY_CHARS = 2_048
 

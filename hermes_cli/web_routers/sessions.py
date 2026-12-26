@@ -475,9 +475,11 @@ def _is_compression_edge(child, parent) -> bool:
 
 
 def _search_listing_fields(entry) -> dict:
-    """What the desktop files a listed row by: its project, its branch parent, and whether it is settled."""
+    """What the desktop files a listed row by, and names it by in a settle: its project, its branch parent, whether it
+    is settled, and how many turns it has run."""
     listed = entry.as_list_row()
-    keys = ("cwd", "git_repo_root", "project_id", "settled_at", "_branched_from", "_reset_from")
+    keys = ("cwd", "git_repo_root", "project_id", "settled_at", "settle_revision", "runtime_revision", "runtime_generation",
+            "_branched_from", "_reset_from")
     return {**{key: listed[key] for key in keys if key in listed}, "pinned": entry.session.pinned}
 
 

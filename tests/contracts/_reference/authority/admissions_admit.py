@@ -31,6 +31,7 @@ from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, Capability
 from persistence.core.identity import MessageId, SessionId
 from session_rules.automation import folded_payload
 
+from ..conversation.settled import bring_back
 from . import admissions_rows as rows
 from .admissions_rows import _identity_key, _terminal_key
 
@@ -127,6 +128,7 @@ class AdmitMixin:
                 "lineage": [session_id], "payload": canonical, "digest": digest, "intent": intent, "status": "queued", "outcome": None,
                 "owner_epoch": epoch, "generation": None, "seq": meta["admissions_seq"],
             }
+            bring_back(self._backend, self._backend.scope, session_id)
             return rows.record(row), True
 
     def _run_extras(self, authority: dict[str, Any], principal_id: str, session_id: str, request_id: str, replaces: QueuedReplacement | None, supersedes: str | None,

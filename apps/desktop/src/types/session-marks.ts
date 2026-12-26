@@ -6,6 +6,9 @@ export interface SessionMarks {
   runtime_generation?: number
   /** Counts the ends of its turns, and the changes made to the chat between them. */
   runtime_revision?: number
-  /** When the user settled the chat (epoch seconds); null when not. Later activity or a pin makes it active again. */
+  /** When the user settled the chat (epoch seconds), to show and to sort by; null when it is not settled. */
   settled_at?: null | number
+  /** Counts the chat's settles and reopens, for naming one of them whatever the clocks say; 0 before the first, and
+   *  negative once the chat was used after the last. */
+  settle_revision?: number
 }

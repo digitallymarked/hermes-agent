@@ -16,7 +16,7 @@ export interface SettleCopy {
   reopenedChats: (count: number) => string
   leftLive: (count: number) => string
   leftPinned: (count: number) => string
-  /** Used, archived or settled anew since the action that an Undo was to take back. */
+  /** Used, archived, settled anew or moved to another project since the user saw them. */
   leftChanged: (count: number) => string
   leftFailed: (count: number) => string
   refusedOne: (title: string) => string

@@ -7,8 +7,6 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents } from '@/store/agent-sidebar-preferences'
 import { $connectionsAlike, $fleetRoster } from '@/store/fleet-roster'
 import { forgetRowOutcome, recallRowOutcome } from '@/store/inbox-outcomes'
-import { $pinnedSessionIds, setPinnedSessionOrder } from '@/store/layout'
-import { notifyError } from '@/store/notifications'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import {
@@ -84,7 +82,7 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, shown
     settled: onShelf,
     settledKeys
   })
-  const { all, query, rows, search, setPinned, shared, t } = sidebar
+  const { all, query, rows, search, shared } = sidebar
   const searching = Boolean(query.trim())
 
   const settled = useMemo(
@@ -101,54 +99,27 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, shown
     [rows, searching, settledKeys]
   )
 
-  async function writePin(row: SessionInfo, pinned: boolean): Promise<boolean> {
-    try {
-      await setPinned(row, pinned)
-    } catch (error) {
-      notifyError(error, t.errors.genericFailure)
-
-      return false
-    }
-
-    if (pinned) {
-      forgetSettledSession(row)
-    }
-
-    return true
-  }
-
-  // A pin says "keep in view", so settling drops it through the sidebar's own pin write; a settle that
-  // is refused, or undone, puts it back where it was.
-  async function settleRow(row: SessionInfo) {
-    const order = $pinnedSessionIds.get()
-    // A pin just taken off stays on the row until the list is read again.
-    const chat = { ...row, pinned: false }
-
-    const repin = async (unpinned = row) => {
-      await writePin(unpinned, true)
-      setPinnedSessionOrder(order)
-    }
-
-    if (!shared.pinnedIds.has(sessionRowKey(row))) {
-      await settleChat(chat, copy)
-
-      return
-    }
-
-    if ((await writePin(row, false)) && !(await settleChat(chat, copy, repin))) {
-      await repin()
-    }
-  }
+  // A pin says "keep in view", so settling a pinned chat takes it off. One just taken off stays on the row until the list
+  // is read again.
+  const settleRow = (row: SessionInfo) =>
+    settleChat({ ...row, pinned: false }, copy, {
+      inProject: Boolean(shown),
+      unpins: shared.pinnedIds.has(sessionRowKey(row))
+    })
 
   async function reopenRow(row: SessionInfo) {
-    if ((await reopenPicked([row], copy)).failed.length === 0) {
+    const { changed, failed } = await reopenPicked([row], copy)
+
+    if (changed.length + failed.length === 0) {
       search.saveHit(row, { settled_at: null })
     }
   }
 
   async function onUpdate(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
     if (field === 'pinned') {
-      await writePin(row, value)
+      if ((await shared.onUpdate(row, field, value)) && value) {
+        forgetSettledSession(row)
+      }
 
       return
     }

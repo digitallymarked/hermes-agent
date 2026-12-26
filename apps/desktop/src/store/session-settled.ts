@@ -3,10 +3,11 @@
  * shelf, keep their history, and come back on new activity, on a pin, or when reopened. Without the Inbox
  * they are listed like any other chat, and nothing here is read or written.
  *
- * The backend stores one watermark (`sessions.settled_at`) and leaves settled chats out of the pages
- * the Inbox reads. This store holds the shelf and hides a chat at once, before those pages catch up.
+ * The backend decides which chats are settled (`settled_at` on their rows) and leaves them out of the pages
+ * the Inbox reads. This store holds the shelf and hides a chat at once, before those pages catch up. Each settle
+ * and each reopen has a number (`settle_revision`), and what takes one back names it: no time is compared here.
  */
-import { atom, computed, onMount } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 import { $apiRequestLocalMode, $apiRequestScope, ambientOwnerConnectionId, getApiRequestConnection } from '@/api/client'
 import { listAllProfileSessions, setSessionSettledRemote, type SettleEdit } from '@/api/sessions'
@@ -18,17 +19,25 @@ import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
 import { $inboxShowing } from './chat-inbox'
 import { gatewayRouteState } from './gateway'
+import { $primaryGatewayRoute } from './gateway-primary-route'
+import { turnsSeen } from './inbox-outcomes'
+import { $pinnedSessionIds, adoptPinnedSession } from './layout'
 import { movePortalSettledRows, voidPortalProjectReads } from './portal-project-delta'
 import { $sessionListProfileScope, sidebarProfileForScope } from './profile'
-import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from './session'
+import { $messagingSessions, $sessions, sessionPinId, setMessagingSessions, setSessions } from './session'
 import { $sessionDotStateById, hasLiveTurn, rowDotState, type SessionDotState } from './session-dot-state'
+import {
+  $sessionPinWriteIntent,
+  type CapturedPinEdits,
+  capturePinEdits,
+  settleRemotePinWrite
+} from './session-pin-sync'
 import { $runtimeSessionOwnersVersion } from './session-runtime-owners'
 
 /** The shelf's page: the backend's page cap. Older chats load a page at a time. */
 const SHELF_LIMIT = 500
 const WRITE_CONCURRENCY = 6
 
-const activityOf = (row: SessionInfo) => row.last_active || row.started_at || 0
 /** A chat's identity here: its id is unique only to its connection and profile. */
 export const settledKey = (row: SessionInfo): string => sessionOwnerKey(row)
 
@@ -41,6 +50,7 @@ export function holdOwners() {
   const asked = gateways
   const connectionId = getApiRequestConnection()
   const name = ambientOwnerConnectionId()
+  const onThisComputer = $primaryGatewayRoute.get().mode === 'local'
 
   return {
     /** False once the gateway itself was changed: nothing more goes out then, and nothing late is listed. */
@@ -51,11 +61,18 @@ export function holdOwners() {
       ambientOwnerConnectionId() === name
         ? [...rows]
         : rows.flatMap(row => (row.connection_id ? row : name ? { ...row, connection_id: name } : [])),
-    route: (row: SessionInfo) => ({
-      connectionId: row.connection_id || connectionId,
-      pinnedRoute: true as const,
-      profile: row.profile || 'default'
-    })
+    route: (row: SessionInfo) => {
+      const owner = row.connection_id || connectionId
+
+      return {
+        connectionId: owner,
+        pinnedRoute: true as const,
+        profile: row.profile || 'default',
+        // No connection stands for the window's own gateway, which the main process moves on to the next one before
+        // this window hears of it.
+        ...(!owner && onThisComputer ? { expectedTransferSource: 'local' as const } : {})
+      }
+    }
   }
 }
 
@@ -65,8 +82,13 @@ export type HeldOwners = ReturnType<typeof holdOwners>
 const bySettledAt = (a: SessionInfo, b: SessionInfo) =>
   Number(b.settled_at) - Number(a.settled_at) || (settledKey(a) < settledKey(b) ? -1 : 1)
 
-export const isSettledRow = (row: SessionInfo): boolean =>
-  Boolean(row.settled_at) && !row.pinned && activityOf(row) <= Number(row.settled_at)
+export const isSettledRow = (row: SessionInfo): boolean => Boolean(row.settled_at) && !row.pinned
+
+/** How far a chat's settles and reopens have come as this row has it; using the chat ends the last. */
+const stageOf = ({ settle_revision: count = 0 }: SessionInfo): number => 2 * Math.abs(count) + (count < 0 ? 1 : 0)
+
+/** Of two reads of one chat the further one is the later, whichever list it is from. */
+const laterOf = (row: SessionInfo, other: SessionInfo): SessionInfo => (stageOf(other) > stageOf(row) ? other : row)
 
 const isLive = (row: SessionInfo, dots: Readonly<Record<string, SessionDotState>>): boolean =>
   hasLiveTurn(rowDotState(row, dots) ?? 'idle')
@@ -77,38 +99,34 @@ export const $settledSessions = atom<SessionInfo[]>([])
 export const $settledShelfOpen = persistentAtom('hermes.desktop.portalSidebar.settledOpen.v1', false, Codecs.bool)
 
 let shelved: SessionInfo[] = []
-// By `settledKey`: the `settled_at` a listed chat was seen running past.
-const ranPastSettle = new Map<string, number>()
+// By `settledKey`: the stage a chat was seen running past.
+const ranPast = new Map<string, number>()
 
-/** The settled chats that are still settled given what this window knows: a chat that runs, or whose
- *  listed row is newer than its watermark, has come back even if the shelf was read before that. */
+/** Whether a chat runs, or was seen running since the settle that its row tells of. That one is over, though the row
+ *  goes on telling of it until it is read again. */
+function hasRunSince(row: SessionInfo, dots: Readonly<Record<string, SessionDotState>>): boolean {
+  const key = settledKey(row)
+
+  if (isLive(row, dots)) {
+    ranPast.set(key, stageOf(row))
+  }
+
+  return stageOf(row) <= (ranPast.get(key) ?? -1)
+}
+
+/** The chats that are settled given what this window knows: the shelf's, and with them the listed ones whose own row
+ *  says so, as it can of one past the shelf's page or read on its own since. */
 export const $shelvedSessions = computed(
   [$settledSessions, $sessions, $messagingSessions, $sessionDotStateById, $runtimeSessionOwnersVersion],
   (rows, sessions, messaging, dots) => {
-    const listed = new Map([...messaging, ...sessions].map(row => [settledKey(row), row]))
+    const chats = new Map<string, SessionInfo>()
 
-    const read = rows.filter(row => {
-      const fresh = listed.get(settledKey(row))
+    for (const row of [...rows, ...messaging, ...sessions]) {
+      const key = settledKey(row)
+      chats.set(key, laterOf(chats.get(key) ?? row, row))
+    }
 
-      return !isLive(row, dots) && !(fresh && activityOf(fresh) > Number(row.settled_at))
-    })
-
-    // A listed chat can be settled and not on the shelf's page: one past it, or one whose row was read on
-    // its own, as opening and renaming do. Its own row says so, until the chat is seen running: from then
-    // on that settle is over, though the row goes on saying it until the list is read again.
-    const onShelf = new Set(rows.map(settledKey))
-    const strays = [...listed].flatMap(([key, row]) => {
-      if (onShelf.has(key) || !isSettledRow(row)) {
-        return []
-      }
-
-      if (isLive(row, dots)) {
-        ranPastSettle.set(key, Number(row.settled_at))
-      }
-
-      return Number(row.settled_at) > (ranPastSettle.get(key) ?? 0) ? [row] : []
-    })
-    const next = strays.length > 0 ? [...read, ...strays].sort(bySettledAt) : read
+    const next = [...chats.values()].filter(row => isSettledRow(row) && !hasRunSince(row, dots)).sort(bySettledAt)
 
     if (next.length !== shelved.length || next.some((row, index) => row !== shelved[index])) {
       shelved = next
@@ -179,18 +197,6 @@ function holdShelf(): void {
 // Another connection was picked: the rows on the shelf are still the previous one's.
 $apiRequestScope.listen(holdShelf)
 $apiRequestLocalMode.listen(holdShelf)
-
-// A turn that ends before the list refreshes must not read as settled again for that moment. Only while the
-// shelf is read: a window without one must not keep every chat's live state computed.
-onMount($shelvedSessions, () =>
-  $sessionDotStateById.listen(dots => {
-    const rows = $settledSessions.get()
-
-    if (rows.some(row => isLive(row, dots))) {
-      $settledSessions.set(rows.filter(row => !isLive(row, dots)))
-    }
-  })
-)
 
 export function forgetSettledSession(row: SessionInfo): void {
   const key = settledKey(row)
@@ -269,6 +275,8 @@ export async function loadSettledSessions(): Promise<void> {
         previous: $settledSessions.get(),
         uncoveredConnections: uncovered
       })
+      // A turn seen here that never reached the gateway has brought nothing back.
+      settled.forEach(row => ranPast.delete(settledKey(row)))
       $settledSessions.set(shelf.toSorted(bySettledAt))
       $settledHasMore.set(settled.length > want)
     }
@@ -283,7 +291,7 @@ export const $lastSettleUndo = atom<(() => void) | null>(null)
 function clearShelf(): void {
   loads += 1
   wanted = SHELF_LIMIT
-  ranPastSettle.clear()
+  ranPast.clear()
   $settledSessions.set([])
   $settledHasMore.set(false)
   $lastSettleUndo.set(null)
@@ -316,20 +324,21 @@ async function forEachLimited<T>(items: readonly T[], run: (item: T) => Promise<
   )
 }
 
-/** A chat that an action here settled or reopened, with what takes back that and nothing that came after it. */
+/** A chat that an action here settled or reopened. */
 export interface SettleMove {
-  /** How many turns the chat had run when it was reopened. */
-  generation: number
+  /** Names that settle or reopen (`settle_revision`), so that taking it back takes back nothing that came after it. */
+  revision: number
+  /** Its pin went off with the settle, and comes back with it: the pins as they were, for its place among them. */
+  pins?: readonly string[]
   /** The chat as it was before. */
   row: SessionInfo
-  /** When it was settled; null where it was reopened. */
-  settledAt: null | number
+  settled: boolean
 }
 
 /** What came of an action on several chats. One that was as asked already, by someone else's doing, is in none of
  *  the lists: it is not this action's to report or to take back. */
 export interface SettleOutcome {
-  /** Used, archived, or settled anew since this window last knew of it: left as it is. */
+  /** Used, archived, settled anew or moved to another project since the person saw it: left as it is. */
   changed: SessionInfo[]
   failed: SessionInfo[]
   /** Running, queued, or waiting on the user: left alone. */
@@ -360,19 +369,13 @@ function publish(rows: readonly SessionInfo[]): void {
   const listed = new Set([...$sessions.get(), ...$messagingSessions.get()].map(settledKey))
   const missing = rows.filter(row => !row.settled_at && !listed.has(settledKey(row)))
 
+  // A row read since then can say that the chat was used meanwhile.
   const update = (row: SessionInfo): SessionInfo => {
     const answer = answers.get(settledKey(row))
 
-    if (!answer) {
-      return row
-    }
-
-    const { settled_at } = answer
-    // The gateway knew of nothing newer than the settle. A later time from before it is this computer's own
-    // (`touchSessionActivity`), whose clock runs ahead.
-    const ahead = settled_at && row.last_active === answer.last_active && row.last_active > settled_at
-
-    return { ...row, last_active: ahead ? settled_at : row.last_active, settled_at }
+    return answer && stageOf(answer) > stageOf(row)
+      ? { ...row, settle_revision: answer.settle_revision, settled_at: answer.settled_at }
+      : row
   }
 
   const updateList = (messaging: boolean) => (list: SessionInfo[]) => {
@@ -381,16 +384,41 @@ function publish(rows: readonly SessionInfo[]): void {
     return added.length > 0 || list.some(row => answers.has(settledKey(row))) ? [...list.map(update), ...added] : list
   }
 
-  $settledSessions.set([...others, ...rows.filter(row => row.settled_at).map(update)].sort(bySettledAt))
+  $settledSessions.set([...others, ...rows.filter(row => row.settled_at)].sort(bySettledAt))
   setSessions(updateList(false))
   setMessagingSessions(updateList(true))
   movePortalSettledRows(rows)
 }
 
+/** The window's own pins follow one that went off or came back with a settle, unless the user has changed it since. One
+ *  that comes back goes behind the last of those it followed in `order` that are pinned still, and moves none of them. */
+function followPin(row: SessionInfo, pinned: boolean, edits: CapturedPinEdits, order: readonly string[]): void {
+  if (edits.superseded()) {
+    return
+  }
+
+  const id = sessionPinId(row)
+  const owner = { connectionId: row.connection_id ?? null, profile: row.profile || 'default' }
+
+  // The sidebar holds on to a pin it has just saved itself, unless it hears of a newer one.
+  $sessionPinWriteIntent.set({ ...owner, id, value: pinned })
+  settleRemotePinWrite(row, pinned, edits)
+
+  const pins = $pinnedSessionIds.get()
+  const others = pins.filter(pin => pin !== id)
+
+  if (order.includes(id) && others.length < pins.length) {
+    const ahead = order.slice(0, order.indexOf(id)).findLast(pin => others.includes(pin))
+    adoptPinnedSession(id, others.indexOf(ahead ?? '') + 1)
+  }
+}
+
 interface SettleAsk {
   edit: SettleEdit
-  /** Only while the chat has run no turn since this one. */
-  generation?: number
+  /** As in `SettleMove`, where the pin comes back. */
+  pins?: readonly string[]
+  /** The project the chat was picked in, by its row; undefined where it was not picked for that. */
+  project?: null | string
   row: SessionInfo
 }
 
@@ -399,14 +427,16 @@ interface SettleAsk {
 async function change(asks: readonly SettleAsk[], held: HeldOwners): Promise<SettleOutcome> {
   const outcome: SettleOutcome = { changed: [], failed: [], live: [], moved: [], pinned: [] }
   const answered: SessionInfo[] = []
+  const repins: (() => void)[] = []
   writes += 1
 
-  await forEachLimited(asks, async ({ edit, generation, row }) => {
+  await forEachLimited(asks, async ({ edit, pins = [], project, row }) => {
     if (!held.current()) {
       return
     }
 
-    const stays = edit.settled && ((row.pinned && 'pinned') || (isLiveChat(row) && 'live'))
+    const pinned = edit.pinned ?? Boolean(row.pinned)
+    const stays = edit.settled && ((pinned && 'pinned') || (isLiveChat(row) && 'live'))
 
     if (stays) {
       outcome[stays].push(row)
@@ -414,14 +444,27 @@ async function change(asks: readonly SettleAsk[], held: HeldOwners): Promise<Set
       return
     }
 
+    const edits = edit.pinned === undefined ? null : capturePinEdits(row)
+
     try {
-      const receipt = await setSessionSettledRemote(row.id, edit, held.route(row), generation)
-      const { settled_at: at } = receipt
+      const receipt = await setSessionSettledRemote(
+        row.id,
+        edit,
+        held.route(row),
+        chat => held.current() && (project === undefined || !chat || (chat.project_id ?? null) === project)
+      )
+      const { settle_revision: revision, settled_at: at, settled_changed: moved } = receipt
 
-      answered.push({ ...row, pinned: false, settled_at: at })
+      answered.push({ ...row, pinned: moved && edit.pinned === true, settle_revision: revision, settled_at: at })
 
-      if (receipt.settled_changed) {
-        outcome.moved.push({ generation: receipt.execution_generation, row, settledAt: at })
+      if (moved) {
+        const before = edit.pinned === false ? $pinnedSessionIds.get() : undefined
+
+        outcome.moved.push({ pins: before, revision, row, settled: edit.settled })
+
+        if (edits) {
+          repins.push(() => followPin(row, edit.pinned === true, edits, pins))
+        }
       } else if (edit.settled === (at === null)) {
         outcome.changed.push(row)
       }
@@ -437,44 +480,68 @@ async function change(asks: readonly SettleAsk[], held: HeldOwners): Promise<Set
   }
 
   publish(held.named(answered))
+  repins.forEach(follow => follow())
   voidPortalProjectReads(held.named(outcome.moved.map(move => move.row)))
   $settledWrites.set(writes)
 
   return outcome
 }
 
-/** Settle each chat that is idle and not pinned. */
-export const settleSessions = (rows: readonly SessionInfo[], held = holdOwners()): Promise<SettleOutcome> =>
+export interface SettlePick {
+  /** The list was narrowed to a project, so a chat that is in another one by now was not meant. */
+  inProject?: boolean
+  /** Take the pin off with the settle. Without this a pinned chat is left alone. */
+  unpins?: boolean
+}
+
+/** Settle each chat that is idle and not pinned, as far as it still is what the person saw. */
+export const settleSessions = (
+  rows: readonly SessionInfo[],
+  held = holdOwners(),
+  { inProject, unpins }: SettlePick = {}
+): Promise<SettleOutcome> =>
   change(
-    rows.map(row => ({ edit: { settled: true }, row })),
+    rows.map(row => ({
+      edit: { ...(unpins ? { pinned: false } : {}), seen_generation: turnsSeen(row), settled: true },
+      project: inProject ? (row.project_id ?? null) : undefined,
+      row
+    })),
     held
   )
 
-export const unsettleSessions = (rows: readonly SessionInfo[], held = holdOwners()): Promise<SettleOutcome> =>
-  change(
-    rows.map(row => ({ edit: { settled: false }, row })),
+/** Reopen each chat, unless it was settled anew since that was read. The shelf can know of a later settle than the row,
+ *  which a search leaves as it found it. */
+export function unsettleSessions(rows: readonly SessionInfo[], held = holdOwners()): Promise<SettleOutcome> {
+  const shelf = new Map($shelvedSessions.get().map(row => [settledKey(row), row]))
+
+  return change(
+    rows.map(row => ({
+      edit: { settle_revision: laterOf(row, shelf.get(settledKey(row)) ?? row).settle_revision, settled: false },
+      row
+    })),
     held
   )
+}
 
 /** Whether an Undo still has something to take back: a chat that is settled as this action settled it, or still open
  *  where it was reopened. One whose connection has no name is not listed while another is active, so it may be. */
 export function stillStands(moves: readonly SettleMove[], held: HeldOwners): boolean {
-  const shelf = new Map($shelvedSessions.get().map(row => [settledKey(row), row.settled_at]))
+  const shelf = new Map($shelvedSessions.get().map(row => [settledKey(row), row.settle_revision]))
 
-  return moves.some(({ row, settledAt }) => {
+  return moves.some(({ revision, row, settled }) => {
     const [named] = held.named([row])
 
-    return !named || (shelf.get(settledKey(named)) ?? null) === settledAt
+    return !named || shelf.get(settledKey(named)) === (settled ? revision : undefined)
   })
 }
 
 /** Take back what an action here did, chat by chat, and only where nothing has happened to the chat since. */
 export const undoMoves = (moves: readonly SettleMove[], held: HeldOwners): Promise<SettleOutcome> =>
   change(
-    moves.map(({ generation, row, settledAt }) =>
-      settledAt === null
-        ? { edit: { settled: true }, generation, row }
-        : { edit: { expected_settled_at: settledAt, settled: false }, row }
-    ),
+    moves.map(({ pins, revision, row, settled }) => ({
+      edit: { ...(pins ? { pinned: true } : {}), settle_revision: revision, settled: !settled },
+      pins,
+      row
+    })),
     held
   )

@@ -12,8 +12,9 @@ from typing import Any
 import pytest
 
 from persistence import ExportTooLarge, ProfileScope, SessionId
+from persistence.authority.runtime import Sidebar
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, NewSession
+from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, NewSession, SessionOrder, SessionQuery
 from persistence.housekeeping.maintenance import IMPORT_MAX_SESSIONS, SESSION_PROJECTION_FIELDS, ImportResult, PruneCriteria, TreeServeFacts
 
 from tests.contracts._scopes import MEDIA_ROOT
@@ -116,13 +117,63 @@ def test_import_keeps_flags_and_restores_archived_messages(backend, scope_a):
     assert [(m.content, m.as_wire_row()["active"], m.as_wire_row()["compacted"]) for m in every] == [("live", 1, 0), ("compacted", 0, 1), ("rewound", 0, 0)]
 
 
-def test_import_keeps_a_settled_chat_settled(backend, scope_a):
+def _settle(store, session_id, settled=True):
+    """A settle or reopen as the sidebar writes it; its receipt."""
+    epoch = store.runtime.begin_epoch(instance_id="settle")
+    record = store.sessions.get(SessionId(session_id))
+    return store.runtime.mutate(epoch, principal_id="p", session_id=record.session_id, request_id=f"settle-{record.runtime_revision}",
+                                expected_revision=record.runtime_revision, command=Sidebar(settled=settled), owner=None).result
+
+
+def _settled(store):
+    entries = store.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, settled="only"))
+    return {str(entry.session.session_id) for entry in entries}
+
+
+def test_a_restore_keeps_a_chat_settled_with_its_number_and_brings_no_mark_back_that_had_ended(backend, scope_a, scope_b):
+    store_a, store_b = backend.open(scope_a), backend.open(scope_b)
+    store_a.maintenance.import_sessions([_payload(sid) for sid in ("kept", "used", "never")])
+    kept = _settle(store_a, "kept")
+    _settle(store_a, "used")
+    # What a writer that knows nothing of settling leaves behind: later activity beside a mark.
+    store_a.sessions.touch_activity(SessionId("used"), time.time() + _HOUR)
+    assert _settled(store_a) == {"kept"}
+
+    for exports in (store_a.maintenance.export_all(), [store_a.maintenance.export_session(SessionId(sid)) for sid in ("kept", "used", "never")]):
+        # CONTRACT: the copy has no such activity, so an ended mark would settle the chat there again.
+        assert {str(e.session.id) for e in exports if e.session.settled_at is not None} == {"kept"}
+    store_b.maintenance.import_sessions([{**e.session.as_dict(), "messages": [m.as_wire_row() for m in e.messages]} for e in exports])
+    assert _settled(store_b) == {"kept"}
+    record = store_b.sessions.get(SessionId("kept"))
+    assert (record.settled_at, record.settle_revision) == (kept["settled_at"], kept["settle_revision"])
+
+
+@pytest.mark.parametrize("root_settled", [False, True])
+def test_a_restore_over_a_chat_neither_settles_nor_reopens_it(backend, scope_a, root_settled):
     store_a = backend.open(scope_a)
-    store_a.maintenance.import_sessions([_payload("s-port-settled", settled_at=_BASE + _HOUR), _payload("s-port-open")])
-    # CONTRACT: when a chat was settled survives import and export, so a restored chat is still set aside; a chat that never was stays unsettled.
-    assert store_a.sessions.get(SessionId("s-port-settled")).settled_at == _BASE + _HOUR
-    assert store_a.maintenance.export_session(SessionId("s-port-settled")).session.as_dict()["settled_at"] == _BASE + _HOUR
-    assert store_a.sessions.get(SessionId("s-port-open")).settled_at is None
+    root = _payload("root", ended_at=_BASE + _HOUR, end_reason="compression")
+    store_a.maintenance.import_sessions([root])
+    if root_settled:
+        _settle(store_a, "root")
+    # The rest of the chat, from a copy that has it the other way.
+    tip = _payload("tip", parent="root", settled_at=None if root_settled else _BASE + 2 * _HOUR, settle_revision=4)
+    assert store_a.maintenance.import_sessions([{**root, "settled_at": _BASE + 2 * _HOUR}, tip]).skipped_ids == (SessionId("root"),)
+
+    assert _settled(store_a) == ({"tip"} if root_settled else set())
+    # CONTRACT: the lists and the writes agree on what the chat is now, so it can be moved from there.
+    moved = _settle(store_a, "tip", settled=not root_settled)
+    assert (moved["settled"], moved["settled_changed"]) == (not root_settled, True)
+    assert _settled(store_a) == (set() if root_settled else {"tip"})
+
+
+def test_a_restore_that_adds_a_newer_message_to_a_settled_chat_brings_it_back(backend, scope_a):
+    store_a = backend.open(scope_a)
+    store_a.maintenance.import_sessions([_payload("root", ended_at=_BASE + _HOUR, end_reason="compression")])
+    settled = _settle(store_a, "root")
+    store_a.maintenance.import_sessions([_payload("tip", parent="root", messages=[_msg("user", "later", settled["settled_at"] - _BASE + 60)])])
+
+    assert _settled(store_a) == set()
+    assert store_a.sessions.get(SessionId("root")).settled_at is None
 
 
 def test_import_skips_existing_ids_and_rejects_invalid_payloads_wholesale(backend, scope_a):

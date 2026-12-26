@@ -114,6 +114,7 @@ def blank_session_row(session_id: str, *, lineage_kind: Any, model_config: Optio
         # Epoch watermark: None is never tracked (read), 0.0 is explicitly unread.
         "last_read_at": None,
         "settled_at": None,
+        "settle_revision": 0,
         "expiry_finalized": False,
         "cwd_generation": 0,
         "transcript_revision": 0,
@@ -297,6 +298,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             hidden=bool(row["hidden"]),
             last_read_at=row.get("last_read_at"),
             settled_at=row.get("settled_at"),
+            settle_revision=row.get("settle_revision", 0),
             tool_pin=stored_tool_pin(row["tool_pin"]) if resolve_tool_pin else None,
             transcript_revision=row.get("transcript_revision", 0),
             lineage_origin_id=row.get("lineage_origin_id"),

@@ -1507,7 +1507,7 @@ export interface ComputerUseStatus {
   error: string | null
 }
 
-export interface SessionSearchResult {
+export interface SessionSearchResult extends SessionMarks {
   /** Whether the matched session is archived. Older gateways may omit it. */
   archived?: boolean
   /** Recency of the matched conversation, straight from the sessions row —
@@ -1533,7 +1533,7 @@ export interface SessionSearchResult {
    *  owning profile — the one a synthesized row's actions must route to.
    *  Older gateways omit it; callers fall back to the requested scope. */
   profile?: string | null
-  /** What files the hit like a listed row. Sent only with a paged answer. */
+  /** What files the hit like a listed row, its marks included. Sent only with a paged answer. */
   _branched_from?: null | string
   _reset_from?: null | string
   cwd?: null | string
@@ -1541,7 +1541,6 @@ export interface SessionSearchResult {
   parent_session_id?: null | string
   pinned?: boolean
   project_id?: null | string
-  settled_at?: null | number
 }
 
 export interface SessionSearchResponse {

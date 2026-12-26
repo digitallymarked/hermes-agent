@@ -14,6 +14,7 @@ from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
 from .._authority import session_runtime
+from ..conversation.settled import bring_back
 from . import admissions_rows as rows
 from .admissions_results import close_discarded_turn, compact_result, encode_result
 
@@ -240,6 +241,7 @@ class AdmissionWritesMixin:
                 rows.add_held(authority, new_session_id, rows.held_requests(authority, old_session_id) & {row["request_id"] for row in moved})
                 for sid in (old_session_id, new_session_id):
                     rows.bump_revision(authority, sid)
+                bring_back(self._backend, self._backend.scope, new_session_id, staged.scope["sessions"])
             return [row["admission_id"] for row in moved]
 
     def retarget_local_automation(self, *, epoch: int, session_id: str, principal_id: str, old_targets: Iterable[str], new_target: str) -> list[str]:

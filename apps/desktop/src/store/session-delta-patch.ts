@@ -321,9 +321,7 @@ function normalizePatchedRow(
     last_read_at?: null | number
   }
   const profile = normalizeChangeProfile(fetched.profile || owner.profile)
-  // Of a settled chat the gateway's own time holds: a later one here is this computer's, whose clock runs ahead.
-  const settled = $inboxShowing.get() && isSettledRow(fetched)
-  const fallbackLastActive = resolvePatchedLastActive(raw, settled ? undefined : existing)
+  const fallbackLastActive = resolvePatchedLastActive(raw, existing)
   const isActive =
     fetched.is_active !== undefined
       ? Boolean(fetched.is_active)

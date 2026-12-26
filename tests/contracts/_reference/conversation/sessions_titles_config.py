@@ -29,6 +29,8 @@ from persistence.conversation.sessions import (
     sanitize_title,
 )
 
+from .settled import pin_ends_mark
+
 MARKER_BY_KIND = {
     SessionLineageKind.DELEGATE: "_delegate_from",
     SessionLineageKind.BRANCH: "_branched_from",
@@ -475,7 +477,9 @@ class SessionTitlesConfigMixin:
 
     def set_pinned(self, session_id: SessionId, pinned: bool) -> bool:
         scope = self._backend.scope
-        ids = self._set_lineage_flag(scope, session_id, {"pinned": bool(pinned), **({"settled_at": None} if pinned else {})})
+        ids = self._set_lineage_flag(scope, session_id, {"pinned": bool(pinned)})
+        if pinned:
+            pin_ends_mark(self._table(scope)[sid] for sid in ids)
         row = self._table(scope).get(session_id)
         canonical_bot_chat = row is not None and row["hidden"] and row["title"] == CANONICAL_BOT_CHAT_TITLE
         if pinned and not canonical_bot_chat:

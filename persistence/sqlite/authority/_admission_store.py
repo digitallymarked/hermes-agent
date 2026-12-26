@@ -22,6 +22,7 @@ from persistence.authority.admissions import (
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema import _delete_meta, _meta_row
+from ..conversation._store.settled import bring_back
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._queue_hold import add_held, held_requests, inherit_hold, release_hold, resume_hold
 from ._runtime import (
@@ -105,7 +106,7 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
         if hold_result is not None:  # this attempt's outcome only: a retried write starts over
             hold_result.held = hold_result.kept = False
         _epoch(conn, epoch)
-        _session(conn, session_id)
+        session = _session(conn, session_id)
         old = conn.execute('''SELECT * FROM session_admissions
             WHERE principal_id=? AND target_session_id=? AND request_id=?''', (principal_id, session_id, request_id)).fetchone()
         if old is not None:
@@ -143,6 +144,7 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
             VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
             (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest, intent, epoch))
+        bring_back(conn, session_id, session)
         return _row(_admission(conn, admission_id)), True
     return holder._execute_write(write)
 
@@ -482,7 +484,7 @@ def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session
         _text(value)
     def write(conn):
         _epoch(conn, epoch)
-        _session(conn, new_session_id)
+        session = _session(conn, new_session_id)
         if conn.execute("SELECT 1 FROM session_admissions WHERE target_session_id=? AND status='unknown'",
                         (old_session_id,)).fetchone():
             return []
@@ -498,6 +500,7 @@ def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session
         if rows:
             # A held row stays held where it moved: only a Resume or a person's new input releases it.
             add_held(conn, new_session_id, held_requests(conn, old_session_id) & {row['request_id'] for row in rows})
+            bring_back(conn, new_session_id, session)
             for sid in (old_session_id, new_session_id):
                 conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (sid,))
         return [row['admission_id'] for row in rows]

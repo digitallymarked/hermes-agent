@@ -24,6 +24,7 @@ from gateway.message_timestamps import strip_leading_message_timestamps
 from . import _turn_policy as policy
 from .._lease_fence import verify_lease, verify_turn_lease
 from .messages_base import MessageBase
+from .settled import says_nothing
 from .transcript_store import _payload, _row_snapshot, _StoredRow, _Transcript, clone_rows, insert_rows, mint_row_id, row_stamp
 
 
@@ -386,6 +387,7 @@ def _pruned_target(transcript: _Transcript, original: HeldMessage, session_id: S
 class MessageCompactMixin(MessageBase):
     """The compaction commit and the prune rewrite."""
 
+    @says_nothing
     def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None,
                 carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,

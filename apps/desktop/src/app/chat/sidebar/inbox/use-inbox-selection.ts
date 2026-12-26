@@ -35,6 +35,8 @@ const keysOf = (rows: readonly SessionInfo[]): ReadonlySet<string> => new Set(ro
 
 interface InboxSelectionOptions {
   ambiguousIds: ReadonlySet<string>
+  /** The list is narrowed to a project, and the chats are picked as that one's. */
+  inProject: boolean
   /** The scroller of the list, which takes the focus when no row is left to take it. */
   listRef: RefObject<HTMLElement | null>
   /** A chat reopened from the selection, for a search to stop tagging it. */
@@ -54,6 +56,7 @@ interface InboxSelectionOptions {
  *  Escape to let go, and the settle shortcuts. */
 export function useInboxSelection({
   ambiguousIds,
+  inProject,
   listRef,
   onReopened,
   onSettle,
@@ -134,7 +137,7 @@ export function useInboxSelection({
 
   const reopen = async (chats: readonly SessionInfo[]) => {
     const outcome = await reopenPicked(chats, copy)
-    chats.filter(row => !outcome.failed.includes(row)).forEach(onReopened)
+    chats.filter(row => ![...outcome.changed, ...outcome.failed].includes(row)).forEach(onReopened)
 
     return outcome
   }
@@ -152,7 +155,7 @@ export function useInboxSelection({
     const chats = picked.map(row => ({ ...row, pinned: false }))
 
     try {
-      const { failed, moved } = await (kind === 'settled' ? reopen(chats) : settleChats(chats, copy))
+      const { failed, moved } = await (kind === 'settled' ? reopen(chats) : settleChats(chats, copy, inProject))
       const done = keysOf(chats.filter(row => !failed.includes(row)))
       const now = $inboxSelection.get()
 

@@ -1867,7 +1867,7 @@ export type DesktopBootstrapEvent =
 export interface HermesApiRequest {
   /** Transfer-only pin checked against the resolved registry backend on each send. */
   expectedTransferUrl?: string
-  /** Transfer-only pin for an SSH source, checked against its saved row on each send. */
+  /** Pin checked on each send: an SSH source against its saved row, `local` for a request with no connection that means this computer. */
   expectedTransferSource?: string
   path: string
   method?: string

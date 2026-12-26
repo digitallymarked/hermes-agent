@@ -70,9 +70,9 @@ let refused: string[] = []
 let saving: () => Promise<unknown> = async () => {}
 
 const asListed = (row: Chat): Chat => {
-  const { archived, pinned, settledAt } = server.chat(row.id)
+  const { archived, pinned, settledAt, settleRevision } = server.chat(row.id)
 
-  return { ...row, archived, pinned, settled_at: settledAt }
+  return { ...row, archived, pinned, settle_revision: settleRevision, settled_at: settledAt }
 }
 
 const listed = () => chats.map(asListed)
@@ -335,6 +335,17 @@ describe('reopening the picked chats', () => {
     expect(server.chat('a').pinned).toBe(true)
   })
 
+  it('Undo leaves open a chat that was settled and reopened anew since, though no time has passed', async () => {
+    await reopenPicked(picked.slice(0, 2), copy)
+    const undoFirst = $notifications.get()[0].action!.onClick
+    await settleChats([asListed(picked[0])], copy)
+    await reopenPicked([asListed(picked[0])], copy)
+
+    undoFirst()
+    await vi.waitFor(() => expect(messages()).toContain('1 changed since, left as is.'))
+    expect(settledNow()).toEqual(['b', 'c'])
+  })
+
   it('an Undo that has to leave a chat open says which and why', async () => {
     await reopenPicked(picked, copy)
     publishSessionState('runtime-a', { ...createClientSessionState('a'), busy: true })
@@ -378,7 +389,8 @@ describe('an Undo with nothing left to take back', () => {
   it('goes where the chat came back by itself', async () => {
     $sessions.set([picked[0]])
     await settleChat(picked[0], copy)
-    $sessions.set([{ ...picked[0], last_active: NOW + 1 }])
+    server.change('a', { generation: 1 })
+    $sessions.set([asListed(picked[0])])
 
     expect(messages()).toEqual([])
     expect(undoLastSettle()).toBe(false)

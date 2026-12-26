@@ -16,6 +16,7 @@ import {
   forgetRowOutcome,
   recallRowOutcome,
   rowOutcome,
+  turnsSeen,
   watchInboxOutcomes
 } from './inbox-outcomes'
 import {
@@ -728,6 +729,34 @@ describe('a profile that goes away or is renamed', () => {
 
     expect(label({ ...scout, profile: 'ranger' })).toBe('finished')
     expect(labels()).toEqual([undefined, 'finished', 'finished'])
+  })
+})
+
+describe('how many turns of a chat were seen here', () => {
+  const listed = chat('s1', { runtime_generation: 4, runtime_revision: 7 })
+
+  beforeEach(() => $sessions.set([listed]))
+
+  it('is what its row counts, and with it the turn heard to end since that row was read', () => {
+    expect(turnsSeen(listed)).toBe(4)
+
+    start(5)
+    expect(turnsSeen(listed)).toBe(4)
+
+    end(5)
+    expect(turnsSeen(listed)).toBe(5)
+  })
+
+  it('is what its row counts once that was read again, also where the chat was put back meanwhile', () => {
+    start(5)
+    end(5)
+
+    expect(turnsSeen({ ...listed, runtime_generation: 6, runtime_revision: 10 })).toBe(6)
+    expect(turnsSeen({ ...listed, runtime_generation: 1, runtime_revision: 2 })).toBe(1)
+  })
+
+  it('is not known of a gateway that counts none', () => {
+    expect(turnsSeen(chat('s2'))).toBeUndefined()
   })
 })
 

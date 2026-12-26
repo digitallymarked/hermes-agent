@@ -1,4 +1,5 @@
-"""Contract: a settled chat leaves the active listing, keeps its history, and returns on new activity."""
+"""Contract: a settled chat leaves the active listing for a view of its own, whose order and counts are its own too. What
+settles and reopens a chat is in ``test_settle_transitions_contract.py``."""
 from __future__ import annotations
 
 import dataclasses
@@ -34,13 +35,6 @@ def _settled_page(store, limit=None, offset=0):
     return [str(entry.session.session_id) for entry in store.sessions.list_sessions(query, SessionWindow(limit, offset))]
 
 
-def _settle_in_turn(store, edit, sid):
-    edit(sid, settled=True)
-    stamp = store.sessions.get(SessionId(sid)).settled_at
-    wait_until(lambda: time.time() > stamp, what="the clock to pass the settle watermark")
-    return stamp
-
-
 @pytest.fixture
 def store(backend, scope_a):
     return backend.open(scope_a)
@@ -56,7 +50,6 @@ def edit(store):
             epoch, principal_id="p", session_id=sid, request_id=f"r{next(requests)}",
             expected_revision=store.sessions.get(sid).runtime_revision, command=rt.Sidebar(**flags), owner=None).result
 
-    run.epoch = epoch
     return run
 
 
@@ -81,24 +74,6 @@ def test_settling_and_reopening_move_the_session_list_other_clients_watch(store,
         assert seen[-1] != seen[-2]
 
 
-def test_unsettling_restores_the_chat_without_new_activity(store, edit):
-    _chat(store, "done")
-    edit("done", settled=True)
-    edit("done", settled=False)
-
-    assert _listed(store, "exclude") == {"done"}
-    assert store.sessions.get(SessionId("done")).settled_at is None
-
-
-def test_new_activity_brings_a_settled_chat_back(store, edit):
-    _chat(store, "done")
-    edit("done", settled=True)
-    _say(store, "done", "one more thing", timestamp=time.time() + 1)  # after the settle watermark
-
-    assert _listed(store, "exclude") == {"done"}
-    assert _listed(store, "only") == set()
-
-
 def test_a_settle_leaves_a_pinned_or_archived_chat_as_it_is_unless_it_takes_the_pin_off_itself(store, edit):
     for sid, flags, reason in (("kept", {"pinned": True}, "session_pinned"), ("filed", {"archived": True}, "session_archived")):
         _chat(store, sid)
@@ -118,20 +93,6 @@ def test_a_settle_leaves_a_pinned_or_archived_chat_as_it_is_unless_it_takes_the_
     assert _listed(store, "only") == set()
 
 
-@pytest.mark.parametrize("flags", [
-    {"settled": True, "pinned": True}, {"settled": True, "archived": True},
-    {"expected_settled_at": 1.0}, {"settled": True, "expected_settled_at": 1.0}, {"settled": False, "expected_settled_at": "1"},
-])
-def test_an_edit_that_contradicts_itself_is_refused_whole(store, edit, flags):
-    _chat(store, "chat")
-    before = store.sessions.get(SessionId("chat"))
-
-    with pytest.raises(AuthorityRefusal, match="^invalid_params$"):
-        edit("chat", **flags)
-
-    assert store.sessions.get(SessionId("chat")) == before
-
-
 def test_the_receipt_says_whether_this_edit_moved_the_chat(store, edit):
     _chat(store, "chat")
     first = edit("chat", settled=True)
@@ -148,51 +109,12 @@ def test_the_receipt_says_whether_this_edit_moved_the_chat(store, edit):
         assert (back["settled"], back["settled_at"], back["settled_changed"]) == (False, None, moved)
 
 
-def test_an_undo_takes_back_the_settle_it_was_given_and_no_later_one(store, edit):
-    _chat(store, "chat")
-    mine = edit("chat", settled=True)["settled_at"]
-    edit("chat", settled=False)
-    theirs = _settle_in_turn(store, edit, "chat")
-    assert theirs != mine
-
-    undone = edit("chat", settled=False, expected_settled_at=mine)
-    assert (undone["settled"], undone["settled_at"], undone["settled_changed"]) == (True, theirs, False)
-    assert _listed(store, "only") == {"chat"}
-
-    assert edit("chat", settled=False, expected_settled_at=theirs)["settled_changed"] is True
-    assert _listed(store, "exclude") == {"chat"}
-
-
-def test_a_chat_that_came_back_by_itself_has_nothing_to_undo_and_can_be_settled_again(store, edit):
-    _chat(store, "chat")
-    stamp = edit("chat", settled=True)["settled_at"]
-    _say(store, "chat", "one more thing", timestamp=time.time() + 1)
-
-    undone = edit("chat", settled=False, expected_settled_at=stamp)
-    assert (undone["settled"], undone["settled_changed"]) == (False, False)
-
-    # Its newest activity can be ahead of the store's clock: settled is settled all the same.
-    again = edit("chat", settled=True)
-    assert (again["settled"], again["settled_changed"]) == (True, True)
-    assert _listed(store, "only") == {"chat"}
-
-
-def test_a_chat_with_waiting_work_refuses_to_settle(store, edit):
-    _chat(store, "busy")
-    store.admissions.admit(epoch=edit.epoch, principal_id="p", session_id="busy", request_id="turn", payload={"input": "go"})
-
-    with pytest.raises(AuthorityRefusal, match="^session_busy$"):
-        edit("busy", settled=True)
-
-    assert store.sessions.get(SessionId("busy")).settled_at is None
-    assert edit("busy", settled=False)["settled"] is False
-
-
 def test_the_settled_listing_leads_with_the_chat_settled_last_however_old_it_is(store, edit):
     for sid in ("stale", "middle", "fresh"):
         _chat(store, sid)
     for sid in ("fresh", "middle", "stale"):
-        _settle_in_turn(store, edit, sid)
+        at = edit(sid, settled=True)["settled_at"]
+        wait_until(lambda at=at: time.time() > at, what="the clock to pass the settle")
 
     assert _settled_page(store) == ["stale", "middle", "fresh"]
     assert _settled_page(store, limit=1) == ["stale"]
@@ -252,13 +174,3 @@ def test_a_chat_with_no_trusted_time_left_is_listed_and_counted_as_its_receipt_s
     for sid in damaged:
         assert edit(sid, settled=False)["settled_changed"] is True
     assert _listed(store, "exclude") == damaged | {"whole"}
-
-
-def test_reading_a_settled_chat_keeps_it_settled(store, edit):
-    _chat(store, "done")
-    stamp = _settle_in_turn(store, edit, "done")
-
-    edit("done", unread=False)
-
-    assert store.sessions.get(SessionId("done")).last_read_at > stamp
-    assert _listed(store, "only") == {"done"}

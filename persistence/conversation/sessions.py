@@ -169,7 +169,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
-    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id", "settled_at",
+    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id", "settled_at", "settle_revision",
 )
 
 #: The columns a ``compact_rows`` listing does not read.
@@ -482,8 +482,10 @@ class SessionRecord:
     project_id: Optional[str] = None
     #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
     fork_after_row_id: Optional[int] = None
-    #: When the user settled the chat; ``None`` when not. Activity after it, or a pin, makes the chat active again.
+    #: When the user settled the chat, to show and to sort by; ``None`` when not. New activity or a pin takes it off.
     settled_at: Optional[float] = None
+    #: Counts the chat's settles and reopens, so that each has a number to name it by, whatever the clocks say; 0 before the first. Negative once the chat was used after the last of them, which nothing takes back from then on.
+    settle_revision: int = 0
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -545,7 +547,7 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
-    #: Applies in ``LAST_ACTIVE`` order only: a chat is settled while unpinned and no lineage activity postdates ``settled_at``. ``only`` lists by ``settled_at``, newest first.
+    #: Applies in ``LAST_ACTIVE`` order only: a chat is settled while it has a ``settled_at``, is unpinned, and no lineage activity postdates that time, which a writer that knows nothing of settling leaves in place. ``only`` lists by ``settled_at``, newest first.
     settled: SettledFilter = "include"
 
 

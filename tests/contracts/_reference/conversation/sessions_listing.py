@@ -54,6 +54,7 @@ from session_rules.legacy_local import same_owner
 
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
+from .settled import is_settled, listed_row
 
 _PREVIEW_MAX_CHARS = PREVIEW_MAX_CHARS
 # The store's reset boundaries: a child riding its parent's routing key after one is a legacy reset child.
@@ -302,6 +303,8 @@ class SessionListingMixin:
         lineage_ids = list(dict.fromkeys([*found, *chain])) if found is not None else chain
         if compact:
             record = dataclasses.replace(record, system_prompt=None, system_prompt_hash=None, git_metadata_generation=0)
+        if record.settled_at is not None and not is_settled(self._backend, scope, listed_row(self._backend, scope, row["session_id"])):
+            record = dataclasses.replace(record, settled_at=None)  # an ended mark says nothing in a list
         last_active = self._last_active(scope, surfaced)
         return SessionListEntry(
             session=record,
@@ -332,12 +335,8 @@ class SessionListingMixin:
         stamps = [stamp for sid in self._chain_members(table, row["session_id"]) if (stamp := self._last_active(scope, table[sid])) is not None]
         return max(stamps, default=None)
 
-    def _settled_matches(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: Any) -> bool:
-        if query.settled == "include":
-            return True
-        last_active = self._effective_last_active(scope, table, row) or 0.0
-        settled = row.get("settled_at") is not None and not row["pinned"] and last_active <= row["settled_at"]
-        return settled == (query.settled == "only")
+    def _settled_matches(self, scope: ProfileScope, row: dict[str, Any], query: Any) -> bool:
+        return query.settled == "include" or is_settled(self._backend, scope, row) == (query.settled == "only")
 
     def list_sessions(
         self,
@@ -363,7 +362,7 @@ class SessionListingMixin:
 
         rows = admitted(query)
         if query.order is SessionOrder.LAST_ACTIVE:
-            rows = [row for row in rows if self._chain_matches(table, row, query) and self._settled_matches(scope, table, row, query)]
+            rows = [row for row in rows if self._chain_matches(table, row, query) and self._settled_matches(scope, row, query)]
             rank = (lambda row: (row["settled_at"],)) if query.settled == "only" else (lambda row: recency_key(self._effective_last_active(scope, table, row)))
             rows.sort(key=lambda row: (*rank(row), row["started_at"], row["session_id"]), reverse=True)
         else:
@@ -445,7 +444,7 @@ class SessionListingMixin:
             row for sid, row in table.items()
             if sid not in superseded and (hidden_ok or not row["hidden"])
             and self._matches_filters(scope, table, row, query, query.exclude_children)
-            and self._settled_matches(scope, table, row, query)
+            and self._settled_matches(scope, row, query)
         ]
 
     def count_sessions(self, query: SessionCountQuery = SessionCountQuery()) -> int:

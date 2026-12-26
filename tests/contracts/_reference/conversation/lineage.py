@@ -25,6 +25,7 @@ from persistence.core.identity import MessageId
 from ..backend import InMemoryBackend, register_repository
 from .sessions import InMemorySessionRepository, blank_session_row, sync_lineage_markers
 from .sessions_listing import recency_key
+from .settled import bring_back, says_nothing
 from .transcript_store import (
     RESET_END_REASONS,
     _hashable,
@@ -323,9 +324,10 @@ class InMemoryLineageRepository:
         row.update(
             source=child.source, created_source=created, model=child.model, system_prompt=child.system_prompt,
             parent_session_id=parent["session_id"], cwd=child.cwd or parent["cwd"],
-            profile_name=child.profile_name or parent.get("profile_name") or self._backend.owner_profile, started_at=datetime.now(UTC), compression_fork=True,
+            profile_name=child.profile_name or parent.get("profile_name") or self._backend.owner_profile, started_at=datetime.now(UTC), compression_fork=continuation,
             pinned=bool(parent["pinned"]) and continuation, archived=bool(parent["archived"]) and continuation,
             auto_archived=bool(parent.get("auto_archived")) and continuation,
+            settled_at=parent["settled_at"] if continuation else None, settle_revision=parent["settle_revision"] if continuation else 0,
         )
         for name in ("git_branch", "git_repo_root", "user_id", "session_key", "chat_id", "chat_type", "thread_id", "display_name", "origin", "tool_pin"):
             row[name] = parent[name]
@@ -333,6 +335,7 @@ class InMemoryLineageRepository:
         sync_lineage_markers(row)
         return row
 
+    @says_nothing
     def publish_compression_child(self, parent_session_id: SessionId, child: CompressionChild, handoff: Sequence[NewMessage], *,
                                   compression_lock_holder: Optional[str] = None, require_compression_lease: bool = True, require_lease_refresh: bool = False,
                                   lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None,
@@ -374,6 +377,8 @@ class InMemoryLineageRepository:
                                            and row.id not in excluded
                                            and (not row.message.message_uid or row.message.message_uid not in excl_uids)])
         stamps = tuple(row_stamp(row) for row in published)
+        if "_reset_from" in (child.model_config or {}):
+            bring_back(self._backend, scope, parent_id)
         if refresh and compression_lock_holder:
             leases[parent_id] = (compression_lock_holder, expires)
         table[str(child.session_id)] = child_row

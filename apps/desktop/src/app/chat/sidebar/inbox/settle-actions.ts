@@ -21,6 +21,7 @@ import {
   holdOwners,
   type SettleMove,
   type SettleOutcome,
+  type SettlePick,
   settleSessions,
   stillStands,
   undoMoves,
@@ -31,25 +32,25 @@ import type { SettleCopy } from './settle-copy'
 
 const UNDO_MS = 8_000
 
+/** The chats that an action moved, for its Undo to take back, and no other. */
 interface Undo {
-  label: string
-  run: () => unknown
+  copy: SettleCopy
+  held: HeldOwners
+  moved: readonly SettleMove[]
   /** For the settle shortcut's undo to take as well: that one is for settles alone. */
   shortcut?: boolean
-  /** False once it has nothing left to take back, and it goes then. */
-  stands: () => boolean
 }
 
 /** Ends each Undo there is. */
 const offers = new Set<() => void>()
 
-/** Say what came of an action, with an Undo of it for eight seconds: once, whether by the notice's button or by the
- *  shortcut. What could not be done stays said after that. The Undo is the Inbox's alone, and goes when that does:
- *  no other sidebar settles anything. */
-function tell(notice: NotificationInput, undo?: Undo): void {
+/** Say what came of an action, with an Undo of it for eight seconds or until nothing is left to take back: once, whether
+ *  by the notice's button or by the shortcut. What could not be done stays said after that. The Undo is the Inbox's
+ *  alone, and goes when that does: no other sidebar settles anything. */
+function tell(notice: NotificationInput, { copy, held, moved, shortcut }: Undo): void {
   const lasting = notice.kind === 'warning'
 
-  if (!undo || !$inboxShowing.get()) {
+  if (moved.length === 0 || !$inboxShowing.get()) {
     notify({ ...notice, durationMs: lasting ? 0 : UNDO_MS })
 
     return
@@ -58,11 +59,11 @@ function tell(notice: NotificationInput, undo?: Undo): void {
   const take = () => {
     if (offers.has(end)) {
       end()
-      void undo.run()
+      void takeBack(moved, held, copy)
     }
   }
 
-  const id = notify({ ...notice, action: { label: undo.label, onClick: take }, durationMs: 0 })
+  const id = notify({ ...notice, action: { label: copy.undo, onClick: take }, durationMs: 0 })
 
   const end = () => {
     clearTimeout(timer)
@@ -77,10 +78,10 @@ function tell(notice: NotificationInput, undo?: Undo): void {
   }
 
   const timer = setTimeout(end, UNDO_MS)
-  const stopWatching = $shelvedSessions.listen(() => undo.stands() || end())
+  const stopWatching = $shelvedSessions.listen(() => stillStands(moved, held) || end())
   offers.add(end)
 
-  if (undo.shortcut) {
+  if (shortcut) {
     $lastSettleUndo.set(take)
   }
 }
@@ -147,10 +148,10 @@ const leftAlone = ({ changed, live, pinned }: SettleOutcome, copy: SettleCopy) =
 ]
 
 /** Undo a settle or a reopen. It says only what it had to leave as it is. */
-async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: SettleCopy): Promise<SettleOutcome> {
+async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: SettleCopy): Promise<void> {
   const outcome = await undoMoves(moves, held)
   const { failed } = outcome
-  const unsaved = moves.some(move => move.settledAt === null) ? copy.leftFailed : copy.reopenFailed
+  const unsaved = moves.some(move => move.settled) ? copy.reopenFailed : copy.leftFailed
   const message = sentence([...leftAlone(outcome, copy), failed.length > 0 && unsaved(failed.length)])
 
   refreshProjectsOf(outcome, held)
@@ -158,99 +159,70 @@ async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: Se
   if (message) {
     notify({ kind: failed.length > 0 ? 'error' : 'info', message })
   }
-
-  return outcome
 }
 
-/** Reopen the chats the user picked together, or one from its own row. One message says how many came back and how
- *  many did not, and its Undo settles the ones this reopened and no other. */
+/** One message says how many of the picked chats were settled or reopened and how many were not. */
+function report(
+  outcome: SettleOutcome,
+  undo: Undo,
+  done: (count: number) => string,
+  unsaved: (count: number) => string
+): void {
+  const { failed, moved } = outcome
+  const message = sentence([
+    moved.length > 0 && done(moved.length),
+    ...leftAlone(outcome, undo.copy),
+    failed.length > 0 && unsaved(failed.length)
+  ])
+
+  if (message) {
+    tell({ kind: failed.length > 0 ? 'warning' : moved.length > 0 ? 'success' : 'info', message }, undo)
+  }
+}
+
+/** Reopen the chats the user picked together, or one from its own row. */
 export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SettleOutcome> {
   const held = holdOwners()
   const outcome = await unsettleSessions(rows, held)
-  const { failed, moved } = outcome
-  const message = sentence([
-    moved.length > 0 && copy.reopenedChats(moved.length),
-    failed.length > 0 && copy.reopenFailed(failed.length)
-  ])
 
   refreshProjectsOf(outcome, held)
-
-  if (message) {
-    tell(
-      { kind: failed.length > 0 ? 'warning' : 'success', message },
-      moved.length > 0
-        ? { label: copy.undo, run: () => takeBack(moved, held, copy), stands: () => stillStands(moved, held) }
-        : undefined
-    )
-  }
+  report(outcome, { copy, held, moved: outcome.moved }, copy.reopenedChats, copy.reopenFailed)
 
   return outcome
 }
 
-/** Settle one chat the user picked. `restore`: puts back what settling took off it, such as its pin, once an Undo
- *  has reopened it. False where the chat is not settled now. */
-export async function settleChat(
-  row: SessionInfo,
-  copy: SettleCopy,
-  restore?: (chat: SessionInfo) => unknown
-): Promise<boolean> {
+/** Settle one chat the user picked. A pinned one loses its pin with that, where `unpins` says so, and has it back with
+ *  the Undo. */
+export async function settleChat(row: SessionInfo, copy: SettleCopy, pick?: SettlePick): Promise<void> {
   const held = holdOwners()
-  const outcome = await settleSessions([row], held)
-  const { failed, live, moved } = outcome
   const title = sessionTitle(row)
+  const outcome = await settleSessions([row], held, pick)
+  const { failed, live, moved } = outcome
   const left = live.length > 0 ? copy.refusedOne(title) : sentence(leftAlone(outcome, copy))
 
   if (left || failed.length > 0) {
     notify({ kind: left ? 'info' : 'error', message: left || copy.leftFailed(1) })
-
-    return false
   }
 
   refreshProjectsOf(outcome, held)
 
   if (moved.length > 0) {
-    const undo = async () => {
-      const { moved: reopened } = await takeBack(moved, held, copy)
-      held.named(reopened.map(move => move.row)).forEach(chat => restore?.(chat))
-    }
-
-    tell(
-      { kind: 'success', message: copy.settledOne(title) },
-      { label: copy.undo, run: undo, shortcut: true, stands: () => stillStands(moved, held) }
-    )
+    tell({ kind: 'success', message: copy.settledOne(title) }, { copy, held, moved, shortcut: true })
   }
-
-  return true
 }
 
 /** Settle the chats the user picked together. A pinned one (`pinned` set on its row), and one that is
- *  running or waiting on the user, is left alone. One message says how many were settled and how many
- *  were not, and its Undo reopens the ones this settled and no other. */
-export async function settleChats(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SettleOutcome> {
+ *  running or waiting on the user, is left alone. */
+export async function settleChats(
+  rows: readonly SessionInfo[],
+  copy: SettleCopy,
+  inProject = false
+): Promise<SettleOutcome> {
   const held = holdOwners()
-  const outcome = await settleSessions(rows, held)
-  const { failed, moved } = outcome
-  const message = sentence([
-    moved.length > 0 && copy.settledChats(moved.length),
-    ...leftAlone(outcome, copy),
-    failed.length > 0 && copy.leftFailed(failed.length)
-  ])
+  const outcome = await settleSessions(rows, held, { inProject })
 
   refreshProjectsOf(outcome, held)
-
-  if (message) {
-    tell(
-      { kind: failed.length > 0 ? 'warning' : moved.length > 0 ? 'success' : 'info', message },
-      moved.length > 0
-        ? {
-            label: copy.undo,
-            run: () => takeBack(moved, held, copy),
-            shortcut: true,
-            stands: () => stillStands(moved, held)
-          }
-        : undefined
-    )
-  }
+  report(outcome, { copy, held, moved: outcome.moved, shortcut: true }, copy.settledChats, copy.leftFailed)
 
   return outcome
 }

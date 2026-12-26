@@ -782,6 +782,27 @@ def test_paged_project_reads_leave_out_settled_chats_only_when_asked(monkeypatch
         assert ids == active
 
 
+def test_project_rows_count_the_turns_of_their_chats(monkeypatch, tmp_path):
+    """A chat of a project's page is settled as far as its row counts, as one of the session list is: without the
+    count, a chat that ran since the page was read would be settled all the same."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "repo"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Settle", "folders": [str(repo_dir)]})["project"]["id"]
+        _seed_chats(home, 1, cwd=str(repo_dir), project_id=pid, git_repo_root=str(repo_dir))
+        with open_persistence(profile_scope(home=home)) as db:
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET runtime_revision=7, runtime_generation=3"))
+
+        node = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25})["project"]
+        rows = [s for r in node["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert [(row["runtime_revision"], row["runtime_generation"]) for row in rows] == [(7, 3)]
+
+
 @pytest.mark.parametrize(("first", "then", "older"), [
     ("include", "exclude", ["c-001"]), ("exclude", "include", ["c-001", "c-000"]), (None, "exclude", ["c-001"])])
 def test_a_cursor_answers_for_the_settled_filter_it_is_sent_with(monkeypatch, tmp_path, first, then, older):

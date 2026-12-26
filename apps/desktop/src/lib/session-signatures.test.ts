@@ -65,7 +65,8 @@ describe('sameCronSignature', () => {
   // Settling a quiet chat, and taking that back, moves nothing else on the row either.
   it.each([
     ['reopened', { settled_at: 90 }, { settled_at: null }],
-    ['settled anew', { settled_at: 90 }, { settled_at: 95 }]
+    ['settled anew', { settled_at: 90 }, { settled_at: 95 }],
+    ['settled anew at once', { settle_revision: 1, settled_at: 90 }, { settle_revision: 3, settled_at: 90 }]
   ])('is false when only the settle mark changed: %s', (_label, before, after) => {
     expect(sameCronSignature([session('a', 't', before)], [session('a', 't', after)])).toBe(false)
     expect(sameCronSignature([session('a', 't', after)], [session('a', 't', { ...after })])).toBe(true)

@@ -52,6 +52,7 @@ from .._lease_fence import _lease_rows, lease_guarded
 from .._lineage_intent import continues_compression, direct_lineage_kind, pinned_tail
 from ..backend import InMemoryBackend, register_repository
 from ..conversation import _turn_policy as policy
+from ..conversation.settled import align_mark, is_settled, listed_row
 from ..conversation.transcript_store import _messages_namespace, _Transcript, insert_rows, newest_transcript_timestamp
 from .state_meta import state_meta_table
 
@@ -483,11 +484,17 @@ class InMemoryMaintenance:
         view = TranscriptView.ALL if include_inactive else (TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE)
         return self._backend.messages.read_transcript(session_id, TranscriptRead(view=view))
 
+    def _without_ended_mark(self, record: SessionRecord) -> SessionRecord:
+        """The record for a copy that leaves the store: a settle mark that has ended stays behind."""
+        if record.settled_at is None or is_settled(self._backend, self._scope, listed_row(self._backend, self._scope, record.session_id)):
+            return record
+        return dataclasses.replace(record, settled_at=None)
+
     def export_session(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionExport]:
         record = self._backend.sessions.get(session_id)
         if record is None:
             return None
-        return SessionExport(session=_export_row(record), messages=self._messages(session_id, include_compacted, include_inactive))
+        return SessionExport(session=_export_row(self._without_ended_mark(record)), messages=self._messages(session_id, include_compacted, include_inactive))
 
     def export_session_lineage(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionLineageExport]:
         segments = tuple(
@@ -503,7 +510,7 @@ class InMemoryMaintenance:
         rows = [row for row in self._rows().values() if not source or row["source"] == source]
         ranked = sorted(((self._recency(row), row) for row in rows), key=lambda pair: (pair[0], pair[1]["started_at"], pair[1]["session_id"]), reverse=True)[:100000]
         return tuple(
-            SessionExport(session=_export_row(self._record(row), last_active=last_active), messages=self._messages(SessionId(row["session_id"]), include_compacted, include_inactive))
+            SessionExport(session=_export_row(self._without_ended_mark(self._record(row)), last_active=last_active), messages=self._messages(SessionId(row["session_id"]), include_compacted, include_inactive))
             for last_active, row in ranked
         )
 
@@ -548,7 +555,7 @@ class InMemoryMaintenance:
             source=str(raw.get("source") or "import"), system_prompt=raw.get("system_prompt"),
             started_at=datetime.fromtimestamp(time.time() if started is None else started, UTC),
             ended_at=None if ended is None else datetime.fromtimestamp(ended, UTC), parent_session_id=None, project_id=project_id,
-            settled_at=_finite_or_none(raw.get("settled_at")),
+            settled_at=_finite_or_none(raw.get("settled_at")), settle_revision=_coerce_or(raw.get("settle_revision"), int, 0),
             **{column: raw.get(column) for column in _IMPORT_PASSTHROUGH}, **flags,
         )
         tables["sessions"][session_id] = row
@@ -608,6 +615,8 @@ class InMemoryMaintenance:
                     parent_updates.append((session_id, parent_id))
                 imported.append(SessionId(session_id))
             detached = self._attach_parents(staged.scope["sessions"], parent_updates)
+        for session_id in imported:
+            align_mark(self._backend, self._scope, session_id)
         return ImportResult(ok=True, imported=len(imported), skipped=len(skipped), detached=detached, imported_ids=tuple(imported), skipped_ids=tuple(skipped))
 
     # ── foreign import ────────────────────────────────────────────────────

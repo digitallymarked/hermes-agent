@@ -49,6 +49,9 @@ export function searchResultToSession(result: SessionSearchResult): SessionInfo 
           parent_session_id: result.parent_session_id,
           pinned: result.pinned,
           project_id: result.project_id,
+          runtime_generation: result.runtime_generation,
+          runtime_revision: result.runtime_revision,
+          settle_revision: result.settle_revision,
           settled_at: result.settled_at
         })
   }
