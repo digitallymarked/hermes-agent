@@ -2911,7 +2911,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/ProjectIdParams"
+            "$ref": "#/components/schemas/ProjectsDeleteParams"
           }
         }
       ],
@@ -2973,6 +2973,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ProjectResult"
+        }
+      }
+    },
+    {
+      "name": "projects.leave",
+      "summary": "Take a project from the calling profile alone, whoever else has it; its last agent is refused (5064).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectIdParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsPayload"
         }
       }
     },
@@ -37265,6 +37283,47 @@
           "name"
         ],
         "title": "ProjectsCreateParams",
+        "type": "object"
+      },
+      "ProjectsDeleteParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "agents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agents"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ProjectsDeleteParams",
         "type": "object"
       },
       "ProjectsDiscoverReposParams": {

@@ -2904,6 +2904,11 @@ export interface ProjectsArchiveParams {
   id: string
   restore?: boolean
 }
+export interface ProjectsDeleteParams {
+  profile?: string | null
+  id: string
+  agents?: string[] | null
+}
 /** The full set of agents (profiles) the project should be shared with; never empty. */
 export interface ProjectsSetAgentsParams {
   profile?: string | null
@@ -7501,13 +7506,15 @@ export interface RpcMethods {
   /** Create a project from a name + folders; duplicate primary paths are refused (5063). */
   'projects.create': { params: ProjectsCreateParams; result: OptionalProjectResult }
   /** Delete a project and its folders; answers the full listing. */
-  'projects.delete': { params: ProjectIdParams; result: ProjectsPayload }
+  'projects.delete': { params: ProjectsDeleteParams; result: ProjectsPayload }
   /** Repos for the desktop overview: scanned-from-disk (cached) ∪ session-derived. */
   'projects.discover_repos': { params: ProjectsDiscoverReposParams; result: ProjectsDiscoverReposResult }
   /** Which project (if any) owns a directory, plus the resolved cwd and its git branch. */
   'projects.for_cwd': { params: ProjectsForCwdParams; result: ProjectsForCwdResult }
   /** One stored project with its folders. */
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
+  /** Take a project from the calling profile alone, whoever else has it; its last agent is refused (5064). */
+  'projects.leave': { params: ProjectIdParams; result: ProjectsPayload }
   /** Every project of the profile (archived included) plus which one is active. */
   'projects.list': { params: ProfileParams; result: ProjectsPayload }
   /** Fully hydrated lanes for one project, from the same grouping as projects.tree. */
@@ -7896,6 +7903,7 @@ export const RPC_METHODS = [
   'projects.discover_repos',
   'projects.for_cwd',
   'projects.get',
+  'projects.leave',
   'projects.list',
   'projects.project_sessions',
   'projects.record_repos',

@@ -18,6 +18,7 @@ it('settles or reopens a chat unless it is unsent, archived, one of two with its
 
   expect(canSettle(makeSessionInfo(), can)).toBe(true)
   expect(canSettle(makeSessionInfo({ provisional: true }), can)).toBe(false)
+  expect(canSettle(makeSessionInfo(), { ...can, state: 'draft' })).toBe(false)
   expect(canSettle(makeSessionInfo({ archived: true }), can)).toBe(false)
   expect(canSettle(makeSessionInfo(), { ...can, ambiguous: true })).toBe(false)
   expect(canSettle(makeSessionInfo(), { ...can, settles: false })).toBe(false)

@@ -27,6 +27,8 @@ export function InboxProjectHeader(props: InboxProjectHeaderProps) {
   const { dialogs, menu, nameField, stripRef } = useProjectMenu({ copies: shown.copies, listRef, sidebar })
   const [{ project }] = shown.copies
   const count = Math.max(shown.total, loaded.filter(row => !row.provisional).length)
+  // It says how many there are, not how many of them are here.
+  const counted = !waiting && !shown.partial && (count > 0 || !unsure)
 
   return (
     <section
@@ -45,7 +47,7 @@ export function InboxProjectHeader(props: InboxProjectHeaderProps) {
       {nameField || (
         <>
           <span className="portal-project-name">{project.name}</span>
-          {!waiting && (count > 0 || !unsure) && <span className="portal-project-count">{count}</span>}
+          {counted && <span className="portal-project-count">{count}</span>}
           <div className="portal-inbox-project-actions">
             {menu}
             <Tip label={copy.allChats}>

@@ -35,20 +35,19 @@ export function useInboxScope(sidebar: InboxSidebarLists, shown: ReturnType<type
   const resting = !searching && !sidebar.showArchived
   const paged = resting ? shown : null
   const opening = Boolean(paged?.opening)
-  const failed = Boolean(paged?.failed)
   // The settled chats are on the shelf, or past what that has read.
   const shelved = resting && !filtering && (settled.some(inScope) || settledHasMore)
 
   return {
     ambiguousIds,
-    /** The project's chats could not be read. */
-    failed,
+    /** The project's chats could not all be read. */
+    failed: Boolean(paged?.failed),
     inScope,
     keys,
     projects,
     searching,
     /** An empty list does not mean that there is nothing. */
-    unsure: sidebar.loading || opening || failed || shelved,
+    unsure: sidebar.loading || opening || Boolean(paged?.partial) || shelved,
     /** No chat of the project is here to show until its first page is in. */
     waiting: opening && !rows.some(inScope)
   }

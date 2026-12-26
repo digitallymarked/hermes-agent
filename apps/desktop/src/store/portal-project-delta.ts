@@ -1,6 +1,8 @@
 /** In-place single-row delta patchers for `$portalProjectSessions` (HADESK-357),
  *  kept out of `portal-projects.ts` so steady-state S5 deltas stay separate from
  *  project CRUD and paging state. */
+import { atom } from 'nanostores'
+
 import type { SessionInfo } from '@/hermes'
 import { isMessagingSource } from '@/lib/session-source'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -544,6 +546,19 @@ export const portalSettleEpoch = (owner: AgentSidebarOwner): number => settles.g
 export function voidPortalProjectReads(rows: readonly SessionInfo[]): void {
   for (const row of rows) {
     settles.set(agentSidebarKey(ownerOf(row)), portalSettleEpoch(ownerOf(row)) + 1)
+  }
+}
+
+/** The agents whose gateway did not list their projects when it was last asked (`agentSidebarKey`): which ones they have
+ *  is known from others alone. */
+export const $agentsNotListed = atom<ReadonlySet<string>>(new Set())
+
+export function notePortalProjectsListed(owner: AgentSidebarOwner, listed: boolean): void {
+  const key = agentSidebarKey(owner)
+  const agents = $agentsNotListed.get()
+
+  if (agents.has(key) === listed) {
+    $agentsNotListed.set(new Set(listed ? [...agents].filter(one => one !== key) : [...agents, key]))
   }
 }
 

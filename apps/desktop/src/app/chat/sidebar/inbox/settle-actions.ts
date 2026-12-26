@@ -2,7 +2,13 @@ import type { SessionInfo } from '@/hermes'
 import { sessionTitle } from '@/lib/chat-runtime'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $inboxShowing } from '@/store/chat-inbox'
-import { dismissNotification, type NotificationInput, notify, retireNotificationAction } from '@/store/notifications'
+import {
+  $notifications,
+  dismissNotification,
+  type NotificationInput,
+  notify,
+  retireNotificationAction
+} from '@/store/notifications'
 import {
   $portalAgentProjects,
   $portalProjectSessions,
@@ -41,56 +47,84 @@ interface Undo {
   shortcut?: boolean
 }
 
-/** Ends each Undo there is. */
-const offers = new Set<() => void>()
+const cardOf = (id: null | string) => $notifications.get().find(card => card.id === id)
 
-/** Say what came of an action, with an Undo of it for eight seconds or until nothing is left to take back: once, whether
- *  by the notice's button or by the shortcut. What could not be done stays said after that. The Undo is the Inbox's
- *  alone, and goes when that does: no other sidebar settles anything. */
+/** The card of the last notice that goes by itself. */
+let passing: null | string = null
+
+/** Say something that goes by itself, on that card where it is still up: the stack keeps the card in front that was there
+ *  first, and a new one would wait behind it. The words it has already get a new card, or nothing would seem to have
+ *  happened. */
+function mention(notice: NotificationInput): string {
+  const card = cardOf(passing)
+
+  // The last action's Undo does not go for one that did nothing.
+  if (card?.action && !notice.action) {
+    return notify(notice)
+  }
+
+  const repeated = card?.message === notice.message
+
+  if (card && repeated) {
+    dismissNotification(card.id)
+  }
+
+  passing = notify({ ...notice, id: repeated ? undefined : card?.id })
+
+  return passing
+}
+
+/** Ends the one Undo there is, the last action's. */
+let endUndo: (() => void) | null = null
+
+/** Say what came of an action, with an Undo of it for eight seconds, or until the next action or until nothing is left to
+ *  take back: once, whether by the notice's button or by the shortcut. What could not be done stays said after that. The
+ *  Undo is the Inbox's alone, and goes when that does: no other sidebar settles anything. */
 function tell(notice: NotificationInput, { copy, held, moved, shortcut }: Undo): void {
   const lasting = notice.kind === 'warning'
+  const say = lasting ? notify : mention
 
   if (moved.length === 0 || !$inboxShowing.get()) {
-    notify({ ...notice, durationMs: lasting ? 0 : UNDO_MS })
+    say({ ...notice, durationMs: lasting ? 0 : UNDO_MS })
 
     return
   }
 
   const take = () => {
-    if (offers.has(end)) {
+    if (endUndo === end) {
       end()
       void takeBack(moved, held, copy)
     }
   }
 
-  const id = notify({ ...notice, action: { label: copy.undo, onClick: take }, durationMs: 0 })
+  const id = say({ ...notice, action: { label: copy.undo, onClick: take }, durationMs: 0 })
 
   const end = () => {
     clearTimeout(timer)
     stopWatching()
-    offers.delete(end)
+    endUndo = null
 
     if ($lastSettleUndo.get() === take) {
       $lastSettleUndo.set(null)
     }
 
-    ;(lasting ? retireNotificationAction : dismissNotification)(id)
+    // The card can be the next action's by now.
+    if (cardOf(id)?.action?.onClick === take) {
+      ;(lasting ? retireNotificationAction : dismissNotification)(id)
+    }
   }
 
   const timer = setTimeout(end, UNDO_MS)
   const stopWatching = $shelvedSessions.listen(() => stillStands(moved, held) || end())
-  offers.add(end)
+  endUndo?.()
+  endUndo = end
 
   if (shortcut) {
     $lastSettleUndo.set(take)
   }
 }
 
-$inboxShowing.listen(showing => {
-  if (!showing) {
-    offers.forEach(end => end())
-  }
-})
+$inboxShowing.listen(showing => showing || endUndo?.())
 
 /** Take back the last settle this window made; false when there is none left to take back. */
 export function undoLastSettle(): boolean {
@@ -156,8 +190,10 @@ async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: Se
 
   refreshProjectsOf(outcome, held)
 
-  if (message) {
-    notify({ kind: failed.length > 0 ? 'error' : 'info', message })
+  if (failed.length > 0) {
+    notify({ kind: 'error', message })
+  } else if (message) {
+    mention({ message })
   }
 }
 
@@ -200,8 +236,10 @@ export async function settleChat(row: SessionInfo, copy: SettleCopy, pick?: Sett
   const { failed, live, moved } = outcome
   const left = live.length > 0 ? copy.refusedOne(title) : sentence(leftAlone(outcome, copy))
 
-  if (left || failed.length > 0) {
-    notify({ kind: left ? 'info' : 'error', message: left || copy.leftFailed(1) })
+  if (left) {
+    mention({ message: left })
+  } else if (failed.length > 0) {
+    notify({ kind: 'error', message: copy.leftFailed(1) })
   }
 
   refreshProjectsOf(outcome, held)

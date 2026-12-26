@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { $inboxTurns, isUnderWay } from '@/store/inbox-turns'
 import { notifyError } from '@/store/notifications'
-import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $sessionDotStateById, rowDotState } from '@/store/session-dot-state'
 import { $settlingOwners, settledKey, settlesFor } from '@/store/session-settled'
 
 import { sessionRowKey } from '../simplified-session-identity'
@@ -77,7 +77,11 @@ export function useInboxSelection({
   const focusing = useRef(0)
 
   const able = (row: SessionInfo) =>
-    canSettle(row, { ambiguous: ambiguousIds.has(row.id), settles: settlesFor(settlingOwners, row) })
+    canSettle(row, {
+      ambiguous: ambiguousIds.has(row.id),
+      settles: settlesFor(settlingOwners, row),
+      state: rowDotState(row, dots)
+    })
 
   const listed = rows.map(row => {
     const key = sessionRowKey(row)

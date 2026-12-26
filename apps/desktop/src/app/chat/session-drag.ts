@@ -66,6 +66,7 @@ import { $portalShell } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
 import { type SessionDragPayload, sessionInlineRef, sessionLabel } from './composer/inline-refs'
+import { canMoveIntoMain } from './reuse-draft-tab'
 import { NO_PROJECT_ID } from './sidebar/projects/workspace-groups'
 import { tileZoneHost } from './tile-zone-host'
 
@@ -381,7 +382,7 @@ export function startSessionDrag(
         // minted — that would pull the chat straight back and read as a dead
         // drop.
         if (fromMain && $sessionTiles.get().some(t => t.storedSessionId === payload.id)) {
-          const next = tabsHidden ? null : nextSessionTileForWorkspace()
+          const next = tabsHidden ? null : nextSessionTileForWorkspace(canMoveIntoMain)
 
           if (next && next !== payload.id) {
             closeTreePane('workspace')

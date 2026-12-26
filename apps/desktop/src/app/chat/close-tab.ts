@@ -20,6 +20,8 @@ import {
   runtimeSessionOwner
 } from '@/store/session-states'
 
+import { canMoveIntoMain } from './reuse-draft-tab'
+
 export type LoadPromotedSession = (storedSessionId: string, ownerRoute?: SessionOwnerRoute) => void
 
 function promotedTileOwnerRoute(storedSessionId: string): SessionOwnerRoute | undefined {
@@ -64,7 +66,7 @@ export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession
   // Order matters — close the tile FIRST so the selection homes to the
   // workspace instead of re-fronting the tile.
   if (loadSessionIntoWorkspace && !tabsHidden) {
-    const next = beside ?? nextSessionTileForWorkspace()
+    const next = beside ?? nextSessionTileForWorkspace(canMoveIntoMain)
 
     if (next) {
       const ownerRoute = promotedTileOwnerRoute(next)

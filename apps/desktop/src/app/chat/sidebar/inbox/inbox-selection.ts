@@ -4,14 +4,16 @@
  */
 import { atom } from 'nanostores'
 
+import type { SessionDotState } from '@/store/session-dot-state'
 import type { SessionInfo } from '@/types/hermes'
 
 /** Whether a chat can be settled or reopened at all, be it by its own row, by the shortcut or picked with others.
- *  `ambiguous`: two owners list one under its id, so no action can name it. `settles`: its gateway can. */
+ *  `ambiguous`: two owners list one under its id, so no action can name it. `settles`: its gateway can. `state`: by its
+ *  dot, a draft was never sent, and no gateway has it yet, whatever row it has here. */
 export const canSettle = (
   row: Pick<SessionInfo, 'archived' | 'provisional'>,
-  { ambiguous, settles }: { ambiguous: boolean; settles: boolean }
-): boolean => settles && !ambiguous && !row.archived && !row.provisional
+  { ambiguous, settles, state }: { ambiguous: boolean; settles: boolean; state?: SessionDotState }
+): boolean => settles && !ambiguous && state !== 'draft' && !row.archived && !row.provisional
 
 /** What a chat is picked for: an open one to settle, a settled one to reopen. */
 export type PickKind = 'open' | 'settled'

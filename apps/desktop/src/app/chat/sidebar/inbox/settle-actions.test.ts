@@ -175,19 +175,22 @@ it('a batch under way when the gateway is switched in Settings has nothing more 
 describe('with the Inbox off', () => {
   it('nothing on screen or by shortcut still takes a settle or a reopen back, and turning it on brings none of it again', async () => {
     server.change('telegram-chat', { settledAt: NOW })
-    await settleChat(desktopChat, copy)
-    await reopenPicked([asListed(telegramChat)], copy)
-    expect($notifications.get().map(shown => shown.action?.label)).toEqual(['Undo', 'Undo'])
-    const sent = server.writes.length
 
-    for (const on of [false, true]) {
-      setInboxSidebar(on)
-      expect($notifications.get()).toEqual([])
-      expect(undoLastSettle()).toBe(false)
-      expect($settledSessions.get()).toEqual([])
+    for (const act of [() => settleChat(desktopChat, copy), () => reopenPicked([asListed(telegramChat)], copy)]) {
+      setInboxSidebar(true)
+      await act()
+      expect($notifications.get().map(shown => shown.action?.label)).toEqual(['Undo'])
+      const sent = server.writes.length
+
+      for (const on of [false, true]) {
+        setInboxSidebar(on)
+        expect($notifications.get()).toEqual([])
+        expect(undoLastSettle()).toBe(false)
+        expect($settledSessions.get()).toEqual([])
+      }
+
+      expect(server.writes).toHaveLength(sent)
     }
-
-    expect(server.writes).toHaveLength(sent)
   })
 
   it('a settle that was under way says how it went, with no way to take it back', async () => {
@@ -227,14 +230,37 @@ describe('the Undo of what was picked', () => {
     expect(undoLastSettle()).toBe(false)
   })
 
-  it('of one action leaves that of another on offer', async () => {
+  it('gives its place to that of the next action, which button and shortcut take then, and does not come back', async () => {
     await settleChats([picked[0]], copy)
-    await settleChats([picked[1]], copy)
+    const [{ action, id }] = $notifications.get()
+    await settleChats(picked.slice(1), copy)
+    expect($notifications.get().map(shown => [shown.id, shown.message])).toEqual([[id, 'Settled 2 chats.']])
+
+    action!.onClick()
     expect(undoLastSettle()).toBe(true)
     await vi.waitFor(() => expect(settledNow()).toEqual(['a']))
+    expect(messages()).toEqual([])
+    expect(undoLastSettle()).toBe(false)
+  })
 
+  it('is on a new card where the next action says the same, or nothing would seem to have happened', async () => {
+    await settleChats([picked[0]], copy)
+    const [{ id }] = $notifications.get()
+    await settleChats([picked[1]], copy)
     expect(messages()).toEqual(['Settled 1 chat.'])
-    press()
+    expect($notifications.get()[0].id).not.toBe(id)
+  })
+
+  it('stays through an action that left all as it was, and says so beside it', async () => {
+    await settleChats([picked[0]], copy)
+    publishSessionState('runtime-b', { ...createClientSessionState('b'), busy: true })
+    await settleChat(picked[1], copy)
+
+    expect($notifications.get().map(shown => [shown.message, shown.action?.label])).toEqual([
+      ['“b” is still running or waiting for you.', undefined],
+      ['Settled 1 chat.', 'Undo']
+    ])
+    expect(undoLastSettle()).toBe(true)
     await vi.waitFor(() => expect(settledNow()).toEqual([]))
   })
 
@@ -337,12 +363,11 @@ describe('reopening the picked chats', () => {
 
   it('Undo leaves open a chat that was settled and reopened anew since, though no time has passed', async () => {
     await reopenPicked(picked.slice(0, 2), copy)
-    const undoFirst = $notifications.get()[0].action!.onClick
-    await settleChats([asListed(picked[0])], copy)
-    await reopenPicked([asListed(picked[0])], copy)
+    server.change('a', { settledAt: NOW })
+    server.change('a', { settledAt: null })
 
-    undoFirst()
-    await vi.waitFor(() => expect(messages()).toContain('1 changed since, left as is.'))
+    press()
+    await vi.waitFor(() => expect(messages()).toEqual(['1 changed since, left as is.']))
     expect(settledNow()).toEqual(['b', 'c'])
   })
 
@@ -362,49 +387,52 @@ describe('reopening the picked chats', () => {
 
 describe('an Undo with nothing left to take back', () => {
   const picked = ['a', 'b', 'c'].map(id => chat(id))
-  const reopen = (...rows: Chat[]) => reopenPicked(rows.map(asListed), copy)
+  /** Meanwhile these chats came to this, and the sidebar reads that. */
+  const meanwhile = (changed: string[], to: Parameters<typeof server.change>[1]) => {
+    changed.forEach(id => server.change(id, to))
+    $sessions.set(listed())
+  }
 
-  beforeEach(() => void (chats = picked))
+  beforeEach(() => {
+    chats = picked
+    $sessions.set(picked)
+  })
 
-  it('goes, and its shortcut with it, once the chats it settled are open again, all of them', async () => {
+  it('goes, and its shortcut with it, once the chats it settled have come back by themselves, all of them', async () => {
     await settleChats(picked, copy)
-    await reopen(picked[0], picked[1])
-    expect(messages()).toEqual(['Reopened 2 chats.', 'Settled 3 chats.'])
+    meanwhile(['a', 'b'], { generation: 1 })
+    expect(messages()).toEqual(['Settled 3 chats.'])
 
-    await reopen(picked[2])
-    expect(messages()).toEqual(['Reopened 1 chat.', 'Reopened 2 chats.'])
-    expect(undoLastSettle()).toBe(false)
-  })
-
-  it('goes once the chats it reopened are settled again', async () => {
-    picked.forEach(row => server.change(row.id, { settledAt: NOW - 200 }))
-    await reopen(...picked)
-    await settleChats(picked.slice(1), copy)
-    expect(messages()).toEqual(['Settled 2 chats.', 'Reopened 3 chats.'])
-
-    await settleChat(picked[0], copy)
-    expect(messages()).toEqual(['Settled “a”.', 'Settled 2 chats.'])
-  })
-
-  it('goes where the chat came back by itself', async () => {
-    $sessions.set([picked[0]])
-    await settleChat(picked[0], copy)
-    server.change('a', { generation: 1 })
-    $sessions.set([asListed(picked[0])])
-
+    meanwhile(['c'], { generation: 1 })
     expect(messages()).toEqual([])
     expect(undoLastSettle()).toBe(false)
   })
 
-  it('leaves what it said of a chat that could not be settled', async () => {
-    refused = ['c']
-    await settleChats(picked, copy)
-    await reopen(picked[0], picked[1])
+  it('goes once the chats it reopened are settled again in another window', async () => {
+    meanwhile(['a', 'b', 'c'], { settledAt: NOW - 200 })
+    await reopenPicked(listed(), copy)
+    meanwhile(['b', 'c'], { settledAt: NOW })
+    expect(messages()).toEqual(['Reopened 3 chats.'])
 
-    expect($notifications.get().map(shown => [shown.message, shown.action?.label])).toEqual([
-      ['Reopened 2 chats.', 'Undo'],
-      ['Settled 2 chats. 1 could not be settled. Try again.', undefined]
+    meanwhile(['a'], { settledAt: NOW })
+    expect(messages()).toEqual([])
+  })
+
+  it('leaves what it said of a chat that could not be settled, as the next action’s does', async () => {
+    refused = ['c']
+    await settleChats([picked[0], picked[2]], copy)
+    const failed = 'Settled 1 chat. 1 could not be settled. Try again.'
+    const shown = () => $notifications.get().map(({ action, message }) => [message, action?.label])
+    expect(shown()).toEqual([[failed, 'Undo']])
+
+    await settleChats([picked[1]], copy)
+    expect(shown()).toEqual([
+      ['Settled 1 chat.', 'Undo'],
+      [failed, undefined]
     ])
+
+    meanwhile(['b'], { generation: 1 })
+    expect(shown()).toEqual([[failed, undefined]])
   })
 
   it('stays where the chats are on a connection that is not the active one', async () => {

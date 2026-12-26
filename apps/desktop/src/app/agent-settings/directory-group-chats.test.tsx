@@ -16,7 +16,8 @@ import { queryClient } from '@/lib/query-client'
 import {
   $canonicalGroupBindings,
   $disbandedGatewayRooms,
-  $roomMenuAction
+  $roomMenuAction,
+  refreshGatewayGroupRooms
 } from '@/plugins/hermes-bots/canonical-group-registry'
 import { $groupChats } from '@/plugins/hermes-bots/group-chat'
 import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
@@ -289,8 +290,14 @@ it('says a failed read failed, and lists them once a retry is answered', async (
   expect(await within(groups).findByText(copy.groupChatsFailed)).toBeTruthy()
   expect(within(groups).queryByText(b.canonical.emptyGroups)).toBeNull()
 
-  answerWith(room('Launch crew'))
+  let answer: (page: unknown) => void = () => undefined
+  requestProfile.mockImplementation(() => new Promise(resolve => (answer = resolve)))
   fireEvent.click(within(groups).getByRole('button', { name: en.common.retry }))
+  await act(() => new Promise(resolve => setTimeout(resolve)))
+  expect(within(groups).queryByText(b.canonical.emptyGroups)).toBeNull()
+  expect(within(groups).getByText(copy.groupChatsFailed)).toBeTruthy()
+
+  await act(async () => answer({ next_offset: null, rooms: [room('Launch crew')], unread_profiles: [] }))
   expect(await within(groups).findByRole('button', { name: 'Launch crew' })).toBeTruthy()
   expect(within(groups).queryByText(copy.groupChatsFailed)).toBeNull()
 })
@@ -306,6 +313,55 @@ it('says so when one agent’s group chats could not be read, and lists the rest
   fireEvent.click(within(groups).getByRole('button', { name: en.common.retry }))
   expect(await within(groups).findByRole('button', { name: 'Launch crew' })).toBeTruthy()
   expect(within(groups).getByText(copy.groupChatsFailed)).toBeTruthy()
+})
+
+/** The gateway gives no list of every agent's group chats, but answers with the active agent's own. */
+const failHostWide = (error: Error, ...rooms: ReturnType<typeof room>[]) =>
+  requestProfile.mockImplementation(async (_route, method) => {
+    if (method === 'groups.list_all') {
+      throw error
+    }
+
+    return { next_offset: null, rooms }
+  })
+
+it('takes the active agent’s list for no more than that while everyone’s fails, and keeps those it knows', async () => {
+  failHostWide(new Error('timed out'))
+  mount()
+  const groups = await section()
+  expect(await within(groups).findByText(copy.groupChatsFailed)).toBeTruthy()
+  expect(within(groups).queryByText(b.canonical.emptyGroups)).toBeNull()
+
+  answerWith(room('Launch crew'), { ...room('Field notes'), profile: 'ops' })
+  fireEvent.click(within(groups).getByRole('button', { name: en.common.retry }))
+  const known = () => ['Launch crew', 'Field notes'].map(name => within(groups).queryByRole('button', { name }))
+  await waitFor(() => expect(known()).not.toContain(null))
+  expect(within(groups).queryByRole('alert')).toBeNull()
+
+  // Later both reads fail, or this one alone.
+  for (const fail of [
+    () => requestProfile.mockRejectedValue(new Error('offline')),
+    () => failHostWide(new Error('timed out'), room('Launch crew'))
+  ]) {
+    answerWith(room('Launch crew'), { ...room('Field notes'), profile: 'ops' })
+    await act(async () => refreshGatewayGroupRooms())
+    await waitFor(() => expect(within(groups).queryByRole('alert')).toBeNull())
+    fail()
+    await act(async () => refreshGatewayGroupRooms())
+    expect(await within(groups).findByText(copy.groupChatsFailed)).toBeTruthy()
+    expect(known()).not.toContain(null)
+  }
+})
+
+it.each([
+  ['predates the list of everyone’s', Object.assign(new Error('unknown method: groups.list_all'), { code: -32601 })],
+  ['has that for no connection to one agent', Object.assign(new Error('permission_denied'), { code: 4001 })]
+])('goes by the active agent’s list, and says no more of it, at a gateway that %s', async (_case, error) => {
+  failHostWide(error)
+  mount()
+  const groups = await section()
+  expect(await within(groups).findByText(b.canonical.emptyGroups)).toBeTruthy()
+  expect(within(groups).queryByRole('alert')).toBeNull()
 })
 
 it('searches agents and group chats together once either list outgrows a glance', async () => {

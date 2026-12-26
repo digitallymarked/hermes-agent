@@ -3,7 +3,7 @@ import { type ReactNode, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeWorkspaceTab } from '@/app/chat/close-tab'
-import { mainHasUnsentText, tileHasUnsentText } from '@/app/chat/reuse-draft-tab'
+import { canMoveIntoMain, mainHasUnsentText, tileHasUnsentText } from '@/app/chat/reuse-draft-tab'
 import { useInboxCopy } from '@/app/chat/sidebar/inbox/inbox-copy'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { hidesChatTabs, type OpenSessionNavigate, opensOneChat, promoteSessionToMain } from '@/app/open-session'
@@ -85,8 +85,8 @@ export function usePortalConversation(paneId: string) {
   return portal && isConversationPane(paneId) && (paneId !== 'workspace' || !page)
 }
 
-const tileIdOf = (paneId: string): null | string =>
-  paneId.startsWith(TILE_PANE_PREFIX) ? paneId.slice(TILE_PANE_PREFIX.length) : null
+const tileOf = (paneId: string) =>
+  $sessionTiles.get().find(tile => paneId === `${TILE_PANE_PREFIX}${tile.storedSessionId}`)
 
 const groupOf = (paneId: string): GroupNode | null => {
   const tree = $layoutTree.get()
@@ -94,34 +94,31 @@ const groupOf = (paneId: string): GroupNode | null => {
   return tree && findGroupOfPane(tree, paneId)
 }
 
-const hasUnsentText = (tileId: string): boolean =>
-  $sessionTiles.get().some(tile => tile.storedSessionId === tileId && tileHasUnsentText(tile))
-
 /** With one chat open at a time (`opensOneChat`) no tab would show these chats in the other pane, so they close. A turn
  *  of theirs goes on, as of any chat that is left. One that was never sent stays open with what was typed in it, as
  *  where another chat takes its tab's place (`keepSessionTab`): that tab is its only row in the list. */
 function closeChats(paneIds: readonly string[]) {
   for (const paneId of paneIds) {
-    const tileId = tileIdOf(paneId)
+    const tile = tileOf(paneId)
 
-    if (tileId && !hasUnsentText(tileId)) {
-      closeSessionTile(tileId)
-    } else if (!tileId && paneId !== 'workspace' && isConversationPane(paneId)) {
+    if (tile && !tileHasUnsentText(tile)) {
+      closeSessionTile(tile.storedSessionId)
+    } else if (!tile && paneId !== 'workspace' && isConversationPane(paneId)) {
       closeTabPane(paneId)
     }
   }
 }
 
-/** Main cannot leave the tree, so the chat beside it takes its place there. A group chat cannot, and nor can one where
- *  something unsent would be lost: main's chat stays under it, as under a group chat that is opened. */
+/** Main cannot leave the tree, so the chat beside it takes its place there. A group chat cannot, nor one that was never
+ *  sent, nor can any where main has something unsent: main's chat stays under it, as under a group chat that is opened. */
 function moveIntoMain(paneId: string, navigate: OpenSessionNavigate): boolean {
-  const tileId = tileIdOf(paneId)
+  const tile = tileOf(paneId)
 
-  if (!tileId || hasUnsentText(tileId) || mainHasUnsentText()) {
+  if (!tile || !canMoveIntoMain(tile) || mainHasUnsentText()) {
     return false
   }
 
-  closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner), tileId)
+  closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner), tile.storedSessionId)
   revealTreePane('workspace')
 
   return true

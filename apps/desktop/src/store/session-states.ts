@@ -2209,8 +2209,8 @@ function moveSessionTile(storedSessionId: string, dir: TileDock, dock?: string, 
   }
 }
 
-export function nextSessionTileForWorkspace(): null | string {
-  return nextWorkspaceSession($layoutTree.get(), $sessionTiles.get())
+export function nextSessionTileForWorkspace(mayGo: (tile: SessionTile) => boolean = () => true): null | string {
+  return nextWorkspaceSession($layoutTree.get(), $sessionTiles.get().filter(mayGo))
 }
 
 /** Front an existing chat and focus its group. A 'main' hit still needs navigation

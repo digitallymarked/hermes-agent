@@ -24,7 +24,20 @@ import {
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
-import { portalSettleEpoch, whileLeaving, withoutLeaving, withoutSettled } from '@/store/portal-project-delta'
+import {
+  notePortalProjectsListed,
+  portalSettleEpoch,
+  whileLeaving,
+  withoutLeaving,
+  withoutSettled
+} from '@/store/portal-project-delta'
+import {
+  agentsOfRefusal,
+  deleteProjectFor,
+  leaveProject,
+  type PortalProjectRemoval,
+  putBackPortalProject
+} from '@/store/portal-project-removal'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
   $portalAgentProjects,
@@ -32,6 +45,7 @@ import {
   $portalNonExplicitShelfSessions,
   $portalProjectExpanded,
   $portalProjectSessions,
+  type AgentPortalProjects,
   agentPortalProjectsFor,
   appendPortalProjectSessionsPage,
   applyBackendProjectTreeCounts,
@@ -1067,6 +1081,8 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       return
     }
 
+    notePortalProjectsListed(owner, listResult.status === 'fulfilled')
+
     if (listResult.status === 'fulfilled') {
       const projects = withoutLeaving(owner, listResult.value?.projects ?? [])
       mergeBackendPortalProjects(owner, projects)
@@ -1283,11 +1299,52 @@ export interface PortalDeleteRestoreMove {
   backendSupported?: boolean
 }
 
+/** Once the gateway has answered that a project is to go, which it has here already. Refused, it is back as it was
+ *  (`before`), and the refusal is said, but for one because of the agents that have it. */
+async function settlePortalProjectRemoval(
+  owner: AgentSidebarOwner,
+  project: Pick<PortalProject, 'agents' | 'id'>,
+  before: AgentPortalProjects,
+  removal: Promise<void>,
+  failure: string
+): Promise<PortalProjectRemoval> {
+  try {
+    await whileLeaving(owner, project.id, removal)
+  } catch (err) {
+    const agents = agentsOfRefusal(err)
+    putBackPortalProject(owner, project.id, before, agents)
+
+    if (agents) {
+      refreshSharedProjectAgents(owner, agents)
+
+      return agents
+    }
+
+    notifyError(err, failure)
+    void syncPortalAgentProjects(owner)
+
+    return 'refused'
+  }
+
+  refreshActiveProjectStores(owner)
+
+  if (project.agents && project.agents.length > 1) {
+    refreshSharedProjectAgents(owner, project.agents)
+  } else if ($inboxShowing.get()) {
+    syncAfterChange(owner)
+  }
+
+  return 'done'
+}
+
+/** `agents`: the ones its question named. A project that has others by then stays as it is. */
 export function deletePortalProjectSynced(
   owner: AgentSidebarOwner,
   project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
-  restoreMove?: PortalDeleteRestoreMove
-): void {
+  restoreMove?: PortalDeleteRestoreMove,
+  agents?: readonly string[]
+): Promise<PortalProjectRemoval> {
+  const before = agentPortalProjectsFor($portalAgentProjects.get(), owner)
   const backendCapable =
     restoreMove?.backendSupported ?? ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
 
@@ -1312,35 +1369,12 @@ export function deletePortalProjectSynced(
   }
 
   if (!project.backend) {
-    return
+    return Promise.resolve('done')
   }
 
-  const sharedAgents = project.agents ?? []
+  const removal = deleteProjectFor(owner, project.id, agents)
 
-  const removal = requestGatewayForAgent(
-    owner.connectionId,
-    owner.profile,
-    'projects.delete',
-    { id: project.id, profile: owner.profile },
-    SYNC_TIMEOUT_MS,
-    undefined,
-    { spawnPriority: 'foreground' }
-  )
-
-  void whileLeaving(owner, project.id, removal)
-    .then(() => {
-      refreshActiveProjectStores(owner)
-
-      if (sharedAgents.length > 1) {
-        refreshSharedProjectAgents(owner, sharedAgents)
-      } else if ($inboxShowing.get()) {
-        syncAfterChange(owner)
-      }
-    })
-    .catch(err => {
-      notifyError(err, 'Could not delete project')
-      void syncPortalAgentProjects(owner)
-    })
+  return settlePortalProjectRemoval(owner, project, before, removal, 'Could not delete project')
 }
 
 export function renamePortalProjectSynced(
@@ -1463,19 +1497,28 @@ export function setPortalProjectAgentsSynced(
     })
 }
 
-/** Detach this agent from a project another agent keeps (the safe half of deleting a shared project). */
+/** Detach this agent from a project another agent keeps (the safe half of deleting a shared project), whoever else has
+ *  it by now. `onLast`: by its gateway's word it is the only one that does, and so it has it still. */
 export function removePortalProjectAgentSynced(
   owner: AgentSidebarOwner,
-  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>
+  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
+  onLast?: (agents: string[]) => void
 ): boolean {
   const ownerProfile = owner.profile.trim().toLowerCase()
-  const remaining = (project.agents ?? []).filter(agent => agent.trim().toLowerCase() !== ownerProfile)
 
-  if (remaining.length === 0) {
+  if (!project.agents?.some(agent => agent.trim().toLowerCase() !== ownerProfile)) {
     return false
   }
 
-  setPortalProjectAgentsSynced(owner, project, remaining)
+  const before = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+  deletePortalProject(owner, project.id)
+  dropPortalProjectSessions(owner, project.id)
+
+  const removal = leaveProject(owner, project.id)
+
+  void settlePortalProjectRemoval(owner, project, before, removal, 'Could not update project sharing').then(
+    outcome => typeof outcome !== 'string' && onLast?.(outcome)
+  )
 
   return true
 }

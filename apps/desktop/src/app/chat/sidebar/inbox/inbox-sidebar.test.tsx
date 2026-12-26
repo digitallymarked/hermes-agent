@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { NotificationStack } from '@/components/notifications'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -31,6 +32,7 @@ import {
 import { setPortalPreferred } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
+import { stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { clearInboxSelection, runInboxShortcut } from './inbox-selection'
@@ -45,9 +47,18 @@ const noop = () => {}
 const onResumeSession = vi.fn()
 const onArchiveSession = vi.fn()
 const settled = vi.fn<(id: string, value: unknown) => void>()
-// A gateway that can settle lists `settled_at` on every chat, null while the chat is open.
+// A gateway that can settle lists `settled_at` on every chat, null while the chat is open, and none without a message.
 const chat = (id: string, title: string, last_active: number, extra = {}) =>
-  makeSessionInfo({ id, last_active, profile: 'default', settled_at: null, started_at: 50, title, ...extra })
+  makeSessionInfo({
+    id,
+    last_active,
+    message_count: 1,
+    profile: 'default',
+    settled_at: null,
+    started_at: 50,
+    title,
+    ...extra
+  })
 const chats = [
   chat('trip', 'Plan the trip', 400),
   chat('header', 'Fix the header', 300, { project_id: 'web' }),
@@ -764,6 +775,36 @@ it('pinned, running, waiting and unsent chats are not picked, so the count is wh
   expect(settled).toHaveBeenCalledTimes(4)
 })
 
+it('a new split’s chat, listed before anything is sent in it, is neither picked nor settled until its first message is saved', async () => {
+  const listed = (message_count: number) =>
+    act(() => $sessions.set([...chats, chat('split', 'New split', 390, { message_count })]))
+  const verb = () => screen.queryByRole('button', { name: /^Settle: New split/ })
+  const settleByKey = () => {
+    openButton('New split').focus()
+
+    return runInboxShortcut('settle')
+  }
+
+  listed(0)
+  mount()
+  run('split', {})
+  click('New split')
+  expect([picked(), verb(), settleByKey()]).toEqual([[], null, false])
+  click('Plan the trip')
+  click('Fix the header', { shiftKey: true })
+  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+  fireEvent.contextMenu(openButton('New split'))
+  await screen.findByRole('menu')
+  expect(screen.queryByRole('menuitem', { name: /^(Select|Settle)$/ })).toBeNull()
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+  act(clearInboxSelection)
+
+  listed(1)
+  click('New split')
+  expect([picked(), Boolean(verb())]).toEqual([['New split'], true])
+  expect(settled).not.toHaveBeenCalled()
+})
+
 it('while plain clicks pick, one on a chat that cannot be picked opens nothing and keeps the picks', async () => {
   $pinnedSessionIds.set(['header'])
   mount()
@@ -898,6 +939,41 @@ it('the row’s own Reopen offers Undo as well, and leaves Undo settle to settle
     ['old', false],
     ['old', true]
   ])
+})
+
+it('on screen the next settle or reopen says so in the place of the last one, with the only Undo there is', async () => {
+  stubResizeObserver()
+  shelveTwo()
+  mount()
+  render(<NotificationStack />)
+  const undos = () => screen.queryAllByRole<HTMLButtonElement>('button', { name: 'Undo' })
+  const act_ = async (verb: string, ...titles: string[]) => {
+    titles.forEach(title => click(title))
+    fireEvent.click(within(bar()!).getByRole('button', { name: verb }))
+    await waitFor(() => expect(bar()).toBeNull())
+  }
+
+  await act_('Reopen', 'Old fix', 'Older fix')
+  const notice = (await screen.findByText('Reopened 2 chats.')).closest('[role="status"]')!
+  expect(notice.getAttribute('aria-live')).toBe('polite')
+
+  // The same live region, so the new words are read out.
+  await act_('Settle', 'Plan the trip', 'Fix the header', 'Write the notes')
+  await waitFor(() => expect(notice.textContent).toContain('Settled 3 chats.'))
+  expect(notice.isConnected).toBe(true)
+  expect(screen.queryByText('Reopened 2 chats.')).toBeNull()
+  expect(undos()).toHaveLength(1)
+
+  settled.mockClear()
+  fireEvent.click(undos()[0])
+  await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'notes', 'trip']))
+  expect(settledCalls(true)).toEqual([])
+
+  // At once after that click, while its card is on its way out.
+  await act_('Settle', 'Compare engines')
+  await waitFor(() => expect(undos().filter(button => !button.disabled)).toHaveLength(1))
+  fireEvent.click(undos().find(button => !button.disabled)!)
+  await waitFor(() => expect(settledCalls(false)).toContain('research'))
 })
 
 it('a picked chat that starts running, is pinned, or is folded away is let go; a new order lets go of none', () => {
@@ -1581,7 +1657,7 @@ it('the settle shortcut acts on the picked chats, else on the focused row, and i
   act(() => void expect(runInboxShortcut('settle')).toBe(true))
   await waitFor(() => expect(settledCalls(true)).toEqual(['header', 'notes', 'trip']))
 
-  await waitFor(() => expect($notifications.get()).toHaveLength(2))
+  await waitFor(() => expect($notifications.get().map(({ message }) => message)).toEqual(['Settled 2 chats.']))
   act(() => void expect(runInboxShortcut('undoSettle')).toBe(true))
   await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'notes']))
   expect(runInboxShortcut('undoSettle')).toBe(false)

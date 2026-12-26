@@ -21,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
-import { hidesChatTabs } from '@/app/open-session'
+import { hidesChatTabs, opensOneChat } from '@/app/open-session'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from '@/app/session/hooks/use-resume-reattach'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
@@ -87,6 +87,7 @@ import {
   sessionTileDelegate,
   unbindTileRuntime
 } from '@/store/session-states'
+import { stackLoneChatWithMain } from '@/store/session-states/chat-splits'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 import { $provisionalTileMessages, clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
@@ -96,6 +97,7 @@ import { type ComposerScope, ComposerScopeProvider } from './composer/scope'
 import { transcribeVoiceClip } from './composer/transcribe-voice-clip'
 import { useComposerActions } from './hooks/use-composer-actions'
 import { paneMirror } from './pane-mirror'
+import { tileHasUnsentText } from './reuse-draft-tab'
 import { SessionDraftTitle } from './session-draft-title'
 import { startSessionDrag } from './session-drag'
 import { SessionStatusDot } from './session-status-dot'
@@ -1149,14 +1151,16 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
 const $confirmCloseTile = atom<null | string>(null)
 
 /** The tile closer, gated: a quiet session closes immediately; a busy or
- *  input-blocked one asks first, and so does one with a folder or site card open. */
+ *  input-blocked one asks first, and so does one with a folder or site card open.
+ *  With one chat open at a time, one that was never sent stays open with what was typed in it, as Close pane leaves it. */
 export function requestCloseSessionTile(storedSessionId: string): void {
-  const runtimeId = $sessionTiles.get().find(t => t.storedSessionId === storedSessionId)?.runtimeId
+  const tile = $sessionTiles.get().find(t => t.storedSessionId === storedSessionId)
+  const runtimeId = tile?.runtimeId
   const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
 
   if (state?.busy || state?.awaitingResponse || (runtimeId && sessionNeedsInput(state, runtimeId))) {
     $confirmCloseTile.set(storedSessionId)
-  } else {
+  } else if (!(tile && opensOneChat() && tileHasUnsentText(tile) && stackLoneChatWithMain(storedSessionId))) {
     closeSessionTile(storedSessionId)
   }
 }

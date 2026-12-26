@@ -1682,6 +1682,9 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   // A notice speaks for the draft that asked; a late answer must not land on a newer one.
   const draft = useRef(0)
 
+  // The creation under way, which is given up with the dialog, however that closes.
+  const submission = useRef<null | symbol>(null)
+
   const newDraft = () => {
     draft.current += 1
     setNotice('')
@@ -1697,6 +1700,10 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
       setMachine('all')
       setChecked(Object.fromEntries((seed?.bots ?? []).map(bot => [botRosterKey(bot), true])))
       setName(seed?.name ?? '')
+    }
+
+    return () => {
+      submission.current = null
     }
     // The seed is read once per open: a re-render must not wipe the person's picks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1731,11 +1738,16 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
     setChecked(prev => ({ ...prev, [botRosterKey(bot)]: value }))
   }
 
-  const creating = useRef(false)
+  const dismiss = () => {
+    submission.current = null
+    onClose()
+  }
 
   const create = async () => {
-    if (creating.current) {return}
-    creating.current = true
+    if (submission.current) {return}
+    const own = Symbol('submission')
+    submission.current = own
+    const wanted = () => submission.current === own
     const submitted = draft.current
     setNotice('')
 
@@ -1760,6 +1772,8 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
 
     if (!sourceCurrent()) {throw new Error(b.canonical.driverUnavailable)}
 
+    if (!wanted()) {return}
+
     const members = durableGroupChatMembers(selected)
 
     // Keyed on the name as entered, blank included: the Bots' names that fill a blank one change
@@ -1767,12 +1781,20 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
     const fallback = placeholder.slice(0, 64)
 
     const created = fresh.engine === 'gateway-peer'
-      ? await createGroupAcrossConnections(route, entered, members, freshTargets, intent.current, typed => typed || fallback)
+      ? await createGroupAcrossConnections(route, entered, members, freshTargets, intent.current, typed => typed || fallback, wanted)
       : { ...await createCanonicalGroup(route, entered, members, intent.current,
         typed => uniqueGroupChatName(typed || fallback, new Set(liveGroupChatNames()))), unjoined: [] }
 
     // Creation already succeeded; leave it on its owner without adopting a stale result.
     if (!sourceCurrent()) {return}
+
+    // Nor one that was given up meanwhile: the list says that it is there.
+    if (!wanted()) {
+      refreshGatewayGroupRooms()
+
+      return
+    }
+
     intent.current = {}
 
     const key = registerCanonicalGroup(route, created.room, { created: true })
@@ -1786,6 +1808,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
         .replace('{names}', created.unjoined.map(({ member }) => canonicalMemberName(member)).join(', ')) })
     }
     } catch (error) {
+      if (!wanted()) {return}
       const next = canonicalGroupCreateNotice(error, b.canonical)
 
       if (!next) {
@@ -1793,14 +1816,16 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
       } else if (draft.current === submitted) {
         setNotice(next)
       }
-    } finally { creating.current = false }
+    } finally {
+      if (wanted()) {submission.current = null}
+    }
   }
 
   return (
     <Dialog
       onOpenChange={value => {
         if (!value) {
-          onClose()
+          dismiss()
         }
       }}
       open={open}
@@ -1928,7 +1953,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
         </div>
         {notice && <p className="text-xs text-(--ui-text-secondary)" role="status">{notice}</p>}
         <DialogFooter>
-          <Button onClick={onClose} variant="secondary">
+          <Button onClick={dismiss} variant="secondary">
             {t.common.cancel}
           </Button>
           <Button

@@ -221,6 +221,8 @@ export function bindGatewayGroupRoom({ binding, room }: GatewayGroupRoom): strin
  *  an older gateway's one-profile `groups.list`; for a host-wide `groups.list_all` it names the
  *  served profiles whose rooms could not be read this time (missing from `rooms`, not gone). */
 export interface GatewayGroupRoomRead {
+  /** Rooms may be missing that a later read has: this one failed, in whole or for some profiles. */
+  partial: boolean
   rooms: GatewayGroupRoom[]
   unreadProfiles: null | readonly string[]
 }
@@ -233,9 +235,11 @@ export interface GatewayGroupRoomList extends GatewayGroupRoomRead {
 }
 
 /** The host's rooms (`hostWide`), else the active profile's list. A gateway that predates or
- *  refuses the host-wide read (a profile-scoped connection) answers with the active profile's list. */
+ *  refuses the host-wide read (a profile-scoped connection) answers with the active profile's list,
+ *  which also stands in for one that failed. */
 async function listGatewayGroupRooms(route: CanonicalGroupRoute, hostWide: boolean): Promise<GatewayGroupRoomRead> {
   let rooms: CanonicalRoom[]
+  let partial = false
   // The profiles this read could not reach (host-wide reads), or null for a one-profile read.
   let unread: null | string[] = null
 
@@ -244,14 +248,19 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute, hostWide: boole
       ? await listAllCanonicalRooms(route).then(
           answer => {
             unread = answer.unreadProfiles
+            partial = unread.length > 0
 
             return answer.rooms
           },
-          () => listCanonicalRooms(route)
+          error => {
+            partial = !rpcMethodMissing(error) && !/permission_denied/.test(String(error))
+
+            return listCanonicalRooms(route)
+          }
         )
       : await listCanonicalRooms(route)
   } catch (error) {
-    if (rpcMethodMissing(error)) {return { rooms: [], unreadProfiles: null }}
+    if (rpcMethodMissing(error)) {return NO_ROOM_READ}
     throw error
   }
 
@@ -282,7 +291,7 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute, hostWide: boole
 
   if (kept.length !== hidden.size) {$disbandedGatewayRooms.set(new Set(kept))}
 
-  return { rooms: listed, unreadProfiles: unread }
+  return { partial, rooms: listed, unreadProfiles: unread }
 }
 
 const ROOMS_KEY = [ID, 'gateway-group-rooms']
@@ -304,7 +313,7 @@ export function useGatewayGroupRoomRead(): GatewayGroupRoomList {
   const revision = useValue($canonicalGroupListRevision)
   const disbanded = useValue($disbandedGatewayRooms)
 
-  const { data, isFetched, refetch } = useQuery({
+  const { data, isError, isFetched, refetch } = useQuery({
     queryKey: [...ROOMS_KEY, connectionId, profile, hostWide],
     enabled: Boolean(connectionId && profile) && gateway === 'open',
     queryFn: () => listGatewayGroupRooms({ connectionId: connectionId!, profile }, hostWide),
@@ -328,14 +337,15 @@ export function useGatewayGroupRoomRead(): GatewayGroupRoomList {
       ...(connectionId && data
         ? { rooms: data.rooms.filter(room => !disbanded.has(room.key)), unreadProfiles: data.unreadProfiles }
         : NO_ROOM_READ),
+      partial: state === 'failed' || isError || Boolean(data?.partial),
       retry: refetch,
       state
     }),
-    [connectionId, data, disbanded, refetch, state]
+    [connectionId, data, disbanded, isError, refetch, state]
   )
 }
 
-const NO_ROOM_READ: GatewayGroupRoomRead = { rooms: [], unreadProfiles: null }
+const NO_ROOM_READ: GatewayGroupRoomRead = { partial: false, rooms: [], unreadProfiles: null }
 
 /** The rooms of {@link useGatewayGroupRoomRead}. */
 export function useGatewayGroupRooms(): GatewayGroupRoom[] {

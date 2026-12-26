@@ -567,7 +567,7 @@ function useInboxRow(
     () => (selectable ? isUnderWay(row, $sessionDotStateById.get(), $inboxTurns.get()) : hasLiveTurn(dotState))
   )
   const ambiguous = props.ambiguousIds.has(row.id)
-  const able = canSettle(row, { ambiguous, settles })
+  const able = canSettle(row, { ambiguous, settles, state: dotState })
   const settled = !row.archived && Boolean(settledKeys?.has(settledKey(row)))
   const settle = useRowSettle(row, onSettle, dotState, { able, live, settled }, rowRef)
   const rowKey = sessionRowKey(row)

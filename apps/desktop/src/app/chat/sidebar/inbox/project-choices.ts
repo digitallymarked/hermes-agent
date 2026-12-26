@@ -11,7 +11,7 @@ import {
 } from '@/store/portal-projects'
 import { portalOwnersOnConnection } from '@/store/portal-projects-sync'
 
-import { isSharedProject } from '../portal/portal-share-agents'
+import { backendProfileOf, isSharedProject } from '../portal/portal-share-agents'
 import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
 
 import type { RowProject } from './use-inbox-projects'
@@ -25,9 +25,19 @@ export const hostProjectKey = ({ owner, project }: RowProject): string =>
 export const listedProjectKey = (copy: RowProject): string =>
   isSharedProject(copy.project) ? hostProjectKey(copy) : portalProjectCacheKey(copy.owner, copy.project.id)
 
-/** A project as each agent that has it lists it: one copy, or one per agent of a shared project. What is said of the
- *  project as a whole, and done to it, goes by the first: the copy of `defaultAgent` (an `agentSidebarKey`), else of
- *  the agent it was chosen by. */
+/** Whether an agent is among those that share a project. */
+export const hasProject = (owner: InboxProject['owner'], { agents = [] }: Pick<PortalProject, 'agents'>): boolean =>
+  agents.some(name => name.toLowerCase() === backendProfileOf(owner).toLowerCase())
+
+/** The agents that share a project by the word of one of its copies, and have none here themselves. */
+export const agentsWithoutCopy = (copies: readonly RowProject[]): InboxProject['owner'][] =>
+  [...new Set(copies.flatMap(({ project }) => project.agents ?? []))]
+    .filter(name => !copies.some(({ owner }) => hasProject(owner, { agents: [name] })))
+    .map(profile => ({ connectionId: copies[0].owner.connectionId, profile }))
+
+/** A project as each agent that has it lists it: one copy, or one per agent of a shared project. It is shared where any
+ *  of them says so: another's list can be from before that. What is said of the project as a whole, and done to it, goes
+ *  by the first: the copy of `defaultAgent` (an `agentSidebarKey`), else of the agent it was chosen by. */
 export function projectCopies(
   all: Record<string, AgentPortalProjects>,
   { owner, projectId }: InboxProject,
@@ -40,21 +50,22 @@ export function projectCopies(
   }
 
   const [own] = copyOf(owner)
+  const copies = own ? portalOwnersOnConnection(owner, own.project.agents).flatMap(copyOf) : []
 
-  if (!own || !isSharedProject(own.project)) {
-    return copyOf(owner)
+  if (!copies.some(({ project }) => isSharedProject(project))) {
+    return own ? [own] : []
   }
 
   const rank = (copy: RowProject) => [agentSidebarKey(owner), defaultAgent].lastIndexOf(agentSidebarKey(copy.owner))
 
-  return portalOwnersOnConnection(owner, own.project.agents)
-    .flatMap(copyOf)
-    .toSorted((a, b) => rank(b) - rank(a))
+  return copies.toSorted((a, b) => rank(b) - rank(a))
 }
 
 export interface ProjectChoice {
   /** Who has it, where another project has the same name. */
   agents: string | undefined
+  /** Who has it, for a search. */
+  foundBy: string
   /** `listedProjectKey` */
   key: string
   name: string
@@ -95,6 +106,7 @@ export function projectChoices(
 
   return [...choices].map(([key, choice]) => ({
     agents: repeats(names, choice.project.name) ? choice.agents.join(', ') : undefined,
+    foundBy: choice.agents.join(' '),
     key,
     name: choice.project.name,
     target: choice.target,
@@ -120,15 +132,15 @@ export function orderProjects(
 
 const fold = (text: string) => searchFold(text.normalize('NFD').replace(/\p{M}/gu, ''))
 
-/** The projects with every word of `query` somewhere in their name or the agents named with it. The ones with a
- *  word that begins with each come first; otherwise the order stays. */
+/** The projects with every word of `query` somewhere in their name or their agents'. The ones with a word that begins
+ *  with each come first; otherwise the order stays. */
 export function matchProjects(choices: readonly ProjectChoice[], query: string): ProjectChoice[] {
   const typed = fold(query).split(/\s+/).filter(Boolean)
   const begins: ProjectChoice[] = []
   const contains: ProjectChoice[] = []
 
   for (const choice of choices) {
-    const text = fold(`${choice.name} ${choice.agents ?? ''}`)
+    const text = fold(`${choice.name} ${choice.foundBy}`)
     const words = text.split(/[^\p{L}\p{N}]+/u)
 
     if (typed.every(part => words.some(word => word.startsWith(part)))) {

@@ -3,7 +3,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { preparePendingProjectForCreate } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { StableNavigateProvider } from '@/app/stable-navigate'
@@ -83,20 +83,53 @@ interface Params {
 let hosts: Record<string, HostProject[]> = {}
 /** The one change a gateway refuses. */
 let refused = ''
+/** The gateways are from before one agent could leave a project, or a delete say whose project it is meant for. */
+let older = false
 /** What a gateway waits for before it answers a change. */
 let saving: () => Promise<unknown> = async () => {}
 /** The changes asked for, each with the gateway and the agent it went by. */
 let written: [machine: string, profile: string, method: string, params: Params][] = []
 
-const CHANGES: Record<string, (record: HostProject, params: Params) => HostProject[]> = {
+const refusal = (code: number, message: string, data?: object) => Object.assign(new Error(message), { code, data })
+const hasOthers = (agents: string[]) => refusal(5064, `the project is attached to: ${agents.join(', ')}`, { agents })
+
+const CHANGES: Record<string, (record: HostProject, params: Params, profile: string) => HostProject[]> = {
   'projects.add_folder': (record, { path = '' }) => [{ ...record, folders: [...record.folders, { path }] }],
-  'projects.delete': () => [],
+  'projects.delete': (record, { agents = record.agents }) => {
+    if (agents.join() !== record.agents.join()) {
+      throw hasOthers(record.agents)
+    }
+
+    return []
+  },
+  'projects.leave': (record, _params, profile) => {
+    if (record.agents.length === 1) {
+      throw hasOthers(record.agents)
+    }
+
+    return [{ ...record, agents: record.agents.filter(name => name !== profile) }]
+  },
   'projects.set_agents': (record, { agents = [] }) => [{ ...record, agents }],
   'projects.update': (record, patch) => [{ ...record, ...patch }]
 }
 
+function refuseUnknown(method: string, { agents }: Params) {
+  if (method === 'projects.leave') {
+    throw refusal(-32601, `unknown method: ${method}`)
+  }
+
+  if (method === 'projects.delete' && agents) {
+    const why = 'the client and the Hermes backend are out of sync (different versions)'
+    throw refusal(4000, `invalid params for ${method}: agents: Extra inputs are not permitted — ${why}`)
+  }
+}
+
 async function answer(connectionId: null | string, profile: string, method: string, params: Params) {
   const machine = connectionId ?? 'local'
+
+  if (older) {
+    refuseUnknown(method, params)
+  }
 
   if (method === 'projects.list') {
     const theirs = hosts[machine].filter(({ agents }) => agents.includes(profile))
@@ -121,7 +154,7 @@ async function answer(connectionId: null | string, profile: string, method: stri
     }
 
     hosts[machine] = hosts[machine].flatMap(record =>
-      record.id === params.id ? CHANGES[method](record, change) : [record]
+      record.id === params.id ? CHANGES[method](record, change, profile) : [record]
     )
   }
 
@@ -210,6 +243,19 @@ function choose(item: string, project?: string) {
   fireEvent.click(screen.getByRole('menuitem', { name: item }))
 }
 
+/** What asks about the project's agents comes up once the gateway has said who has it. */
+async function askToDelete(project?: string) {
+  choose('Delete project', project)
+
+  return screen.findByRole('dialog')
+}
+
+async function askToShare() {
+  choose('Share with agents…')
+
+  return screen.findByRole('dialog')
+}
+
 const field = () => screen.getByRole<HTMLInputElement>('textbox', { name: /^Rename/ })
 const type = (value: string) => fireEvent.change(field(), { target: { value } })
 const press = (target: Element, key: string, extra = {}) => fireEvent.keyDown(target, { key, ...extra })
@@ -281,6 +327,7 @@ beforeEach(() => {
   gateway.pickFolder.mockReset().mockResolvedValue(null)
   gateway.setActive.mockReset().mockResolvedValue()
   refused = ''
+  older = false
   saving = async () => {}
   written = []
   hosts = {
@@ -513,7 +560,7 @@ it.each([
   'it is shared among the agents of its own computer, and stays shown where $leaves, who it was chosen by, gives it up',
   async ({ agents, by, leaves }) => {
     await mount({ by })
-    choose('Share with agents…')
+    await askToShare()
     expect(boxes()).toEqual(['Hermes checked', 'Ops unchecked', 'Scout checked'])
     tick(leaves)
     tick('Ops')
@@ -537,9 +584,9 @@ it.each([
   async ({ agents, button, by }) => {
     await mount()
     pick('Order flour')
-    choose('Delete project')
-    expect(screen.getByRole('dialog').textContent).toContain('Shared with Hermes, Scout')
-    expect(buttonsIn(screen.getByRole('dialog'))).toEqual(
+    const question = await askToDelete()
+    expect(question.textContent).toContain('Shared with Hermes, Scout')
+    expect(buttonsIn(question)).toEqual(
       expect.arrayContaining(['Cancel', 'Remove from Hermes', 'Remove from Scout', 'Delete for all agents'])
     )
     click(button)
@@ -549,7 +596,7 @@ it.each([
     expect(picked()).toEqual([])
     await focused(list)
     await waitFor(() => expect(Object.keys(copies())).toEqual(agents))
-    expect(written).toEqual([['local', by, 'projects.set_agents', { agents, id: 'web' }]])
+    expect(written).toEqual([['local', by, 'projects.leave', { id: 'web' }]])
     expect(strip()).toBeNull()
   }
 )
@@ -557,22 +604,19 @@ it.each([
 it('two agents of one name go by their profiles where the project is to be taken from one of them', async () => {
   $profiles.set($profiles.get().map(profile => ({ ...profile, display_name: 'Hermes' })))
   await mount()
-  choose('Delete project')
-  expect(buttonsIn(screen.getByRole('dialog'))).toEqual(
-    expect.arrayContaining(['Remove from default', 'Remove from scout'])
-  )
+  expect(buttonsIn(await askToDelete())).toEqual(expect.arrayContaining(['Remove from default', 'Remove from scout']))
 })
 
 it('deleted for all its agents, the project goes at once, and another computer’s of the same id does not', async () => {
   await mount({ by: 'scout' })
-  choose('Delete project')
+  await askToDelete()
   click('Delete for all agents')
 
   expect(strip()).toBeNull()
   expect(titles()).toEqual(ALL)
   await focused(list)
   await waitFor(() => expect(copies()).toEqual({}))
-  expect(written).toEqual([['local', 'default', 'projects.delete', { id: 'web' }]])
+  expect(written).toEqual([['local', 'default', 'projects.delete', { agents: ['default', 'scout'], id: 'web' }]])
   expect(hosts.studio).toHaveLength(1)
   expect(within(rowOf('Paint the wall')).getByRole('button', { name: 'Show project: Website' })).toBeTruthy()
 })
@@ -580,28 +624,168 @@ it('deleted for all its agents, the project goes at once, and another computer�
 it('one agent’s own project asks first: Cancel gives the button the focus back, and a yes leaves it to the list', async () => {
   letDialogsFade()
   await mount({ by: 'ops', id: 'garden' })
-  choose('Delete project', 'Garden')
+  await askToDelete('Garden')
   click('Cancel')
   await focused(() => trigger('Garden'))
   expect(screen.getByRole('dialog').getAttribute('data-state')).toBe('closed')
   expect(written).toEqual([])
 
   choose('Delete project', 'Garden')
+  await waitFor(() => expect(screen.getByRole('dialog').getAttribute('data-state')).toBe('open'))
   await act(async () => click('Delete'))
   expect(strip()).toBeNull()
   expect(titles()).toEqual(ALL)
   await focused(list)
-  expect(written).toEqual([['local', 'ops', 'projects.delete', { id: 'garden' }]])
+  expect(written).toEqual([['local', 'ops', 'projects.delete', { agents: ['ops'], id: 'garden' }]])
 })
 
 it('that question stays where a narrow window folds the sidebar away, and a yes still deletes the project', async () => {
   const view = await mount({ by: 'ops', id: 'garden' })
-  choose('Delete project', 'Garden')
+  await askToDelete('Garden')
   view.unmount()
   click('Delete')
 
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 2_000 })
-  expect(written).toEqual([['local', 'ops', 'projects.delete', { id: 'garden' }]])
+  expect(written).toEqual([['local', 'ops', 'projects.delete', { agents: ['ops'], id: 'garden' }]])
+})
+
+const notices = () => $notifications.get().map(({ message }) => message)
+
+it('it is said to be deleted, by the question and by the notice, only once its gateway has done it', async () => {
+  const saved = deferred<void>()
+  saving = () => saved.promise
+  await mount({ by: 'ops', id: 'garden' })
+  const question = await askToDelete('Garden')
+  click('Delete')
+  await rest()
+  expect(strip()).toBeNull()
+  expect([within(question).queryByText('Done'), notices()]).toEqual([null, []])
+
+  await act(async () => saved.resolve())
+  expect(within(question).getByText('Done')).toBeTruthy()
+  expect(notices()).toEqual(['Garden deleted.'])
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 2_000 })
+})
+
+it('the question holds nobody up while a gateway takes long: it goes, not as done, and the notice comes with the answer', async () => {
+  const saved = deferred<void>()
+  saving = () => saved.promise
+  await mount({ by: 'ops', id: 'garden' })
+  const question = await askToDelete('Garden')
+  click('Delete')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 3_000 })
+  expect(question.textContent).not.toContain('Done')
+  expect(notices()).toEqual([])
+
+  await act(async () => saved.resolve())
+  await waitFor(() => expect(notices()).toEqual(['Garden deleted.']))
+})
+
+// ── Who has it by then ──────────────────────────────────────────────────────────────────────────
+
+/** Another window shares a project here with these agents, which this one has not heard of. */
+const shareElsewhere = (id: string, agents: string[]) =>
+  (hosts.local = hosts.local.map(record => (record.id === id ? { ...record, agents } : record)))
+const having = (id: string) => hosts.local.find(record => record.id === id)?.agents
+
+it.each([
+  { now: ['default', 'ops', 'scout'], said: 'Shared with Hermes, Ops, Scout', was: ['default', 'scout'] },
+  { now: ['default', 'scout'], said: 'Shared with Hermes, Scout', was: ['default'] },
+  { now: ['default'], said: 'This removes the saved project from Hermes.', was: ['default', 'scout'] }
+])(
+  'the question goes by who has the project by then ($now), not by the copies here ($was)',
+  async ({ now, said, was }) => {
+    shareElsewhere('web', was)
+    await mount()
+    shareElsewhere('web', now)
+
+    expect((await askToDelete()).textContent).toContain(said)
+    expect(written).toEqual([])
+  }
+)
+
+it('the agents to share it with are ticked by that word too, so that saving takes it from no one unseen', async () => {
+  await mount()
+  shareElsewhere('web', ['default', 'ops', 'scout'])
+  await askToShare()
+  expect(boxes()).toEqual(['Hermes checked', 'Ops checked', 'Scout checked'])
+
+  tick('Scout')
+  click('Save')
+  await waitFor(() => expect(having('web')).toEqual(['default', 'ops']))
+})
+
+it.each([
+  { answer: () => Promise.reject(new Error('not connected')), what: 'cannot be reached' },
+  // Its connection is opened first, which takes far longer than the request may.
+  { answer: () => new Promise(() => {}), what: 'has yet to answer' }
+])('the question does without the word of a gateway that $what', async ({ answer: none }) => {
+  await mount()
+  vi.useFakeTimers()
+  gateway.request.mockImplementation(none)
+  choose('Delete project')
+  await act(() => vi.advanceTimersByTimeAsync(2_500))
+  expect(screen.getByRole('dialog').textContent).toContain('Shared with Hermes, Scout')
+})
+
+// A gateway from before this refuses what it does not know, and is asked who has the project right before the change.
+describe.each([{ was: false }, { was: true }])('at a gateway from before this ($was),', ({ was }) => {
+  beforeEach(() => void (older = was))
+
+  it('a project taken from one agent stays with one that joined it since the question was asked', async () => {
+    await mount()
+    await askToDelete()
+    shareElsewhere('web', ['default', 'ops', 'scout'])
+    click('Remove from Scout')
+
+    await waitFor(() => expect(Object.keys(copies())).toEqual(['default', 'ops']))
+    expect(having('web')).toEqual(['default', 'ops'])
+    expect(hosts.studio[0].agents).toEqual(['default'])
+    expect(errors()).toEqual([])
+  })
+
+  it.each([
+    { by: 'ops', id: 'garden', name: 'Garden', now: ['ops', 'scout'], said: 'Shared with Ops, Scout', yes: 'Delete' },
+    {
+      by: 'scout',
+      id: 'web',
+      name: 'Website',
+      now: ['default', 'ops', 'scout'],
+      said: 'Shared with Hermes, Ops, Scout',
+      yes: 'Delete for all agents'
+    }
+  ])(
+    '$name, which has others than the question named, stays, and that is asked again by the names it has',
+    async one => {
+      await mount(one)
+      await askToDelete(one.name)
+      shareElsewhere(one.id, one.now)
+      click(one.yes)
+
+      await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain(one.said))
+      expect([having(one.id), shown(), notices()]).toEqual([one.now, one.name, []])
+
+      click('Delete for all agents')
+      await waitFor(() => expect(having(one.id)).toBeUndefined())
+      await waitFor(() => expect(notices()).toEqual([`${one.name} deleted.`]))
+      expect(strip()).toBeNull()
+    }
+  )
+
+  it('an agent that is the last to have a project keeps it, still shown, until a yes deletes it', async () => {
+    await mount()
+    await askToDelete()
+    shareElsewhere('web', ['scout'])
+    click('Remove from Scout')
+
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('This removes the saved project'))
+    await waitFor(() => expect(Object.keys(copies())).toEqual(['scout']))
+    expect([having('web'), shown(), notices()]).toEqual([['scout'], 'Website', []])
+
+    click('Delete')
+    await waitFor(() => expect(having('web')).toBeUndefined())
+    await waitFor(() => expect(notices()).toEqual(['Website deleted.']))
+  })
 })
 
 it('a project that goes in another window gives way to all chats: the picks go, and the focus goes on from the list', async () => {
@@ -637,8 +821,8 @@ it.each([
   { change: () => rename('Webshop'), method: 'projects.update', what: 'a name' },
   { change: () => void paint(), method: 'projects.update', what: 'a color' },
   {
-    change: () => {
-      choose('Share with agents…')
+    change: async () => {
+      await askToShare()
       tick('Hermes')
       click('Save')
     },
@@ -646,16 +830,16 @@ it.each([
     what: 'other agents'
   },
   {
-    change: () => {
-      choose('Delete project')
+    change: async () => {
+      await askToDelete()
       click('Remove from Hermes')
     },
-    method: 'projects.set_agents',
+    method: 'projects.leave',
     what: 'to take it from one agent'
   },
   {
-    change: () => {
-      choose('Delete project')
+    change: async () => {
+      await askToDelete()
       click('Delete for all agents')
     },
     method: 'projects.delete',
@@ -665,13 +849,32 @@ it.each([
   await mount()
   const before = copies()
   refused = method
-  change()
+  await change()
 
   await waitFor(() => expect(errors()).toHaveLength(1))
   await waitFor(() => expect(copies()).toEqual(before))
   expect(shown()).toBe('Website')
   expect(titles()).toEqual(['Order flour', 'Draw a logo'])
 })
+
+it.each([
+  { by: 'ops', id: 'garden', name: 'Garden', yes: 'Delete' },
+  { by: 'default', id: 'web', name: 'Website', yes: 'Delete for all agents' },
+  { by: 'default', id: 'web', name: 'Website', yes: 'Remove from Scout' }
+])(
+  '$yes at a gateway that cannot be reached: said once, and nothing is said to be deleted; $name is shown',
+  async one => {
+    await mount(one)
+    await askToDelete(one.name)
+    gateway.request.mockRejectedValue(new Error('not connected'))
+    click(one.yes)
+
+    await waitFor(() => expect(errors()).toHaveLength(1))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 2_000 })
+    await rest()
+    expect([notices().length, shown()]).toEqual([1, one.name])
+  }
+)
 
 // ── What an agent was asked before ──────────────────────────────────────────────────────────────
 
@@ -696,37 +899,34 @@ function askBefore() {
 }
 
 const REMOVALS = [
+  { id: 'garden', left: [], name: 'Garden', of: 'ops', what: 'deleted', yes: 'Delete' },
   {
-    change: () => (choose('Delete project', 'Garden'), click('Delete')),
-    id: 'garden',
-    left: [],
-    of: 'ops',
-    what: 'deleted'
-  },
-  {
-    change: () => (choose('Delete project'), click('Delete for all agents')),
     id: 'web',
     left: [],
+    name: 'Website',
     of: 'default',
-    what: 'deleted for all agents'
+    what: 'deleted for all agents',
+    yes: 'Delete for all agents'
   },
   {
-    change: () => (choose('Delete project'), click('Remove from Hermes')),
     id: 'web',
     left: ['scout'],
+    name: 'Website',
     of: 'default',
-    what: 'taken from its agent'
+    what: 'taken from its agent',
+    yes: 'Remove from Hermes'
   }
 ]
 
 it.each(REMOVALS.flatMap(removal => [true, false].map(first => ({ ...removal, first }))))(
   '$what, a project does not come back with an answer from before, whether that is first ($first) or last',
-  async ({ change, first, id, left, of }) => {
+  async ({ first, id, left, name, of, yes }) => {
     await mount({ by: of, id })
+    await askToDelete(name)
     const answerNow = askBefore()
     const saved = deferred<void>()
     saving = () => saved.promise
-    change()
+    click(yes)
     await rest()
     expect(strip()).toBeNull()
 
@@ -748,11 +948,12 @@ it.each(REMOVALS)(
   async one => {
     await mount({ by: one.of, id: one.id })
     const before = copies(one.id)
+    await askToDelete(one.name)
     const answerNow = askBefore()
     const saved = deferred<void>()
-    refused = one.what === 'taken from its agent' ? 'projects.set_agents' : 'projects.delete'
+    refused = one.what === 'taken from its agent' ? 'projects.leave' : 'projects.delete'
     saving = () => saved.promise
-    one.change()
+    click(one.yes)
     await answerNow()
     await rest()
     expect(strip()).toBeNull()

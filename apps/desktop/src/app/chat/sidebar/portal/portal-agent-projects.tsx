@@ -22,8 +22,9 @@ import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { withTimeout } from '@/lib/with-timeout'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
-import { confirm } from '@/store/confirm'
+import { confirm, settleConfirm } from '@/store/confirm'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -100,6 +101,10 @@ const DROP_TARGET = [
 const DRAGGING = 'opacity-60'
 
 const DEFAULT_PROJECT_ICON = 'folder'
+
+const DOUBLE_CLICK_MS = 500
+/** Nothing else can be done while a question waits for its gateway, whose connection may have to be opened first. */
+const ANSWER_WAIT_MS = 2_000
 
 interface ProjectRowProps {
   agent: SimplifiedAgent
@@ -615,11 +620,15 @@ export function usePortalProjectActions({
 
   const machineAgents = agentsOnMachine(roster.length ? roster : [agent], owner.connectionId)
   const shareable = Boolean(project.backend) && Array.isArray(project.agents) && machineAgents.length >= 2
-  const sharedAgentNames = (project.agents ?? []).map(
-    name =>
-      machineAgents.find(candidate => backendProfileOf(candidate).toLowerCase() === name.toLowerCase())?.label ?? name
-  )
-  const sharedLabel = isSharedProject(project) ? p.sharedWith(sharedAgentNames.join(', ')) : undefined
+  const sharedWith = (agents: readonly string[]) => {
+    const sharedAgentNames = agents.map(
+      name =>
+        machineAgents.find(candidate => backendProfileOf(candidate).toLowerCase() === name.toLowerCase())?.label ?? name
+    )
+
+    return p.sharedWith(sharedAgentNames.join(', '))
+  }
+  const sharedLabel = isSharedProject(project) ? sharedWith(project.agents ?? []) : undefined
 
   const startChatInProject = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
@@ -688,33 +697,61 @@ export function usePortalProjectActions({
     notify({ durationMs: 2_000, kind: 'success', message: project.path, title: t.common.copied })
   }
 
-  const confirmDelete = async () => {
-    deletePortalProjectSynced(owner, project)
-    notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
+  // For the agents that the question named: where the project has others by then its gateway leaves
+  // it as it is, and the question is asked again.
+  const confirmDelete = async (agents = project.agents, by = owner) => {
+    const outcome = await deletePortalProjectSynced(by, { ...project, agents }, undefined, agents)
+
+    if (outcome === 'done') {
+      notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
+    } else if (outcome !== 'refused') {
+      askNext(outcome, by)
+    }
+
+    return outcome === 'done'
   }
 
   // One shell-level confirm host keeps the question alive across the narrow
-  // breakpoint, where this row (and its sidebar) unmounts. A shared project
-  // instead opens a two-action dialog so it is never deleted for everyone by reflex.
-  const requestDelete = () => {
-    if (isSharedProject(project)) {
-      setSharedDeleteOpen(true)
-
-      return
-    }
+  // breakpoint, where this row (and its sidebar) unmounts.
+  const askDelete = (agents = project.agents, by = owner) => {
+    const shared = agents && isSharedProject({ agents })
 
     void confirm({
-      confirmLabel: p.menuDelete,
-      description: p.deleteConfirm,
+      confirmLabel: shared ? p.deleteForAllAgents : p.menuDelete,
+      description: shared ? `${sharedWith(agents)}\n${p.deleteConfirm}` : p.deleteConfirm,
       destructive: true,
-      onConfirm: confirmDelete,
+      onConfirm: async () => {
+        // Refused, or with no answer yet, the question closes, and not as done: a notice says how it went.
+        if (!(await withTimeout(confirmDelete(agents, by), ANSWER_WAIT_MS, 'projects.delete').catch(() => false))) {
+          window.setTimeout(() => settleConfirm(false))
+          throw new Error()
+        }
+      },
       title: copy.deleteConfirmTitle(project.name)
     }).then(onClosed)
   }
 
+  // A question that follows another one does not come up under the second click of a double one.
+  const askNext = (agents: string[] | undefined, by: AgentSidebarOwner) =>
+    void window.setTimeout(() => askDelete(agents, by), DOUBLE_CLICK_MS)
+
+  // A shared project instead opens a two-action dialog so it is never deleted for everyone by reflex.
+  const requestDelete = (agents = project.agents) => {
+    if (isSharedProject({ agents })) {
+      setSharedDeleteOpen(true)
+    } else {
+      askDelete(agents)
+    }
+  }
+
   const removeFromAgent = (from: { owner: AgentSidebarOwner; project: PortalProject }) => {
-    if (removePortalProjectAgentSynced(from.owner, from.project)) {
-      setSharedDeleteOpen(false)
+    // To take it from the only one that has it is to delete it.
+    const onLast = (agents?: string[]) => askNext(agents, from.owner)
+
+    setSharedDeleteOpen(false)
+
+    if (!removePortalProjectAgentSynced(from.owner, from.project, onLast)) {
+      onLast(from.project.agents)
     }
   }
 
@@ -739,7 +776,7 @@ export function usePortalProjectActions({
     onAttachFolder: attachFolder,
     onCloseAutoFocus: onMenuCloseAutoFocus,
     onCopyPath: copyProjectPath,
-    onRequestDelete: requestDelete,
+    onRequestDelete: () => requestDelete(),
     onRequestRename: requestRename,
     onSetActive: projectId => void setActiveProject(projectId),
     onShare: () => setShareOpen(true),
@@ -753,9 +790,10 @@ export function usePortalProjectActions({
     cancelRename,
     commitRename,
     dialogs: {
+      deleteSharedBody: p.deleteSharedBody,
       machineAgents,
       onClosed,
-      onDelete: confirmDelete,
+      onDelete: () => void confirmDelete(),
       onRemove: removeFromAgent,
       onShare: (agents: string[]) => setPortalProjectAgentsSynced(owner, project, agents),
       owner,
@@ -770,6 +808,7 @@ export function usePortalProjectActions({
     draft,
     menuProps,
     renaming,
+    requestDelete,
     setDraft
   }
 }
@@ -925,8 +964,9 @@ function PortalProjectRow({
 }
 
 /** Which agents share the project, and what deleting a shared one takes it from: `removable` are the agents it can be
- *  taken from alone. Of several, the text names all of them, where "this agent" would name none. */
+ *  taken from alone. */
 export function PortalProjectDialogs({
+  deleteSharedBody,
   machineAgents,
   onClosed,
   onDelete,
@@ -938,8 +978,7 @@ export function PortalProjectDialogs({
   setShareOpen,
   setSharedDeleteOpen,
   shareOpen,
-  sharedDeleteOpen,
-  sharedLabel
+  sharedDeleteOpen
 }: ReturnType<typeof usePortalProjectActions>['dialogs']) {
   const { t } = useI18n()
   const p = t.sidebar.projects
@@ -964,7 +1003,7 @@ export function PortalProjectDialogs({
         <DialogContent className="sm:max-w-md" data-slot="portal-shared-delete-dialog" onCloseAutoFocus={onClosed}>
           <DialogHeader>
             <DialogTitle>{p.deleteSharedTitle(project.name)}</DialogTitle>
-            <DialogDescription>{removable.length > 1 ? sharedLabel : p.deleteSharedBody}</DialogDescription>
+            <DialogDescription>{deleteSharedBody}</DialogDescription>
           </DialogHeader>
           <DialogFooter className={removable.length > 1 ? 'sm:flex-wrap' : undefined}>
             <Button onClick={() => setSharedDeleteOpen(false)} type="button" variant="outline">
@@ -979,7 +1018,7 @@ export function PortalProjectDialogs({
             <Button
               onClick={() => {
                 setSharedDeleteOpen(false)
-                void onDelete()
+                onDelete()
               }}
               type="button"
               variant="destructive"

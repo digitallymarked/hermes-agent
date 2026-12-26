@@ -2,7 +2,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -48,7 +48,7 @@ vi.mock('@/store/gateway', async importOriginal => ({
 
 const { document } = window
 const noop = () => {}
-const api = vi.fn(async (_request: unknown) => ({ sessions: [], total: 0 }))
+const api = vi.fn(async (_request: unknown): Promise<unknown> => ({ sessions: [], total: 0 }))
 
 const chat = (title: string, last_active: number, profile = 'default') =>
   makeSessionInfo({ id: title, last_active, profile, settled_at: null, started_at: 50, title })
@@ -154,6 +154,7 @@ const leaveUnanswered = () =>
 let unanswered: (() => void)[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   cleanup()
   unanswered.forEach(answer => answer())
   unanswered = []
@@ -799,22 +800,90 @@ it('the page of the chosen project is read again once a change has made the side
   await waitFor(() => expect(titles()).toEqual(['New order', 'Old order']))
 })
 
-it('a project that only this window has does not say that it is empty while it still tries to read a chat of it', async () => {
-  api.mockImplementation(async request => {
-    if ((request as { path: string }).path.includes('/lost')) {
-      throw new Error('timeout')
-    }
+/** A gateway where the agents named share a project, each with a chat of its own there. */
+const sharing =
+  (chats: Record<string, string>) =>
+  async (_connection: unknown, agent: unknown, method: unknown): Promise<unknown> => {
+    const title = chats[String(agent)]
+    const { project: node } = page('Shop', ...(title ? [chat(title, 40, String(agent))] : []))
 
-    return { sessions: [], total: 0 }
-  })
-  give([project('Shop')], { lost: 'Shop' })
+    return method === 'projects.project_sessions'
+      ? { project: node }
+      : { projects: title ? [{ ...node, agents: Object.keys(chats), name: 'Shop' }] : [] }
+  }
+
+it('a shared project counts nothing while one of its agents has given no copy, and says so where that one could not be asked', async () => {
+  const answer = sharing({ default: 'Order flour', scout: 'Draw a logo' })
+  const scout = deferred<unknown>()
+  gateway.request.mockImplementation((connection, agent, method) =>
+    agent === 'scout' ? scout.promise : answer(connection, agent, method)
+  )
+  give([project('Shop', { agents: ['default', 'scout'], backend: true })])
   mount()
   choose('Shop')
-  await waitFor(() => expect($portalLocalProjectSessions.get()).not.toEqual({}))
-  await rest()
+  await waitFor(() => expect(titles()).toEqual(['Order flour']))
+  expect([retry(), count('Shop')]).toEqual([null, undefined])
 
-  expect(skeletons()).toBeGreaterThan(0)
-  expect([nothing(), count('Shop')]).toEqual([null, undefined])
+  scout.reject(new Error('offline'))
+  await waitFor(() => expect(retry()).toBeTruthy())
+  expect([titles(), count('Shop')]).toEqual([['Order flour'], undefined])
+
+  gateway.request.mockImplementation(answer)
+  fireEvent.click(retry()!)
+  await waitFor(() => expect(titles()).toEqual(['Draw a logo', 'Order flour']))
+  expect([retry(), count('Shop')]).toEqual([null, '2'])
+})
+
+it('a shared project that one of its agents does not list is asked about again, and counts what the answers leave it', async () => {
+  gateway.request.mockImplementation(sharing({ default: 'Order flour' }))
+  give([project('Shop', { agents: ['default', 'scout'], backend: true })])
+  mount()
+  choose('Shop')
+
+  await waitFor(() => expect(count('Shop')).toBe('1'))
+  expect([titles(), retry()]).toEqual([['Order flour'], null])
+})
+
+// Each with a chat of its own: one that could not be read is not asked for again at once.
+describe('a project that only this window has, of which a chat cannot be read,', () => {
+  let answer: () => object = () => ({})
+
+  beforeEach(() => {
+    answer = () => {
+      throw new Error('timeout')
+    }
+    api.mockImplementation(async request =>
+      (request as { path: string }).path.includes('/lost') ? answer() : { sessions: [], total: 0 }
+    )
+  })
+
+  it('does not say that it is empty', async () => {
+    give([project('Shop')], { 'lost for now': 'Shop' })
+    mount()
+    choose('Shop')
+    await waitFor(() => expect(retry()).toBeTruthy())
+    expect([titles(), nothing(), count('Shop')]).toEqual([[], null, undefined])
+  })
+
+  it('does not count the others as all, also once it has given up trying by itself, until a Retry has it', async () => {
+    vi.useFakeTimers()
+    give([project('Shop')], { lost: 'Shop', 'New order': 'Shop' })
+    $sessions.set([chat('New order', 100)])
+    mount()
+    act(() => $inboxProject.set({ owner: { connectionId: 'local', profile: 'default' }, projectId: 'Shop' }))
+
+    for (const wait of [100, 2_000, 8_000, 30_000, 60_000]) {
+      await act(() => vi.advanceTimersByTimeAsync(wait))
+      expect(retry()).toBeTruthy()
+      expect([titles(), count('Shop')]).toEqual([['New order'], undefined])
+    }
+
+    answer = () => ({ ...chat('Old order', 40), id: 'lost' })
+    fireEvent.click(retry()!)
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    expect(titles()).toEqual(['New order', 'Old order'])
+    expect([retry(), count('Shop')]).toEqual([null, '2'])
+  })
 })
 
 it('a project whose chats are all settled is not said to have none: they are in Settled, or past what that has read', async () => {

@@ -83,9 +83,8 @@ export function AgentDirectoryGroupChats({ groups, searching }: AgentDirectoryGr
   const { read } = groups
   const count = groups.rooms.length + groups.names.length
   const loading = count === 0 && read.state === 'loading'
-  // A read that missed some agents' group chats does not know that there are none, either.
-  const failed = read.state === 'failed' || Boolean(read.unreadProfiles?.length)
-  const none = count === 0 && !loading && !failed
+  // A read that failed, or missed some agents' group chats, does not know that there are none.
+  const none = count === 0 && !loading && !read.partial
 
   // A search drops the section it emptied, as it does one of agents.
   if (none && searching) {
@@ -121,7 +120,7 @@ export function AgentDirectoryGroupChats({ groups, searching }: AgentDirectoryGr
               <GroupChatRows matches={groups} onOpen={open} />
             </div>
           )}
-          {failed && <GroupChatsFailure onRetry={read.retry} />}
+          {read.partial && <GroupChatsFailure onRetry={read.retry} />}
         </PageCard>
       )}
     </PageSection>

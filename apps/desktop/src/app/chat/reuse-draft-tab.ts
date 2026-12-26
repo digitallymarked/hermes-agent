@@ -18,9 +18,15 @@ import {
   getSessionOwnerHints,
   sessionMatchesStoredId
 } from '@/store/session'
-import { $sessionStates, $sessionTiles, focusOpenSession, type SessionTile } from '@/store/session-states'
+import {
+  $draftSessionIds,
+  $sessionStates,
+  $sessionTiles,
+  focusOpenSession,
+  type SessionTile
+} from '@/store/session-states'
 
-import { mainChatOccupied } from '../open-session'
+import { mainChatOccupied, opensOneChat } from '../open-session'
 import { $workspaceIsPage } from '../routes'
 
 const hasQueued = (...keys: (string | undefined)[]): boolean => {
@@ -109,9 +115,10 @@ export function isUntouchedDraftTile(tile: SessionTile): boolean {
   )
 }
 
+// A row without a message is this window's own, as a new split's is: no gateway lists a chat before its first one.
 const neverSentWithText = (target: string, id: string, runtimeId: null | string | undefined): boolean =>
   !(runtimeId && $sessionStates.get()[runtimeId]?.messages.length) &&
-  !$sessions.get().some(session => sessionMatchesStoredId(session, id)) &&
+  !$sessions.get().some(session => session.message_count > 0 && sessionMatchesStoredId(session, id)) &&
   (!draftIsEmpty(target, id) || hasQueued(id, runtimeId ?? undefined))
 
 /** Something is typed in a chat that was never sent. The sidebar has a row for that only while it is open. */
@@ -126,6 +133,11 @@ export function mainHasUnsentText(): boolean {
     ? neverSentWithText('main', id, $activeSessionId.get())
     : !$workspaceIsPage.get() && !draftIsEmpty('main', freshDraftScope())
 }
+
+/** Whether a chat can take main's place. With one chat open at a time none does in which nothing was sent yet: the next
+ *  one opened there would close it, with whatever is typed in it by then. */
+export const canMoveIntoMain = (tile: SessionTile): boolean =>
+  !opensOneChat() || !($draftSessionIds.get().includes(tile.storedSessionId) || tileHasUnsentText(tile))
 
 /** Main holds a blank new chat in the new-chat project: no session yet, no page over it, nothing typed. */
 function mainIsUntouchedDraft(): boolean {

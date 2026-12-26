@@ -1,5 +1,12 @@
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $layoutTree, isPaneVisible, treePanesWithPrefix } from '@/components/pane-shell/tree/store'
+import {
+  $layoutTree,
+  displayedPaneInGroup,
+  isPaneVisible,
+  moveTreePanes,
+  noteActiveTreeGroup,
+  treePanesWithPrefix
+} from '@/components/pane-shell/tree/store'
 
 import { sessionNeedsInput } from '../session-card-wait'
 import { $focusedTreePaneId, TILE_PANE_PREFIX } from '../session-focus'
@@ -62,6 +69,26 @@ export function rememberSessionTileStack(active: string) {
   })
 
   saveTiles(orderTilesByTree(tree, stacked) ?? stacked)
+}
+
+/** A chat that is alone in a pane beside main's leaves that pane, and stays open under the chat in main. False where its
+ *  pane has other tabs, or is main's. */
+export function stackLoneChatWithMain(storedSessionId: string): boolean {
+  const pane = `${TILE_PANE_PREFIX}${storedSessionId}`
+  const tree = $layoutTree.get()
+  const own = tree && findGroupOfPane(tree, pane)
+  const main = tree && findGroupOfPane(tree, 'workspace')
+
+  if (!main || own === main || own?.panes.length !== 1) {
+    return false
+  }
+
+  const front = displayedPaneInGroup(main)
+  moveTreePanes([pane], { groupId: main.id, pos: 'center' }, front)
+  noteActiveTreeGroup(main.id)
+  rememberSessionTileStack(front)
+
+  return true
 }
 
 /** Whether a pane is stacked with main. What docks at one that is not in the tree is, too. */

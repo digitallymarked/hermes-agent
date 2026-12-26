@@ -19,8 +19,8 @@ _registry = HandlerRegistry()
 method = _registry.method
 
 
-# JSON-RPC error codes: generic failure / id resolved to nothing / invalid argument.
-_E_PROJECTS, _E_NO_PROJECT, _E_PROJECT_ARG = 5061, 5062, 5063
+# JSON-RPC error codes: generic failure / id resolved to nothing / invalid argument / it has other agents.
+_E_PROJECTS, _E_NO_PROJECT, _E_PROJECT_ARG, _E_PROJECT_AGENTS = 5061, 5062, 5063, 5064
 
 
 class _NoProject(Exception):
@@ -48,6 +48,8 @@ def _projects_method(name: str):
             except _NoProject:
                 return _err(rid, _E_NO_PROJECT, "no such project")
             except ValueError as e:
+                if isinstance(e, pdb.ProjectAgentsChanged):
+                    return _err(rid, _E_PROJECT_AGENTS, str(e), {"agents": e.agents})  # ty: ignore[unresolved-reference]
                 return _err(rid, _E_PROJECT_ARG, str(e))
             except Exception as e:
                 return _err(rid, _E_PROJECTS, str(e))
@@ -136,6 +138,12 @@ def _(rid, params, pdb, conn) -> dict:
     return _ok(rid, {"project": updated.to_dict()})  # ty: ignore[unresolved-reference]
 
 
+@_projects_method("projects.leave")
+def _(rid, params, pdb, conn) -> dict:
+    pdb.leave_project(conn, _require_project(pdb, conn, params).id)
+    return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
+
+
 @_projects_method("projects.archive")
 def _(rid, params, pdb, conn) -> dict:
     proj = _require_project(pdb, conn, params)
@@ -145,7 +153,7 @@ def _(rid, params, pdb, conn) -> dict:
 
 @_projects_method("projects.delete")
 def _(rid, params, pdb, conn) -> dict:
-    pdb.delete_project(conn, _require_project(pdb, conn, params).id)
+    pdb.delete_project(conn, _require_project(pdb, conn, params).id, agents=params.get("agents"))
     return _ok(rid, _projects_payload(conn))
 
 

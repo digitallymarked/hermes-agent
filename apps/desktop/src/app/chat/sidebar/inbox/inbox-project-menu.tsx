@@ -6,6 +6,8 @@ import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-p
 import { $inboxProject } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
+import { agentsToName } from '@/store/portal-project-removal'
+import type { PortalProject } from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
 import { setActiveProject } from '@/store/projects'
 
@@ -19,7 +21,7 @@ import { usePortalProjectsCopy } from '../portal/portal-projects-copy'
 import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { clearInboxSelection } from './inbox-selection'
-import { repeats } from './project-choices'
+import { hasProject, repeats } from './project-choices'
 import type { RowProject } from './use-inbox-projects'
 import type { InboxSidebarLists } from './use-inbox-sidebar'
 
@@ -67,7 +69,7 @@ export function useProjectMenu({ copies, listRef, sidebar }: ProjectMenuOptions)
     })
   }
 
-  const { dialogs, menuProps, renaming, ...field } = usePortalProjectActions({
+  const { dialogs, menuProps, renaming, requestDelete, ...field } = usePortalProjectActions({
     agent: agentOf(owner),
     allAgentSessionIds: [...all, ...settled].map(row => row.id),
     onClosed: focusBack,
@@ -80,18 +82,31 @@ export function useProjectMenu({ copies, listRef, sidebar }: ProjectMenuOptions)
   // the copy that is to go, or one that is to stay. If the gateway refuses, the copy comes back and the project with it.
   const goBy = (one: AgentSidebarOwner) => $inboxProject.set({ owner: one, projectId: project.id })
 
+  /** What asks about the agents that have the project names them by their gateway's word: a copy here can be from before
+   *  one came or went. */
+  const withAgents = async (ask: (present: PortalProject['agents']) => void) => {
+    const present = await agentsToName(owner, project)
+
+    if (stripRef.current) {
+      ask(present)
+    }
+  }
+
+  const askToDelete = (present: PortalProject['agents']) => {
+    goBy(owner)
+    requestDelete(present)
+  }
+
   const active = agentSidebarKey({ connectionId: activeConnection, profile: activeProfile })
-  const labels = copies.map(copy => agentOf(copy.owner).label)
+  const theirs = copies.filter(copy => hasProject(copy.owner, project))
+  const labels = theirs.map(copy => agentOf(copy.owner).label)
 
   return {
     dialogs: (
       <PortalProjectDialogs
         {...dialogs}
-        onDelete={() => {
-          goBy(owner)
-
-          return dialogs.onDelete()
-        }}
+        // Of several, the text names all of them, where "this agent" would name none.
+        deleteSharedBody={dialogs.sharedLabel ?? dialogs.deleteSharedBody}
         onRemove={from => {
           goBy(from.owner)
           dialogs.onRemove(from)
@@ -101,21 +116,24 @@ export function useProjectMenu({ copies, listRef, sidebar }: ProjectMenuOptions)
           goBy({ ...owner, profile: names[0] })
           dialogs.onShare(names)
         }}
-        removable={copies.map((copy, at) => ({
-          ...copy,
-          label: repeats(labels, labels[at]) ? copy.owner.profile : labels[at]
+        removable={theirs.map((copy, at) => ({
+          label: repeats(labels, labels[at]) ? copy.owner.profile : labels[at],
+          owner: copy.owner,
+          project
         }))}
       />
     ),
     menu: (
       <PortalProjectMenu
         {...menuProps}
+        onRequestDelete={() => void withAgents(askToDelete)}
         // The active project is the window's own agent's, whoever else has it.
         onSetActive={
           copies.some(copy => agentSidebarKey(copy.owner) === active)
             ? id => void setActiveProject(id).catch(error => notifyError(error, t.errors.genericFailure))
             : undefined
         }
+        onShare={() => void withAgents(menuProps.onShare)}
         onStartChat={() => {
           clearInboxSelection()
           menuProps.onStartChat()

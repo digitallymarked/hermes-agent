@@ -424,9 +424,10 @@ None comes up by itself when the chat over it closes or the layout is reset, nor
 reach a page in the same column. They are there again once the list is turned off. A split canvas has its tab strips
 and behaves as above, but for Close pane, which leaves one pane fewer and closes the pane's chats, as no strip would
 show them in the other one; their turns go on. In main's own pane that is main's chat, and the one beside it takes its
-place. A chat that was never sent stays open with what was typed in it, since its tab is its only row in the list. So
-does a tab that main's column got while the canvas was split: nothing tells it from those that were there before the
-list and have to stay.
+place. A chat that was never sent stays open with what was typed in it, also as ⌘W closes its pane, since its tab is its
+only row in the list: a new split's row too is this window's own until its first message is saved. Main takes no such
+chat over, as the next one opened there would close it. A tab that main's column got while the canvas was split stays as
+well: nothing tells it from those that were there before the list and have to stay.
 
 In that list several chats can be picked to settle or reopen together:
 ⌘/Ctrl-click, Shift-click for a range, or Select in a row's menu, after which plain clicks and taps pick.
@@ -434,12 +435,14 @@ There are no checkboxes: a picked chat takes the pressed fill inside a 1.5px rul
 (`--portal-sidebar-row-picked-rule`), and the open one keeps its own fill, inside a brand rule. A picked
 row hides its ⋯ and ✓ but not its age, so nothing in it moves under the pointer; on touch every row hides
 them while chats are picked, so a tap can only pick. A chat that Settle would leave alone (running,
-waiting, pinned) cannot be picked, and picks are of one side of Settled, so the strip for them is a count,
+waiting, pinned, never sent) cannot be picked, and picks are of one side of Settled, so the strip for them is a count,
 one verb and ×. It stands in the place of New chat, or of the search field, at their height
 (`--portal-row-panel`), and nothing under it moves. In the narrowest sidebars the verb drops its icon and
 the count's words, never its number, end in an ellipsis. Settle and Reopen take a chat as it was seen: one that
 ran or was archived since, or left the project the list is narrowed to, stays as it is, and the notice counts it.
-Undo takes back that one settle or reopen, and nothing that came after it.
+Undo takes back that one settle or reopen, and nothing that came after it. There is one Undo at a time, the last
+action's: its notice takes the card of the one before, in place, as the stack would keep that in front. A notice of
+something that failed stays until it is closed, and only its Undo goes.
 
 That list narrows to one project at a time. The Filters menu gives it one line, the first, which ends in the
 project's name or All, so the menu is as tall and as wide with 240 projects as with one; the projects are in
@@ -448,12 +451,13 @@ ones with a loaded chat by the latest and the others by name; the order is taken
 moves until it closes. Names wrap and are never cut, and two of one name say whose they are on a second line
 in meta size, with the folder, or else when it was made, where that is the same too. From 8 projects on a
 search field stays over the scrolling rows and has the caret however the list was opened, except by a tap,
-where the on-screen keyboard would cover it; the first match wears the highlight and is what Enter takes. A
-choice closes both menus. While a project is chosen the Filters button is active and names it, in the header
-on slim and rows as for any filter, and a strip over the chats says which it is, counts them once the first
-page is in (skeletons until then) and clears it with ×. "No chats yet" and a count of 0 are said only of a
-project known to be empty: chats that could not be read say so with Retry, and settled ones are on the shelf.
-Reset to defaults and the summary bar are for order and status, and leave the project alone.
+where the on-screen keyboard would cover it; the first match wears the highlight and is what Enter takes. Each
+word typed is looked for in the project's name and in its agents', drawn or not. A choice closes both menus. While a
+project is chosen the Filters button is active and names it, in the header on slim and rows as for any filter, and a
+strip over the chats says which it is, counts them once the first page is in (skeletons until then) and clears it with
+×. "No chats yet" and a count of 0 are said only of a project known to be empty: chats that could not be read say so
+with Retry, and settled ones are on the shelf. Nor are the others counted while some could not be read, or while an
+agent that shares the project has yet to list it. Reset to defaults and the summary bar are for order and status, and leave the project alone.
 
 The strip is the one place in that list with the project's own menu, the ⋯ of its row in the sidebar by agent but
 for Move up and Move down, which move that row. It runs name, count, ⋯, ×: in the narrowest sidebar only the
@@ -462,8 +466,12 @@ is, alone with the icon, and moves nothing. The strip stands for the project of 
 name, color, icon, folders and agents are one record at their gateway, so a change is asked for once, by the
 default agent, or where that does not have the project by the one it was chosen by; New chat starts with that
 one too. What is one agent's alone says whose: Remove from has a button for each, and Set active is there only
-where the window's own agent has the project. A deleted project gives way to all chats and hands the focus to the
-list, and an answer from before that does not bring it back; where the gateway refuses, the list is back on it.
+where the window's own agent has the project. What asks about its agents, to share it or to delete it, goes by their
+gateway's word on who has it. A yes to delete it is for those: where others have it by then the gateway changes
+nothing, and the question is asked again. Remove from takes it from that agent alone, whoever else has it by then, and
+not from the last one, where it asks to delete it. A deleted project gives way to all chats and hands the focus to the
+list, and an answer from before that does not bring it back; it is said to be deleted once the gateway has done it.
+Where that refuses, this is said once, and the list is back on the project.
 
 That list has no group chats, so while it is the sidebar the Agents page has them, under a heading of their own
 between the agents and what all agents share (`agent-settings/directory-group-chats.tsx`); with the sidebar by
@@ -471,8 +479,10 @@ agent the page has none. They are that sidebar's rows, menus and dialog in the a
 glyph tile where an agent has its 50px orb. New group chat stands on the heading in every state, so the first
 one is as near as the tenth and the button never moves. "None" is said only of a read that came back whole;
 until then two skeleton rows stand in, and one that failed, or missed an agent's group chats, says so with
-Retry. The page's search answers for both lists and is there once either has 9. Opening one goes to the chat
-first, so Back returns to the page.
+Retry, under the ones it knows. The active agent's list stands in for everyone's without a word only at a gateway that
+has no such list for this window. The page's search answers for both lists and is there once either has 9. Opening one
+goes to the chat first, so Back returns to the page. The dialog that makes one sends nothing more once it is closed, and
+opens nothing: a group chat its gateway had made by then is in the list.
 
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at

@@ -4,12 +4,15 @@ import { useEffect } from 'react'
 import { HashRouter, type NavigateFunction, useLocation, useNavigate } from 'react-router'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { closeActiveTab } from '@/app/chat/close-tab'
 import { paneMirror } from '@/app/chat/pane-mirror'
+import { requestCloseSessionTile } from '@/app/chat/session-tile'
 import { collectCurrentProvisionalChats, NEW_SESSION_DRAFT_ID } from '@/app/chat/sidebar/provisional-chats'
-import { openSession } from '@/app/open-session'
+import { openSession, promoteSessionToMain } from '@/app/open-session'
 import { routeSessionId } from '@/app/routes'
+import { upsertOptimisticSession } from '@/app/session/hooks/use-session-actions/utils'
 import { StableNavigateProvider } from '@/app/stable-navigate'
-import { collectGroups, group } from '@/components/pane-shell/tree/model'
+import { collectGroups, findGroupOfPane, group } from '@/components/pane-shell/tree/model'
 import { registerUntabbedPanes } from '@/components/pane-shell/tree/pane-handlers'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -18,18 +21,21 @@ import { registry } from '@/contrib/registry'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import { clearQueuedPrompts, enqueueQueuedPrompt } from '@/store/composer-queue'
+import { $freshSessionRequest } from '@/store/profile'
 import {
   $freshDraftReady,
   $selectedStoredSessionId,
+  $sessions,
   $unlistedSessionOwnerRows,
   setSelectedStoredSessionId
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import type { SessionProfileRoute } from '@/store/session-request-router'
 import {
   $sessionTiles,
   $workingSessionIds,
   clearAllSessionStates,
-  closeSessionTile,
   openSessionTile,
   patchSessionTile,
   publishSessionState,
@@ -97,7 +103,7 @@ beforeAll(() => {
   provideZoneHeader(usePortalZoneHeader)
   paneMirror({
     anchor: tile => tile.anchor,
-    close: closeSessionTile,
+    close: requestCloseSessionTile,
     dir: tile => tile.dir ?? 'center',
     key: tile => tile.storedSessionId,
     minWidth: '20rem',
@@ -249,6 +255,90 @@ describe('a chat that was never sent, whose only row in the list is its tab’s,
     expect([tabs(), panes()]).toEqual([['next'], [['workspace', 'session-tile:next']]])
     expect([listed(), $focusedStoredSessionId.get()]).toEqual([[NEW_SESSION_DRAFT_ID], 'next'])
     expect(takeSessionDraft(null).text).toBe('Half a thought')
+  })
+})
+
+describe('a new split’s chat, whose row in the list is this window’s own until a message of it is saved,', () => {
+  const load = (id: string, owner?: SessionProfileRoute) => promoteSessionToMain(id, router, owner)
+  const focus = (pane: string) =>
+    act(() => tree.noteActiveTreeGroup(findGroupOfPane(tree.$layoutTree.get()!, pane)!.id))
+  const type = (text: string) => act(() => stashSessionDraft('unsent', text, []))
+
+  // As `openNewSessionTile` leaves it.
+  beforeEach(() => {
+    act(() => {
+      upsertOptimisticSession({ session_id: 'rt-unsent' }, 'unsent')
+      publishSessionState('rt-unsent', createClientSessionState('unsent'))
+    })
+    beside('unsent')
+    act(() => patchSessionTile('unsent', { runtimeId: 'rt-unsent' }))
+  })
+  afterEach(() => {
+    act(() => {
+      stashSessionDraft('unsent', '', [])
+      clearQueuedPrompts('unsent')
+      $sessions.set([])
+    })
+  })
+
+  it.each([
+    { left: 'text', leave: () => stashSessionDraft('unsent', 'Half a thought', []) },
+    {
+      left: 'an attachment',
+      leave: () => stashSessionDraft('unsent', '', [{ id: 'notes', kind: 'file', label: 'notes.txt' }])
+    },
+    { left: 'a queued prompt', leave: () => enqueueQueuedPrompt('unsent', { attachments: [], text: 'And then?' }) }
+  ])('stays open with $left in it, whichever pane closes, until that is saved', ({ leave }) => {
+    act(() => void leave())
+    closePane(1)
+    expect([tabs(), panes()]).toEqual([['unsent'], [['workspace', 'session-tile:unsent']]])
+
+    beside('unsent')
+    closePane(0)
+    expect([tabs(), panes()]).toEqual([['unsent'], [['workspace', 'session-tile:unsent']]])
+    expect($focusedStoredSessionId.get()).toBe('unsent')
+
+    beside('unsent')
+    act(() => $sessions.set([makeSessionInfo({ id: 'unsent', message_count: 1 })]))
+    closePane(1)
+    expect([tabs(), panes()]).toEqual([[], [['workspace']]])
+  })
+
+  it('is not taken into main, where the next chat opened would leave it with what is typed by then', async () => {
+    closePane(0)
+    expect($focusedStoredSessionId.get()).toBe('unsent')
+    type('Half a thought')
+    act(() => openSession('next', router, 'sidebar'))
+    await waitFor(() => expect($focusedStoredSessionId.get()).toBe('next'))
+    expect(tabs()).toEqual(['unsent'])
+
+    beside('unsent')
+    focus('workspace')
+    const asked = $freshSessionRequest.get()
+    act(() => void expect(closeActiveTab(load)).toBe(true))
+    expect([tabs(), panes()]).toEqual([['unsent'], [['workspace'], ['session-tile:unsent']]])
+    expect($freshSessionRequest.get()).not.toBe(asked)
+
+    // One that is saved goes there, past it.
+    act(() => openSessionTile('saved', 'center', 'session-tile:unsent'))
+    focus('workspace')
+    act(() => void closeActiveTab(load))
+    await waitFor(() => expect($selectedStoredSessionId.get()).toBe('saved'))
+    expect(tabs()).toEqual(['unsent'])
+  })
+
+  it('goes behind main’s chat with what was typed in it as ⌘W closes its pane, and closes with nothing in it', () => {
+    type('Half a thought')
+    focus('session-tile:unsent')
+    act(() => void closeActiveTab(load))
+    expect([tabs(), panes()]).toEqual([['unsent'], [['workspace', 'session-tile:unsent']]])
+    expect($focusedStoredSessionId.get()).toBe('open')
+
+    beside('unsent')
+    type('')
+    focus('session-tile:unsent')
+    act(() => void closeActiveTab(load))
+    expect([tabs(), panes()]).toEqual([[], [['workspace']]])
   })
 })
 

@@ -153,12 +153,34 @@ it('puts the projects with a word that begins as typed before ones that only con
   ])
 })
 
-it('finds a project by its agents where the list names them, and by none it does not name', () => {
+it('finds a project by each of its agents, also where the list does not name them', () => {
   const website = { createdAt: 1, id: 'web', name: 'Website' }
-  const notes = { createdAt: 2, id: 'notes', name: 'Notes' }
-  const all = { ...projectsOf(hermes, website, notes), ...projectsOf(scout, website) }
+  const notes = { agents: ['default', 'scout'], backend: true, createdAt: 2, id: 'notes', name: 'Notes' }
+  const all = { ...projectsOf(hermes, website, notes), ...projectsOf(scout, website, notes) }
   const found = (query: string) => said(matchProjects(projectChoices([hermes, scout], all), query))
 
   expect(found('scout web')).toEqual([['Website', 'Scout']])
-  expect(found('hermes')).toEqual([['Website', 'Hermes']])
+  expect(found('hermes')).toEqual([
+    ['Website', 'Hermes'],
+    ['Notes', undefined]
+  ])
+  expect(found('no scout')).toEqual([['Notes', undefined]])
+  expect(found('zebra')).toEqual([])
+})
+
+it('goes by every agent’s copy where one of them says that the project is shared, though the chosen one does not yet', () => {
+  const chosen = { owner: owner(null, 'default'), projectId: 'web' }
+  const alone = { ...shared, agents: ['default'] }
+  const all = { ...projectsOf(hermes, alone), ...projectsOf(scout, shared), ...projectsOf(studioScout, shared) }
+  $portalAgentProjects.set(all)
+
+  expect(projectCopies(all, chosen).map(copy => [copy.owner.connectionId, copy.owner.profile])).toEqual([
+    [null, 'default'],
+    [null, 'scout']
+  ])
+
+  // The same id in a project that each agent keeps to itself is another project.
+  const apart = { ...projectsOf(hermes, alone), ...projectsOf(scout, { ...shared, agents: ['scout'] }) }
+  $portalAgentProjects.set(apart)
+  expect(projectCopies(apart, chosen)).toHaveLength(1)
 })
