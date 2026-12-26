@@ -109,6 +109,24 @@ export function isUntouchedDraftTile(tile: SessionTile): boolean {
   )
 }
 
+const neverSentWithText = (target: string, id: string, runtimeId: null | string | undefined): boolean =>
+  !(runtimeId && $sessionStates.get()[runtimeId]?.messages.length) &&
+  !$sessions.get().some(session => sessionMatchesStoredId(session, id)) &&
+  (!draftIsEmpty(target, id) || hasQueued(id, runtimeId ?? undefined))
+
+/** Something is typed in a chat that was never sent. The sidebar has a row for that only while it is open. */
+export const tileHasUnsentText = ({ runtimeId, storedSessionId }: SessionTile): boolean =>
+  neverSentWithText(`tile:${storedSessionId}`, storedSessionId, runtimeId)
+
+/** The same of the chat in main. */
+export function mainHasUnsentText(): boolean {
+  const id = $selectedStoredSessionId.get()
+
+  return id
+    ? neverSentWithText('main', id, $activeSessionId.get())
+    : !$workspaceIsPage.get() && !draftIsEmpty('main', freshDraftScope())
+}
+
 /** Main holds a blank new chat in the new-chat project: no session yet, no page over it, nothing typed. */
 function mainIsUntouchedDraft(): boolean {
   const owner = resolveNewChatOwnerRoute()

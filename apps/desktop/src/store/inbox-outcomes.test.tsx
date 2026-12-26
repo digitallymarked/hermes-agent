@@ -311,7 +311,8 @@ describe('a turn that no window here saw run', () => {
 })
 
 describe('a chat that is read in another app', () => {
-  const list = (row: object) => $sessions.set([chat('s1', { runtime_generation: 5, ...row })])
+  // A turn counts in the one as it starts and in the other as it ends.
+  const list = (row: object) => $sessions.set([chat('s1', { runtime_generation: 5, runtime_revision: 9, ...row })])
   const shown = () => rowOutcome($shownOutcomes.get(), chat('s1'))
 
   it('loses its label as its list says so, whoever told of the turn', () => {
@@ -326,8 +327,23 @@ describe('a chat that is read in another app', () => {
     // The list was read before that turn, and so was the chat.
     list({ last_read_at: 200, unread: false })
     expect(label()).toBe('finished')
-    list({ last_read_at: 300, runtime_generation: 6, unread: false })
+    list({ last_read_at: 300, runtime_generation: 6, runtime_revision: 10, unread: false })
     expect(label()).toBeUndefined()
+  })
+
+  it.each([
+    { counts: { runtime_revision: 9 }, from: 'a gateway that counts the ends of turns' },
+    { counts: { runtime_revision: undefined }, from: 'an older gateway' }
+  ])('keeps it where the list is from before that turn ended, though it was read by then: $from', ({ counts }) => {
+    list({ ...counts, last_read_at: 100, unread: false })
+    start(6)
+    end(6)
+    // Read here while the turn ran. This answer was on its way as it ended.
+    const late = { ...counts, last_read_at: 200, runtime_generation: 6 }
+    list({ ...late, unread: false })
+    expect(label()).toBe('finished')
+    list({ ...late, unread: true })
+    expect(label()).toBe('finished')
   })
 
   it('keeps it where its gateway does not follow who reads it', () => {
@@ -353,7 +369,7 @@ describe('a chat that is read in another app', () => {
     $selectedStoredSessionId.set('s1')
     start(5)
     end(5)
-    list({ last_read_at: 200, unread: false })
+    list({ last_read_at: 200, runtime_revision: 10, unread: false })
     expect([label(), shown()]).toEqual([undefined, 'finished'])
 
     $selectedStoredSessionId.set(null)

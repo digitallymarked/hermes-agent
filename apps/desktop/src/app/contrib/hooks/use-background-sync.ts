@@ -1214,8 +1214,12 @@ export function rehydrateLiveSessionStatuses(
 
 /** Ask a backend this window is not polling about the turns a reconnect parked
  *  for it, and how its other turns ended. Of those no row is painted: it would
- *  have no later poll to clear it. */
-async function settleParkedTurns(owner: SessionOwnerRoute | string, requestGateway: GatewayRequester): Promise<void> {
+ *  have no later poll to clear it. Answers with the chats whose turn is not over
+ *  yet, or null where the read failed. */
+async function settleParkedTurns(
+  owner: SessionOwnerRoute | string,
+  requestGateway: GatewayRequester
+): Promise<null | string[]> {
   const { connectionId, profile } = typeof owner === 'string' ? { connectionId: null, profile: owner } : owner
   const stateAtRequest = $sessionStates.get()
   const askedFor = new Set(parkedReconnects.values())
@@ -1227,7 +1231,14 @@ async function settleParkedTurns(owner: SessionOwnerRoute | string, requestGatew
   }
 
   noteParkedTurnsAsked(parkedFor(connectionId, profile, askedFor), said)
+
+  return answer && unfinishedIn(answer.list)
 }
+
+const unfinishedIn = ({ sessions }: LiveSessionStatusResponse): string[] =>
+  (sessions ?? []).flatMap(({ session_key, status }) =>
+    session_key && (status === 'working' || status === 'waiting' || status === 'starting') ? [session_key] : []
+  )
 
 /** The turns among `parked` that the live list of one backend answers for. */
 function parkedFor(connectionId: null | string, profile: string, parked: Iterable<ParkedReconnect>): ParkedReconnect[] {

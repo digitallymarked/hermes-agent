@@ -7,7 +7,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
 import { $inboxOutcomes, $shownOutcomes, rowOutcome } from '@/store/inbox-outcomes'
-import { $sessionsChangeTick } from '@/store/live-sync'
+import { $sessionsChangeTick, notifySessionsChanged } from '@/store/live-sync'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
@@ -61,7 +61,8 @@ let answers: Record<string, () => unknown[] | Promise<unknown[]>>
 let asked: string[]
 let away: Set<string>
 
-const settle = () => act(async () => new Promise<void>(resolve => setTimeout(resolve)))
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+const settle = () => (vi.isFakeTimers() ? pass(0) : act(async () => new Promise<void>(resolve => setTimeout(resolve))))
 const list = async (...rows: SessionInfo[]) => {
   act(() => $sessions.set(rows))
   await settle()
@@ -197,11 +198,8 @@ describe('its gateway is asked once', () => {
     expect([label('seen'), asked.length]).toEqual(['failed', 3])
   })
 
-  it.each([
-    ['cannot say', () => Promise.reject(new JsonRpcGatewayError('Method not found', { code: -32601 }))],
-    ['fails', () => Promise.reject(new Error('timed out'))]
-  ])('also where it %s, until it has been away and is back', async (_what, answer) => {
-    answers.work = answer
+  it('also where it cannot say, until it has been away and is back', async () => {
+    answers.work = () => Promise.reject(new JsonRpcGatewayError('Method not found', { code: -32601 }))
     await mount()
     await list(chat('done'))
     await pollAgain()
@@ -213,6 +211,124 @@ describe('its gateway is asked once', () => {
     expect(asked).toEqual(['work'])
     await socketsMove(() => away.clear())
     expect([label('done'), asked]).toEqual(['finished', ['work', 'work']])
+  })
+})
+
+/** A turn ends some time after its last message, and no row tells of that. */
+describe('a gateway that cannot tell yet how the turn of an unread chat ended', () => {
+  const runs = (id: string, status = 'working') => ({ id, session_key: id, status, turn: 5 })
+  const refuses = () => Promise.reject(new Error('timed out'))
+  let seq = 0
+  const news = (profile: string) => {
+    const changes = [{ profile, seq: ++seq, session_ids: ['other'] }]
+    act(() => notifySessionsChanged({ changes }, { connectionId: 'local' }))
+  }
+
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  it.each([
+    ['its turn runs', () => [runs('late')]],
+    ['it waits for an answer', () => [runs('late', 'waiting')]],
+    ['another one is queued', () => [runs('late', 'starting')]],
+    ['the gateway did not answer', refuses]
+  ])('is asked again where %s, until it has told', async (_why, first) => {
+    answers.work = first
+    await mount()
+    await list(chat('late'))
+    expect([label('late'), asked]).toEqual([undefined, ['work']])
+
+    answers.work = () => [ended('late')]
+    await pass(30_000)
+    expect(label('late')).toBe('finished')
+    asked = []
+    await pass(20 * 60_000)
+    expect(asked).toEqual([])
+  })
+
+  it('is asked after growing pauses, and not for ever', async () => {
+    const times: number[] = []
+    answers.work = () => {
+      times.push(Date.now())
+
+      return [runs('late')]
+    }
+    await mount()
+    await list(chat('late'))
+    await pass(60 * 60_000)
+
+    const pauses = times.slice(1).map((time, at) => time - times[at])
+    expect(pauses.length).toBeGreaterThan(3)
+    expect(pauses.length).toBeLessThan(12)
+    expect(pauses).toEqual(pauses.toSorted((a, b) => a - b))
+    expect(pauses.at(-1)).toBeGreaterThan(60_000)
+  })
+
+  it('is asked at once as its connection has news of that agent, also after the last of those pauses', async () => {
+    answers.work = () => [runs('late')]
+    await mount()
+    await list(chat('late'))
+    news('home')
+    await settle()
+    expect(asked).toEqual(['work'])
+    news('work')
+    await settle()
+    expect(asked).toEqual(['work', 'work'])
+
+    await pass(60 * 60_000)
+    asked = []
+    answers.work = () => [ended('late')]
+    news('work')
+    await settle()
+    expect([label('late'), asked]).toEqual(['finished', ['work']])
+    news('work')
+    await settle()
+    expect(asked).toEqual(['work'])
+  })
+
+  it('is asked once more for the news that came while it was answering', async () => {
+    let answer = () => {}
+    answers.work = () => [runs('late')]
+    await mount()
+    await list(chat('late'))
+    // The next question is a long pause away.
+    await pass(2 * 60_000)
+    asked = []
+    answers.work = () => new Promise(resolve => (answer = () => resolve([runs('late')])))
+    news('work')
+    await settle()
+    news('work')
+    await settle()
+    expect(asked).toEqual(['work'])
+
+    answers.work = () => [ended('late')]
+    answer()
+    await settle()
+    expect([label('late'), asked]).toEqual(['finished', ['work', 'work']])
+  })
+
+  it.each<[string, () => void]>([
+    ['was read elsewhere', () => $sessions.set([chat('late', { last_read_at: 200, unread: false })])],
+    ['left the list', () => $sessions.set([])],
+    ['is not looked at, as the Inbox is off', () => setInboxSidebar(false)]
+  ])('is left alone once the chat %s', async (_what, change) => {
+    answers.work = () => [runs('late')]
+    await mount()
+    await list(chat('late'))
+    asked = []
+    act(change)
+    news('work')
+    await pass(20 * 60_000)
+    expect(asked).toEqual([])
+  })
+
+  it('takes no label away that is of the very turn it says runs', async () => {
+    answers.work = () => [ended('done'), runs('late')]
+    await mount()
+    await list(chat('done'), chat('late'))
+    answers.work = () => [runs('done'), runs('late')]
+    await pass(30_000)
+    expect(label('done')).toBe('finished')
   })
 })
 

@@ -3,9 +3,10 @@ import { type ReactNode, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeWorkspaceTab } from '@/app/chat/close-tab'
+import { mainHasUnsentText, tileHasUnsentText } from '@/app/chat/reuse-draft-tab'
 import { useInboxCopy } from '@/app/chat/sidebar/inbox/inbox-copy'
 import { hudTargetSessionId } from '@/app/hud/handoff'
-import { type OpenSessionNavigate, opensOneChat, promoteSessionToMain } from '@/app/open-session'
+import { hidesChatTabs, type OpenSessionNavigate, opensOneChat, promoteSessionToMain } from '@/app/open-session'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { CompactNavButton, CompactNavRow } from '@/app/shell/compact-nav'
@@ -13,7 +14,7 @@ import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
-import type { GroupNode } from '@/components/pane-shell/tree/model'
+import { findGroupOfPane, type GroupNode } from '@/components/pane-shell/tree/model'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderChrome, ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -25,7 +26,8 @@ import {
   closeTabPane,
   displayedPaneInGroup,
   moveTreePanes,
-  noteActiveTreeGroup
+  noteActiveTreeGroup,
+  revealTreePane
 } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -51,7 +53,7 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { TILE_PANE_PREFIX } from '@/store/session-focus'
-import { closeSessionTile } from '@/store/session-states'
+import { $sessionTiles, closeSessionTile } from '@/store/session-states'
 import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
@@ -86,31 +88,47 @@ export function usePortalConversation(paneId: string) {
 const tileIdOf = (paneId: string): null | string =>
   paneId.startsWith(TILE_PANE_PREFIX) ? paneId.slice(TILE_PANE_PREFIX.length) : null
 
-/** With one chat open at a time (`opensOneChat`) no tab would show the pane's chats in another one, so they close with
- *  it. A turn of theirs goes on, as of any chat that is left. Main cannot leave the tree: the chat `beside` it takes
- *  its place there. False behind a group chat, which main's own chat stays under as when that is opened. */
-function closePaneWithChats(source: GroupNode, beside: string, navigate: OpenSessionNavigate): boolean {
-  if (source.panes.includes('workspace')) {
-    const next = tileIdOf(beside)
+const groupOf = (paneId: string): GroupNode | null => {
+  const tree = $layoutTree.get()
 
-    return next !== null && closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner), next)
-  }
+  return tree && findGroupOfPane(tree, paneId)
+}
 
-  for (const paneId of source.panes.filter(isConversationPane)) {
+const hasUnsentText = (tileId: string): boolean =>
+  $sessionTiles.get().some(tile => tile.storedSessionId === tileId && tileHasUnsentText(tile))
+
+/** With one chat open at a time (`opensOneChat`) no tab would show these chats in the other pane, so they close. A turn
+ *  of theirs goes on, as of any chat that is left. One that was never sent stays open with what was typed in it, as
+ *  where another chat takes its tab's place (`keepSessionTab`): that tab is its only row in the list. */
+function closeChats(paneIds: readonly string[]) {
+  for (const paneId of paneIds) {
     const tileId = tileIdOf(paneId)
 
-    if (tileId) {
+    if (tileId && !hasUnsentText(tileId)) {
       closeSessionTile(tileId)
-    } else {
+    } else if (!tileId && paneId !== 'workspace' && isConversationPane(paneId)) {
       closeTabPane(paneId)
     }
   }
+}
+
+/** Main cannot leave the tree, so the chat beside it takes its place there. A group chat cannot, and nor can one where
+ *  something unsent would be lost: main's chat stays under it, as under a group chat that is opened. */
+function moveIntoMain(paneId: string, navigate: OpenSessionNavigate): boolean {
+  const tileId = tileIdOf(paneId)
+
+  if (!tileId || hasUnsentText(tileId) || mainHasUnsentText()) {
+    return false
+  }
+
+  closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner), tileId)
+  revealTreePane('workspace')
 
   return true
 }
 
-/** Close the split, not its conversations, but for the Inbox (`closePaneWithChats`). Resolve both groups at click
- *  time: a stale button must never close the last chat or move a tab out of a newly focused page. */
+/** Close the split, not its conversations, but for the Inbox (`closeChats`). Resolve both groups at click time: a
+ *  stale button must never close the last chat or move a tab out of a newly focused page. */
 function closeConversationPane(groupId: string, navigate: OpenSessionNavigate) {
   const groups = visibleConversationGroups($layoutTree.get())
   const source = groups.find(group => group.id === groupId)
@@ -122,18 +140,25 @@ function closeConversationPane(groupId: string, navigate: OpenSessionNavigate) {
     return
   }
 
-  const active = displayedPaneInGroup(target)
+  const ofMain = source.panes.includes('workspace')
+  let active = displayedPaneInGroup(target)
 
-  if (opensOneChat() && closePaneWithChats(source, active, navigate)) {
-    noteActiveTreeGroup(source.panes.includes('workspace') ? source.id : target.id)
-
-    return
+  if (opensOneChat() && !ofMain) {
+    closeChats(source.panes)
+  } else if (opensOneChat() && moveIntoMain(active, navigate)) {
+    active = 'workspace'
   }
 
-  const before = source.panes.includes('workspace') ? target.panes[0] : null
+  // What is still open of the two goes on as one pane.
+  const before = ofMain ? target.panes.find(groupOf) : null
 
-  moveTreePanes(source.panes, { before, groupId: target.id, pos: 'center' }, active)
-  noteActiveTreeGroup(target.id)
+  moveTreePanes(source.panes.filter(groupOf), { before, groupId: target.id, pos: 'center' }, active)
+
+  if (ofMain && hidesChatTabs()) {
+    closeChats(target.panes.filter(paneId => paneId !== active && groupOf(paneId)))
+  }
+
+  noteActiveTreeGroup(groupOf(active)?.id ?? target.id)
   rememberSessionTileStack(active)
 }
 

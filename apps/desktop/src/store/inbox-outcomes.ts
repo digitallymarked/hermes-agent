@@ -48,6 +48,9 @@ export interface InboxOutcome {
   kind?: InboxOutcomeKind
   /** The chat's `last_read_at` when the record was made: a later one is of a reading in another app. */
   readAt?: number
+  /** The `runtime_revision` that the chat's row had as the turn was heard to end, null for none. That counts the ends of
+   *  turns, so a row that still has it is from before. */
+  revision?: null | number
   /** The backend session `turn` counts within. */
   session: string
   /** The newest turn accounted for (its execution generation), so a repeated or late end changes nothing. */
@@ -194,15 +197,20 @@ const anyRecord = (match: (known: InboxOutcome) => unknown): boolean => Object.v
 
 const readAtOf = ({ row }: Place): number | undefined => row?.last_read_at ?? undefined
 
+const revisionOf = ({ row }: Place): null | number => row?.runtime_revision ?? null
+
 /** Whether its list calls the chat read, by someone who read it in another app since its record was made. A list from
- *  before `turn` has no say about that one. */
-const readSince = (place: Place, { readAt = 0 }: InboxOutcome, turn = 0): boolean =>
-  !place.row?.unread && Number(readAtOf(place)) > readAt && (place.row?.runtime_generation ?? Infinity) >= turn
+ *  before `turn`, or from before its end, has no say about that one. */
+const readSince = (place: Place, { readAt = 0, revision }: InboxOutcome, turn = 0): boolean =>
+  !place.row?.unread &&
+  Number(readAtOf(place)) > readAt &&
+  (place.row?.runtime_generation ?? Infinity) >= turn &&
+  revisionOf(place) !== revision
 
 /** The chat being read needs no label. It has one if it is marked unread after all. */
-function writeEnd(place: Place, { kind, runtimeId, turn }: TurnEnd): void {
+function writeEnd(place: Place, { kind, runtimeId, turn }: TurnEnd, revision?: null | number): void {
   const label = kind ?? undefined
-  const record = { at: Date.now(), readAt: readAtOf(place), session: runtimeId, turn }
+  const record = { at: Date.now(), readAt: readAtOf(place), revision, session: runtimeId, turn }
   write(place, readingKey() === place.key ? { ...record, was: label } : { ...record, kind: label })
 }
 
@@ -240,7 +248,7 @@ export function noteTurnEnded(end: TurnEnd): void {
     return
   }
 
-  writeEnd(place, { ...end, turn: turn ?? ended })
+  writeEnd(place, { ...end, turn: turn ?? ended }, revisionOf(place))
 }
 
 /** The last turn of each idle chat, as its gateway's answer has it, by `sessionOwnerKey`. */
@@ -460,7 +468,8 @@ export function recallRowOutcome(row: SessionInfo): () => void {
     return () => {}
   }
 
-  const recalled = { ...known, kind: known.was, readAt: readAtOf(place), was: undefined }
+  // The mark is newer than the turn, and so is what the list says of it.
+  const recalled = { ...known, kind: known.was, readAt: readAtOf(place), revision: undefined, was: undefined }
   write(place, recalled)
 
   return () => {

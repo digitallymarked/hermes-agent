@@ -399,9 +399,12 @@ The one list of chats (`app/chat/sidebar/inbox/`) runs Pinned, Needs input, Fini
 headings, Working, Settled, Agents. Each chat is in one of them, and a section without a chat is not there.
 Finished holds the unread chats whose last turn has ended, well or not, each with its Finished or Failed label, by
 which the two are told apart. The gateway's word on that turn is enough where no window here saw it run: an agent that
-is not on screen is asked for it once, and again when another of its chats turns unread, never on a timer. A chat that
-is only unread, and a messaging one, stay among the others. One that its list calls read, in another app, loses its
-label, and Mark as unread gives it back; a list saved at the last quit says neither. Opening a chat moves nothing
+is not on screen is asked for it as one of its chats turns unread. While it says that the turn runs on, or does not
+answer, it is asked again as its connection has news, and else after pauses that double, for about eight minutes. A
+chat that is only unread, and a messaging one, stay among the others. A label goes as the chat's list calls it read, by
+someone in another app, and Mark as unread gives it back; a list saved at the last quit says neither. The gateway
+records a reading only of a chat that it calls unread, and it never does of one that was not marked read or unread
+before: a chat read elsewhere without that keeps its label until it is opened here. Opening a chat moves nothing
 under the pointer: while it is open it keeps its label and its place in Finished, and it goes to its place among the
 others once the reader goes on. A row that leaves its place by its own Settle hands the keyboard to the chat after it,
 whichever section that is in. A chat that changes section by itself, because its turn starts, ends or asks something,
@@ -417,8 +420,11 @@ folder, or with an agent that a plugin names, starts in that place too, ⌘W lea
 no new tab. Bot and group chats open as they do without it. Tabs from before the list are neither shown nor closed.
 None comes up by itself when the chat over it closes or the layout is reset, nor by ⌃Tab or a number key, which still
 reach a page in the same column. They are there again once the list is turned off. A split canvas has its tab strips
-and behaves as above, but for Close pane: with no strip left to show them, the pane's chats close, and their turns go
-on. In main's own pane that is main's chat, and the one beside it takes its place.
+and behaves as above, but for Close pane, which leaves one pane fewer and closes the pane's chats, as no strip would
+show them in the other one; their turns go on. In main's own pane that is main's chat, and the one beside it takes its
+place. A chat that was never sent stays open with what was typed in it, since its tab is its only row in the list. So
+does a tab that main's column got while the canvas was split: nothing tells it from those that were there before the
+list and have to stay.
 
 In that list several chats can be picked to settle or reopen together:
 ⌘/Ctrl-click, Shift-click for a range, or Select in a row's menu, after which plain clicks and taps pick.

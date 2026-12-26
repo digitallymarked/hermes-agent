@@ -2,9 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
 import { HashRouter, type NavigateFunction, useLocation, useNavigate } from 'react-router'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { paneMirror } from '@/app/chat/pane-mirror'
+import { collectCurrentProvisionalChats, NEW_SESSION_DRAFT_ID } from '@/app/chat/sidebar/provisional-chats'
 import { openSession } from '@/app/open-session'
 import { routeSessionId } from '@/app/routes'
 import { StableNavigateProvider } from '@/app/stable-navigate'
@@ -16,7 +17,13 @@ import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
-import { $selectedStoredSessionId, setSelectedStoredSessionId } from '@/store/session'
+import { stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import {
+  $freshDraftReady,
+  $selectedStoredSessionId,
+  $unlistedSessionOwnerRows,
+  setSelectedStoredSessionId
+} from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import {
   $sessionTiles,
@@ -30,6 +37,7 @@ import {
 } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
+import { makeSessionInfo } from '@/test/session-info'
 
 import { usePortalZoneHeader } from './portal-conversation-header'
 import { chatsWithoutTab } from './portal-zone-stripless'
@@ -54,6 +62,13 @@ const closePane = (at: number) => fireEvent.click(buttons()[at])
 const beside = (id: string) => act(() => openSessionTile(id, 'right', 'workspace'))
 
 let closeCrew = () => {}
+const pages: (() => void)[] = []
+
+/** Opens a page as a tab beside `pane`, for the length of the test. */
+function page(id: string, pane: string) {
+  const data = { dock: { pane, pos: 'center' }, placement: 'main' }
+  pages.push(registry.register({ area: 'panes', data, id, render: () => null, title: id }))
+}
 
 /** Opens a group chat to the right of main. */
 function crewBeside() {
@@ -118,6 +133,7 @@ afterEach(() => {
   cleanup()
   act(() => {
     closeCrew()
+    pages.splice(0).forEach(close => close())
     saveTiles([])
   })
   clearAllSessionStates()
@@ -159,6 +175,81 @@ it('closes every chat that a pane has a tab for, and no other pane', () => {
   closePane(1)
   expect(tabs()).toEqual(['below'])
   expect(buttons()).toHaveLength(2)
+})
+
+it('leaves one pane fewer, whatever else the pane beside main’s has open', async () => {
+  beside('next')
+  act(() => openSessionTile('stacked', 'center', 'session-tile:next'))
+  closePane(0)
+  await waitFor(() => expect($selectedStoredSessionId.get()).toBe('next'))
+  // With no tab to show it, the other one would be open unseen.
+  expect([tabs(), panes(), $focusedStoredSessionId.get()]).toEqual([[], [['workspace']], 'next'])
+
+  // Where the canvas stays split it has its tab, in the pane that is left.
+  beside('more')
+  act(() => openSessionTile('stacked', 'center', 'session-tile:more'))
+  act(() => openSessionTile('below', 'bottom', 'session-tile:more'))
+  closePane(0)
+  await waitFor(() => expect($selectedStoredSessionId.get()).toBe('more'))
+  expect(panes()).toEqual([['workspace', 'session-tile:stacked'], ['session-tile:below']])
+  expect($focusedStoredSessionId.get()).toBe('more')
+})
+
+it('takes a page that was open in the pane to the other one', () => {
+  beside('next')
+  act(() => page('route-tile:/skills', 'session-tile:next'))
+  act(() => tree.revealTreePane('session-tile:next'))
+  closePane(1)
+  expect([tabs(), panes()]).toEqual([[], [['workspace', 'route-tile:/skills']]])
+  expect($focusedStoredSessionId.get()).toBe('open')
+})
+
+describe('a chat that was never sent, whose only row in the list is its tab’s,', () => {
+  const listed = () => collectCurrentProvisionalChats('Untitled').map(row => row.id)
+  const type = (id: null | string, text: string) => act(() => stashSessionDraft(id, text, []))
+
+  beforeEach(() => $unlistedSessionOwnerRows.set([makeSessionInfo({ id: 'unsent', message_count: 0, title: null })]))
+  afterEach(() => {
+    type('unsent', '')
+    type(null, '')
+    $freshDraftReady.set(false)
+    $unlistedSessionOwnerRows.set([])
+  })
+
+  it('goes on being listed with what was typed in it, and closes with nothing in it', () => {
+    beside('unsent')
+    act(() => openSessionTile('next', 'center', 'session-tile:unsent'))
+    type('unsent', 'Half a thought')
+    closePane(1)
+    expect([tabs(), panes()]).toEqual([['unsent'], [['workspace', 'session-tile:unsent']]])
+    expect([listed(), $focusedStoredSessionId.get()]).toEqual([['unsent'], 'open'])
+
+    beside('unsent')
+    type('unsent', '')
+    closePane(1)
+    expect([tabs(), panes(), listed()]).toEqual([[], [['workspace']], []])
+  })
+
+  it('stays open as the pane beside it, main’s, closes', () => {
+    beside('unsent')
+    type('unsent', 'Half a thought')
+    closePane(0)
+    expect([tabs(), panes()]).toEqual([['unsent'], [['workspace', 'session-tile:unsent']]])
+    expect([listed(), $focusedStoredSessionId.get()]).toEqual([['unsent'], 'unsent'])
+  })
+
+  it('stays in main behind the chat beside it, as main’s pane closes', async () => {
+    act(() => void router('/'))
+    await waitFor(() => expect($selectedStoredSessionId.get()).toBeNull())
+    act(() => $freshDraftReady.set(true))
+    type(null, 'Half a thought')
+    beside('next')
+    act(() => openSessionTile('stacked', 'center', 'session-tile:next'))
+    closePane(0)
+    expect([tabs(), panes()]).toEqual([['next'], [['workspace', 'session-tile:next']]])
+    expect([listed(), $focusedStoredSessionId.get()]).toEqual([[NEW_SESSION_DRAFT_ID], 'next'])
+    expect(takeSessionDraft(null).text).toBe('Half a thought')
+  })
 })
 
 it('leaves the tabs from before the Inbox in main’s column, where they have none again', () => {
