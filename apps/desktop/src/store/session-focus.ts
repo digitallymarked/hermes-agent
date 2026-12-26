@@ -1,8 +1,18 @@
 import { atom, computed } from 'nanostores'
 
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
+import {
+  $activeTreeGroup,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  noteActiveTreeGroup,
+  revealTreePane,
+  shownPanesInGroup
+} from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
+import { $registryVersion } from '@/contrib/registry'
 
 import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
 import { $portalShell } from './shell-variant'
@@ -107,6 +117,34 @@ export const $focusedSessionIsTile = computed($focusedTreePaneId, active =>
 
 export const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
   active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
+)
+
+/** The stored id of the chat on screen in the zone the user works in: null for a new chat, undefined while a group
+ *  chat, a plugin's page or a preview is in front there. `$focusedStoredSessionId` goes on naming the chat under
+ *  that, for the tools that follow it. */
+export const $shownStoredSessionId = computed(
+  [
+    $focusedTreePaneId,
+    $selectedStoredSessionId,
+    $layoutTree,
+    // What `shownPanesInGroup` reads.
+    $hiddenTreePanes,
+    $narrowViewport,
+    $registryVersion,
+    $routeCollapsedPanes
+  ],
+  (focused, selected, tree) => {
+    const chat = focused?.startsWith(TILE_PANE_PREFIX) ? focused : 'workspace'
+    const zone = tree ? findGroupOfPane(tree, chat) : null
+    // The active pane can be one that nothing draws: a saved layout names the group chat of the last run.
+    const front = zone && shownPanesInGroup(zone).includes(zone.active) ? zone.active : chat
+
+    if (front === 'workspace') {
+      return selected
+    }
+
+    return front.startsWith(TILE_PANE_PREFIX) ? front.slice(TILE_PANE_PREFIX.length) : undefined
+  }
 )
 
 /** Front the workspace pane when `storedSessionId` names the chat MAIN already

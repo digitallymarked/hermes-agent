@@ -32,7 +32,7 @@ import {
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
-import { $focusedStoredSessionId } from './session-focus'
+import { $focusedStoredSessionId, $shownStoredSessionId } from './session-focus'
 import { $userSessionOpenRevision } from './session-open-intent'
 import type { SessionOwnerScope } from './session-request-router'
 import { $workingSessionIds, knownOwnerForSession, runtimeSessionOwner } from './session-states'
@@ -180,7 +180,7 @@ const keyOf = (id: string): string => locate(id, knownOwnerForSession(id)).key
 
 /** The chat on screen, whether or not anyone is looking at this window. */
 function openKey(): null | string {
-  const open = $focusedStoredSessionId.get()
+  const open = $shownStoredSessionId.get()
 
   return open ? keyOf(open) : null
 }
@@ -501,10 +501,10 @@ export function forgetRowOutcome(row: SessionInfo): () => void {
 }
 
 function readOpenChat(): void {
-  const focused = document.hasFocus() ? $focusedStoredSessionId.get() : null
+  const open = document.hasFocus() ? $shownStoredSessionId.get() : null
 
-  if (focused) {
-    read(focused)
+  if (open) {
+    read(open)
   }
 }
 
@@ -537,7 +537,7 @@ export function watchInboxOutcomes(): () => void {
   }
 
   const stops = [
-    $focusedStoredSessionId.subscribe(() => {
+    $shownStoredSessionId.subscribe(() => {
       if ($kept.get() && $kept.get()?.key !== openKey()) {
         $kept.set(null)
       }

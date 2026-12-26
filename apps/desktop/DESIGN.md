@@ -406,7 +406,9 @@ someone in another app, and Mark as unread gives it back; a list saved at the la
 records a reading only of a chat that it calls unread, and it never does of one that was not marked read or unread
 before: a chat read elsewhere without that keeps its label until it is opened here. Opening a chat moves nothing
 under the pointer: while it is open it keeps its label and its place in Finished, and it goes to its place among the
-others once the reader goes on. A row that leaves its place by its own Settle hands the keyboard to the chat after it,
+others once the reader goes on. Only the chat on screen is highlighted, and it alone is being read: one that a group
+chat, an agent's own chat or another tab came in front of has been left, and is labelled when a turn ends in it.
+A row that leaves its place by its own Settle hands the keyboard to the chat after it,
 whichever section that is in. A chat that changes section by itself, because its turn starts, ends or asks something,
 keeps the focus that the keyboard put on it; what a click left there is let go. With a menu open on its row it waits
 in its section until that has closed. The question for its new name stands over the list instead of in the row, so the

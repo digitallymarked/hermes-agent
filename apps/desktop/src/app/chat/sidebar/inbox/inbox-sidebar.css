@@ -31,6 +31,18 @@
   padding-block: 0.25rem;
 }
 
+/* An open heading covers the rows that scroll under it, corner to corner. It sticks past the drawer's padding, at the
+   very edge, or they would show above it. */
+.portal-inbox-drawer > .portal-hidden-heading:not([aria-expanded='false']) {
+  top: -0.25rem;
+  border-radius: 0;
+}
+
+/* It covers their second lines too, which are raised over the rows. */
+.portal-inbox-drawer > .portal-session-list {
+  isolation: isolate;
+}
+
 /* A folded heading covers no rows, so it needs no ground of its own. */
 .portal-inbox-drawers .portal-hidden-heading[aria-expanded='false'] {
   background: transparent;
