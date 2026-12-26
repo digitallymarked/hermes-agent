@@ -1,21 +1,25 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
-import { type InboxProject } from '@/store/chat-inbox'
+import { $inboxShowing, type InboxProject } from '@/store/chat-inbox'
 import {
+  $pendingPortalProjectForNewChat,
   $portalAgentProjects,
   $portalLocalProjectSessions,
   $portalOptimisticSessionProject,
   $portalProjectBackendSupport,
   $portalProjectSessions,
+  type AgentPortalProjects,
   agentPortalProjectsFor,
   backendProjectOwnerMapForAgent,
+  clearPendingPortalProjectNewChat,
   isPortalOwnerRegistered,
   mergePortalProjectView,
   ownerSupportsProjectMembership,
   type PortalLocalProjectReads,
+  portalOptimisticKey,
   type PortalProject,
   type PortalProjectBackendSessions,
   portalProjectCacheKey
@@ -27,14 +31,17 @@ import {
   sessionRowMatchesPortalOwner
 } from '@/store/portal-projects-sync'
 import { isProjectSettled } from '@/store/project-settled'
+import { $selectedStoredSessionId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
+import { isSharedProject } from '../portal/portal-share-agents'
 import { isOwnerSessionPinned, resolveAgentProjectSessions } from '../portal/portal-sidebar'
+import { NEW_SESSION_DRAFT_ID } from '../provisional-chats'
 import { sessionRowKey } from '../simplified-session-identity'
 import { agentKey, agentOwner, sessionAgentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
-import { projectCopies } from './project-choices'
+import { listedProjectKey, projectCopies } from './project-choices'
 import type { InboxSidebarLists } from './use-inbox-sidebar'
 
 export interface RowProject {
@@ -131,10 +138,34 @@ export function useRowProjects(
   const cache = useStore($portalProjectSessions)
   const optimisticMap = useStore($portalOptimisticSessionProject)
   const support = useStore($portalProjectBackendSupport)
+  const pending = useStore($pendingPortalProjectForNewChat)
 
-  return useMemo(
-    () => resolveRowProjects(rows, agents, ambientOwner, all, cache, optimisticMap, support),
-    [agents, all, ambientOwner, cache, optimisticMap, rows, support]
+  return useMemo(() => {
+    // The draft of a project's New chat is filed there with its first message, whichever folder it is in.
+    const filed = pending
+      ? { ...optimisticMap, [portalOptimisticKey(pending.owner, NEW_SESSION_DRAFT_ID)]: pending.projectId }
+      : optimisticMap
+
+    return resolveRowProjects(rows, agents, ambientOwner, all, cache, filed, support)
+  }, [agents, all, ambientOwner, cache, optimisticMap, pending, rows, support])
+}
+
+// A chat opened in its stead ends a project's New chat, as it does in the sidebar by agent. The next draft would
+// otherwise be filed in that project too, also where a narrow window has no Inbox beside the chat by then.
+$selectedStoredSessionId.listen(opened => {
+  if (opened && $inboxShowing.get()) {
+    clearPendingPortalProjectNewChat()
+  }
+})
+
+/** The color of the project a chat is in. While the list is narrowed to one, it is the one on the strip: a new color is
+ *  on every chat at once, where another agent's copy of the project has it only once that is read again. */
+export function useProjectColor(projects: ReadonlyMap<string, RowProject>, shown: ReturnType<typeof useShownProjects>) {
+  const [lead] = shown?.copies ?? []
+
+  return useCallback(
+    (row: SessionInfo) => (lead ?? projects.get(sessionRowKey(row)))?.project.color ?? null,
+    [lead, projects]
   )
 }
 
@@ -145,6 +176,28 @@ export const filedIn = (copy: RowProject, rows: readonly SessionInfo[], projects
 
     return found !== undefined && rowProjectKey(found) === rowProjectKey(copy)
   })
+
+/** When each shared project was last settled, by `listedProjectKey`. An agent that joins it after has no mark of its own,
+ *  and does not bring it back: the project is settled there too, until that agent has an open chat in it. */
+function sharedMarks(
+  agents: readonly SimplifiedAgent[],
+  all: Record<string, AgentPortalProjects>
+): ReadonlyMap<string, number> {
+  const marks = new Map<string, number>()
+
+  for (const agent of agents) {
+    const owner = agentOwner(agent)
+
+    for (const project of agentPortalProjectsFor(all, owner).projects) {
+      if (project.settledAt !== undefined && isSharedProject(project)) {
+        const key = listedProjectKey({ owner, project })
+        marks.set(key, Math.max(project.settledAt, marks.get(key) ?? 0))
+      }
+    }
+  }
+
+  return marks
+}
 
 /** The projects that are settled, by `rowProjectKey`, each agent's copy of a shared one by itself. How many chats
  *  of one are open is counted as the sidebar by agent counts a folder's, with the settled ones put away. */
@@ -163,12 +216,18 @@ export function useSettledProjects(
 
   return useMemo(() => {
     const keys = new Set<string>()
+    const marks = sharedMarks(agents.agents, all)
 
     for (const agent of agents.agents) {
       const owner = agentOwner(agent)
       const agentProjects = agentPortalProjectsFor(all, owner)
       const active = agentProjects.projects.filter(project => !project.archived)
-      const marked = active.filter(project => project.settledAt !== undefined)
+      const marked = active
+        .map(project => ({
+          ...project,
+          settledAt: project.settledAt ?? marks.get(listedProjectKey({ owner, project }))
+        }))
+        .filter(project => project.settledAt !== undefined)
 
       if (marked.length === 0) {
         continue
@@ -233,7 +292,7 @@ const isUnread = ({ entry, opening, project }: ShownCopy): boolean =>
   Boolean(project.backend) && !opening && !entry?.sessions?.length && entry?.failed !== false
 
 /** The project the list is narrowed to: its older chats load here, a page at a time. Null when none. */
-export function useShownProjects(shown: InboxProject | null) {
+export function useShownProjects(shown: InboxProject | null, defaultAgent: string) {
   const all = useStore($portalAgentProjects)
   const cache = useStore($portalProjectSessions)
   const localCache = useStore($portalLocalProjectSessions)
@@ -241,12 +300,12 @@ export function useShownProjects(shown: InboxProject | null) {
   // Every agent's copy of it: a chat is filed in its own agent's copy.
   const copies = useMemo(
     () =>
-      (shown ? projectCopies(all, shown) : []).map((copy): ShownCopy => {
+      (shown ? projectCopies(all, shown, defaultAgent) : []).map((copy): ShownCopy => {
         const entry = portalProjectSessionsEntry(copy.project, copy.owner, cache, localCache)
 
         return { ...copy, entry, opening: isOpening(copy, entry, localCache[rowProjectKey(copy)]) }
       }),
-    [all, cache, localCache, shown]
+    [all, cache, defaultAgent, localCache, shown]
   )
   const rows = useMemo(() => copies.flatMap(({ entry }) => entry?.sessions ?? []), [copies])
   // So a page is asked for again that the sidebar dropped because its project has changed.

@@ -353,7 +353,7 @@ With **Group by → Projects**, each project row previews its three most recent 
 
 To reorder projects, drag a project row onto another, or use **Move up** / **Move down** in the project's menu. The order is saved per agent.
 
-In the redesigned interface, project rows and their menu are in the sidebar only as a [list per agent](#agent-workspace): that is where you reorder a project, change its color and icon (**Appearance**), share it (**Share with agents…**) or delete it. One list of chats, the default, has none of these: turn **Settings → Appearance → One list of chats** off for them.
+In the redesigned interface, a project's **⋯** menu starts a chat in it, attaches a folder, changes its color and icon (**Appearance**), renames it, shares it (**Share with agents…**) and deletes it. With **One list of chats** on, the default, choose the project under **Filters**: the menu is on the strip that then stands over its chats. In the [list per agent](#agent-workspace) it is on the project's row, and only there can you reorder projects. A project has one name, color, icon and set of folders for all the agents that share it; deleting a shared one asks whether to remove it from one agent or to delete it for all.
 
 #### Choosing a model
 

@@ -25,9 +25,9 @@ import {
 import { reopenPicked, settleChats, undoLastSettle } from './settle-actions'
 import { useSettleCopy } from './settle-copy'
 
-const OVERLAY = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]'
+const OVERLAY = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"],.portal-project-rename-input'
 
-/** A menu or dialog open over the Inbox owns the keyboard until it closes. */
+/** A menu or dialog open over the Inbox, or the field for a project's name, owns the keyboard until it closes. */
 const overlaid = (list: HTMLElement | null) =>
   [...document.querySelectorAll(OVERLAY)].some(layer => !layer.contains(list))
 

@@ -1,5 +1,6 @@
 import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { searchFold } from '@/lib/text'
+import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import type { InboxProject } from '@/store/chat-inbox'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import {
@@ -15,17 +16,22 @@ import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
 
 import type { RowProject } from './use-inbox-projects'
 
+/** A project on its host, which stays the same one as agents come to share it or leave it. */
+export const hostProjectKey = ({ owner, project }: RowProject): string =>
+  JSON.stringify([machineOrderKey(owner.connectionId), project.id])
+
 /** One project as the list shows it. A project its host shares between agents is a single one, whichever
  *  agent's copy names it; the same id on another host, or in a project one agent keeps to itself, is another. */
-export const listedProjectKey = ({ owner, project }: RowProject): string =>
-  isSharedProject(project)
-    ? JSON.stringify([machineOrderKey(owner.connectionId), project.id])
-    : portalProjectCacheKey(owner, project.id)
+export const listedProjectKey = (copy: RowProject): string =>
+  isSharedProject(copy.project) ? hostProjectKey(copy) : portalProjectCacheKey(copy.owner, copy.project.id)
 
-/** A project as each agent that has it lists it: one copy, or one per agent of a shared project. */
+/** A project as each agent that has it lists it: one copy, or one per agent of a shared project. What is said of the
+ *  project as a whole, and done to it, goes by the first: the copy of `defaultAgent` (an `agentSidebarKey`), else of
+ *  the agent it was chosen by. */
 export function projectCopies(
   all: Record<string, AgentPortalProjects>,
-  { owner, projectId }: InboxProject
+  { owner, projectId }: InboxProject,
+  defaultAgent?: string
 ): RowProject[] {
   const copyOf = (agent: InboxProject['owner']): RowProject[] => {
     const project = agentPortalProjectsFor(all, agent).projects.find(item => item.id === projectId && !item.archived)
@@ -35,9 +41,15 @@ export function projectCopies(
 
   const [own] = copyOf(owner)
 
-  return own && isSharedProject(own.project)
-    ? portalOwnersOnConnection(owner, own.project.agents).flatMap(copyOf)
-    : copyOf(owner)
+  if (!own || !isSharedProject(own.project)) {
+    return copyOf(owner)
+  }
+
+  const rank = (copy: RowProject) => [agentSidebarKey(owner), defaultAgent].lastIndexOf(agentSidebarKey(copy.owner))
+
+  return portalOwnersOnConnection(owner, own.project.agents)
+    .flatMap(copyOf)
+    .toSorted((a, b) => rank(b) - rank(a))
 }
 
 export interface ProjectChoice {
@@ -52,7 +64,7 @@ export interface ProjectChoice {
   twin: Pick<PortalProject, 'createdAt' | 'path'> | undefined
 }
 
-const repeats = (all: readonly string[], one: string): boolean => all.indexOf(one) !== all.lastIndexOf(one)
+export const repeats = (all: readonly string[], one: string): boolean => all.indexOf(one) !== all.lastIndexOf(one)
 
 /** Every project of every agent, settled ones included: the filter is the way to a project with no chat
  *  on screen. A shared project is listed once, and counts as settled once every agent has settled it. */

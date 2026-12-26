@@ -9,18 +9,18 @@ import { useI18n } from '@/i18n'
 import { Check } from '@/lib/icons'
 import { $inboxProject } from '@/store/chat-inbox'
 import { notifyError } from '@/store/notifications'
-import type { PortalProject } from '@/store/portal-projects'
 import { $settlingOwners, settlesFor } from '@/store/session-settled'
 
 import { drawableProjectIcon } from '../projects/project-appearance'
 
 import { useInboxCopy } from './inbox-copy'
-import { listedProjectKey } from './project-choices'
+import { type ProjectMenuOptions, useProjectMenu } from './inbox-project-menu'
+import { hostProjectKey } from './project-choices'
 import { reopenProject, settleProject } from './settle-actions'
 import { useSettleCopy } from './settle-copy'
 import { filedIn, type RowProject, rowProjectKey, type useShownProjects } from './use-inbox-projects'
 
-interface InboxProjectHeaderProps {
+interface InboxProjectHeaderProps extends ProjectMenuOptions {
   /** Absent until there is something to count. */
   count?: number
   onClear: () => void
@@ -28,15 +28,16 @@ interface InboxProjectHeaderProps {
   onReopen?: () => Promise<unknown>
   /** Absent where the project's gateway cannot settle. */
   onSettle?: () => Promise<unknown>
-  project: PortalProject
 }
 
 /** Says the list is one project's, and carries that project's own actions. */
-function InboxProjectHeader({ count, onClear, onReopen, onSettle, project }: InboxProjectHeaderProps) {
+function InboxProjectHeader({ count, onClear, onReopen, onSettle, ...options }: InboxProjectHeaderProps) {
   const { t } = useI18n()
   const copy = useInboxCopy()
   const settleCopy = useSettleCopy()
   const [busy, setBusy] = useState(false)
+  const { dialogs, menu, nameField, stripRef } = useProjectMenu(options)
+  const [{ project }] = options.copies
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true)
@@ -66,7 +67,12 @@ function InboxProjectHeader({ count, onClear, onReopen, onSettle, project }: Inb
   )
 
   return (
-    <section aria-label={project.name} className="portal-inbox-project-header" data-slot="inbox-project-header">
+    <section
+      aria-label={project.name}
+      className="portal-inbox-project-header"
+      data-slot="inbox-project-header"
+      ref={stripRef}
+    >
       <Codicon
         aria-hidden
         className="portal-project-icon"
@@ -74,27 +80,39 @@ function InboxProjectHeader({ count, onClear, onReopen, onSettle, project }: Inb
         size="0.875rem"
         style={project.color ? { color: project.color } : undefined}
       />
-      <span className="portal-project-name">{project.name}</span>
-      {count !== undefined && <span className="portal-project-count">{count}</span>}
-      {onReopen &&
-        action(settleCopy.reopen, () => void run(onReopen), <Codicon aria-hidden name="discard" size="0.875rem" />)}
-      {onSettle && action(settleCopy.settleProject, () => void run(onSettle), <Check aria-hidden />)}
-      <Tip label={copy.allChats}>
-        <Button
-          aria-label={copy.allChats}
-          className="portal-project-action-btn"
-          onClick={onClear}
-          size="icon-xs"
-          variant="ghost"
-        >
-          <Codicon aria-hidden name="close" size="0.875rem" />
-        </Button>
-      </Tip>
+      {nameField || (
+        <>
+          <span className="portal-project-name">{project.name}</span>
+          {count !== undefined && <span className="portal-project-count">{count}</span>}
+          <div className="portal-inbox-project-actions">
+            {onReopen &&
+              action(
+                settleCopy.reopen,
+                () => void run(onReopen),
+                <Codicon aria-hidden name="discard" size="0.875rem" />
+              )}
+            {onSettle && action(settleCopy.settleProject, () => void run(onSettle), <Check aria-hidden />)}
+            {menu}
+            <Tip label={copy.allChats}>
+              <Button
+                aria-label={copy.allChats}
+                className="portal-project-action-btn"
+                onClick={onClear}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <Codicon aria-hidden name="close" size="0.875rem" />
+              </Button>
+            </Tip>
+          </div>
+        </>
+      )}
+      {dialogs}
     </section>
   )
 }
 
-interface InboxScopeHeaderProps {
+interface InboxScopeHeaderProps extends Pick<ProjectMenuOptions, 'listRef' | 'sidebar'> {
   /** The project's chats on screen. */
   loaded: readonly SessionInfo[]
   onClear: () => void
@@ -146,13 +164,15 @@ export function InboxScopeHeader(props: InboxScopeHeaderProps) {
 
   return (
     <InboxProjectHeader
+      copies={copies}
       count={props.waiting || (count === 0 && props.unsure) ? undefined : count}
       // One project's action under way does not hold up the next one's.
-      key={listedProjectKey(copies[0])}
+      key={hostProjectKey(copies[0])}
+      listRef={props.listRef}
       onClear={onClear}
       onReopen={allSettled ? () => reopenProject(copies, settleCopy, onError) : undefined}
       onSettle={allSettled || !canSettle ? undefined : settle}
-      project={copies[0].project}
+      sidebar={props.sidebar}
     />
   )
 }

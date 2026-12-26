@@ -3,16 +3,18 @@ import '../portal/portal-sidebar-indicators.css'
 import './inbox-sidebar.css'
 
 import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 import { type ComponentProps, type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { RowButton } from '@/components/ui/row-button'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
 import type { SessionInfo } from '@/hermes'
 import { $hiddenSidebarAgents, $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
-import { $inboxCanSettle, $inboxProject } from '@/store/chat-inbox'
+import { $inboxCanSettle, $inboxProject, type InboxProject } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
 import { $shownOutcomes } from '@/store/inbox-outcomes'
 import { $inboxTurns, watchInboxTurns } from '@/store/inbox-turns'
+import { $portalAgentProjects } from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
@@ -51,7 +53,8 @@ import { InboxScopeHeader } from './inbox-project-header'
 import { clearInboxSelection } from './inbox-selection'
 import { InboxSelectionBar, useStripClicks } from './inbox-selection-bar'
 import { InboxSettledShelf } from './inbox-settled-shelf'
-import { useShownProjects } from './use-inbox-projects'
+import { hostProjectKey, projectCopies } from './project-choices'
+import { useProjectColor, useShownProjects } from './use-inbox-projects'
 import { useInboxScope } from './use-inbox-scope'
 import { useInboxSelection } from './use-inbox-selection'
 import { type InboxSidebarLists, useInboxSidebar } from './use-inbox-sidebar'
@@ -80,6 +83,13 @@ function useProjectWarmup() {
   }, [connection, gatewayState, profile])
 }
 
+/** The project the list is narrowed to, while an agent has it. */
+const $shownProject = computed([$inboxProject, $portalAgentProjects], (chosen, all) => {
+  const [copy] = chosen ? projectCopies(all, chosen) : []
+
+  return copy ? hostProjectKey(copy) : null
+})
+
 /** Another project, or none, is another list, from its top. What it was chosen with can go with the project before:
  *  the × over the chats, or the Filters button, which slim and rows keep in the search field. The focus then goes on
  *  from the list, not from the page's top. */
@@ -87,7 +97,7 @@ function useProjectSwitch(listRef: RefObject<HTMLDivElement | null>) {
   useEffect(() => {
     let frame = 0
 
-    const stop = $inboxProject.listen(() => {
+    const stop = $shownProject.listen(() => {
       listRef.current?.scrollTo({ top: 0 })
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
@@ -105,6 +115,25 @@ function useProjectSwitch(listRef: RefObject<HTMLDivElement | null>) {
 }
 
 const clearProject = () => $inboxProject.set(null)
+
+/** Longer than a gateway takes to refuse a change and to list its projects again. */
+const REFUSAL_MS = 30_000
+
+/** A deleted project is still chosen until its gateway can no longer have refused: back by then, it is shown again.
+ *  Later than that the list does not go to it by itself. */
+function useGoneProject(chosen: InboxProject | null, shown: ReturnType<typeof useShownProjects>) {
+  const gone = chosen && !shown ? chosen : null
+
+  useEffect(() => {
+    if (!gone) {
+      return
+    }
+
+    const timer = window.setTimeout(clearProject, REFUSAL_MS)
+
+    return () => window.clearTimeout(timer)
+  }, [gone])
+}
 
 const startOver = () => {
   clearInboxSelection()
@@ -140,7 +169,9 @@ function inboxPager(
  *  unread, then the rest by activity; running chats dock at the bottom, over the folded Settled and Agents drawers. */
 export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const project = useStore($inboxProject)
-  const shown = useShownProjects(project)
+  const orchestrator = useOrchestrator()
+  const orchestratorKey = agentKey(orchestrator)
+  const shown = useShownProjects(project, orchestratorKey)
   const sidebar = useInboxSidebar(props, shown)
   const { agents, all, ordering, pinned, query, rows, search, setQuery, settled, showArchived, t } = sidebar
   const copy = useInboxCopy()
@@ -148,7 +179,6 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const activeConnection = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
   const searchBox = usePortalSidebarSearch(setQuery, clearInboxSelection)
-  const orchestrator = useOrchestrator(agents.owner)
   const hiddenAgents = useStore($hiddenSidebarAgents)
   const pinsOpen = useStore($portalPinnedSectionOpen)
   const shelfOpen = useStore($settledShelfOpen)
@@ -169,6 +199,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // The settle shortcuts are offered by a store that cannot read the chats (store/keybinds.ts).
   useEffect(() => $inboxCanSettle.set(settlingPossible), [settlingPossible])
   useProjectSwitch(listRef)
+  useGoneProject(project, shown)
   const rowFocus = useRowFocus()
 
   const scope = useInboxScope(sidebar, shown)
@@ -189,7 +220,6 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   })
   const scopedSettled = settled.filter(inScope)
 
-  const orchestratorKey = agentKey(orchestrator)
   const { labels } = useAgentLabels(agents.agents)
 
   const renderDetail = useCallback(
@@ -223,10 +253,7 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   )
 
   // From the same place as the name, so a row has both at once and for every agent.
-  const projectColor = useCallback(
-    (row: SessionInfo) => projects.get(sessionRowKey(row))?.project.color ?? null,
-    [projects]
-  )
+  const projectColor = useProjectColor(projects, shown)
 
   const scopeKey = [query.trim(), ...(keys ?? [])].join('\n')
   const searchPages = useSearchPages({
@@ -288,12 +315,14 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
         )}
         {shown && (
           <InboxScopeHeader
+            listRef={listRef}
             loaded={visible}
             onClear={clearProject}
             projects={projects}
             settledCount={scopedSettled.length}
             settledProjects={scope.settledProjects}
             shown={shown}
+            sidebar={sidebar}
             unsure={scope.unsure}
             waiting={scope.waiting}
           />

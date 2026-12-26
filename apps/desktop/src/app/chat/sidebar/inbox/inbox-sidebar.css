@@ -256,6 +256,18 @@
   flex: 1;
 }
 
+/* In the narrowest sidebar only the name gives way: none of its buttons does. */
+.portal-inbox-project-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.125rem;
+}
+
+/* The name stays where it was as it is changed: the field's rim and padding stand before it. */
+.portal-inbox-project-header > .portal-project-rename-input {
+  margin-inline-start: -0.4375rem;
+}
+
 /* The list of projects beside the Filters menu's Project line: only its rows scroll, under the field. This
    outranks the redesign's rule for every menu (portal-floating.css), by which it would grow to the window's
    height, scroll the field away and, on a phone, go by the room left beside the menu instead of the window. */
@@ -343,6 +355,15 @@
 
   html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox-selection-verb {
     min-width: var(--portal-touch-target);
+  }
+
+  /* The project's buttons are full targets side by side, up to the strip's end: that leaves its name some room. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox-project-header {
+    padding-inline-end: 0;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox-project-actions {
+    gap: 0;
   }
 
   /* As tall as New chat and the strip, which take its place: its own Clear is a full target inside its rim. */

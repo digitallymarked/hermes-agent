@@ -75,6 +75,17 @@ it('a shared project stands for the copy of each agent on its own host, and no o
   ])
 })
 
+it('goes by the default agent’s copy, and where that has none by the one the project was chosen by', () => {
+  const first = (by: string, defaultAgent: { connectionId: null | string; profile: string }) => {
+    const chosen = { owner: owner('studio', by), projectId: 'web' }
+
+    return projectCopies(shareOnBothHosts(), chosen, agentSidebarKey(defaultAgent))[0].owner.profile
+  }
+
+  expect(first('default', owner('studio', 'scout'))).toBe('scout')
+  expect(first('scout', owner(null, 'default'))).toBe('scout')
+})
+
 it('counts a shared project as settled once every one of its agents has settled it', () => {
   const all = shareOnBothHosts()
   const mine = portalProjectCacheKey(owner(null, 'default'), 'web')
