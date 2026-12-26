@@ -22,7 +22,7 @@ import { RevealRowContext } from './windowed-rows'
 
 const noop = () => {}
 
-function mount(sessions: SessionInfo[], options?: Parameters<typeof render>[1], dayOf?: (row: SessionInfo) => number) {
+function mount(sessions: SessionInfo[], options?: Parameters<typeof render>[1]) {
   return render(
     <MemoryRouter>
       <StableNavigateProvider>
@@ -30,7 +30,6 @@ function mount(sessions: SessionInfo[], options?: Parameters<typeof render>[1], 
           <SimplifiedSessionList
             activeSessionId={null}
             ambiguousIds={new Set()}
-            dayOf={dayOf}
             onArchiveSession={noop}
             onBranchSession={noop}
             onDeleteSession={noop}
@@ -101,26 +100,6 @@ it('mounts only the rows near the viewport of a long list, starting from its fir
   expect(keys.length).toBeGreaterThan(0)
   expect(keys.length).toBeLessThan(100)
   expect(keys[0]).toBe(sessionRowKey(sessions[0]))
-})
-
-it('a long list under day headings mounts each heading with the row that begins its day', () => {
-  const { host } = layOut()
-  const midnight = new Date().setHours(0, 0, 0, 0) / 1000
-  // Three chats today, the rest a month back.
-  const sessions = Array.from({ length: 500 }, (_, i) =>
-    makeCwdSession('/w/big', { last_active: midnight + 60 - i - (i < 3 ? 0 : 30 * 86_400) })
-  )
-  const { container } = mount(sessions, { container: host }, row => row.last_active * 1000)
-  const outline = [...container.querySelectorAll<HTMLElement>('[data-slot="inbox-day"], [data-session-key]')]
-
-  expect(rowKeys(container).length).toBeLessThan(100)
-  expect(outline.slice(0, 5).map(el => el.dataset.sessionKey ?? el.textContent)).toEqual([
-    'Today',
-    ...sessions.slice(0, 3).map(row => sessionRowKey(row)),
-    'Older'
-  ])
-  // Measured as one item, so the window's padding accounts for the heading's height.
-  expect(outline[4].closest('[data-index]')).toBe(outline[5].closest('[data-index]'))
 })
 
 it('still mounts every row of a short list', () => {

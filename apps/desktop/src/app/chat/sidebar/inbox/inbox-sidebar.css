@@ -54,17 +54,6 @@
   overflow-y: auto;
 }
 
-/* ── Day headings: a quiet caption on the titles' inset, over the first chat of each day ─────── */
-
-.portal-inbox-day {
-  padding-block: 0.5rem 0.125rem;
-  padding-inline: var(--portal-sidebar-chat-title) var(--portal-sidebar-chat-end);
-  color: var(--portal-sidebar-label);
-  font-size: var(--portal-type-meta-size);
-  font-weight: var(--portal-weight-regular);
-  line-height: 1rem;
-}
-
 /* ── Picked chats: the pressed fill inside a rule, so a pick reads apart from a hovered chat, from the
    open one and from the focus ring. The open chat keeps its fill when picked, inside a brand rule. The
    rule traces the fill, as it does on a dragged row. ─────────────────────────────────────────────── */

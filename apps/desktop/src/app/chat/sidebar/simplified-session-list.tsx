@@ -67,7 +67,6 @@ import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
 
-import { dayHeadings } from './inbox/day-groups'
 import { useInboxCopy } from './inbox/inbox-copy'
 import { askForName, HoldPlace } from './inbox/inbox-row-questions'
 import {
@@ -308,8 +307,6 @@ interface SimplifiedSessionListProps {
   projectColor?: (row: SessionInfo) => null | string
   /** Makes the rows draggable: called with every row of the list in its new order. */
   onReorder?: (rows: SessionInfo[]) => void
-  /** The time (epoch ms) the list is ordered by, newest first: its rows then sit under day headings. */
-  dayOf?: (row: SessionInfo) => number
   /** The Inbox's rows can be picked several at a time (inbox/inbox-selection.ts). */
   selectable?: boolean
 }
@@ -797,7 +794,7 @@ function SessionRowTrailingMeta({
 
 interface SessionRowProps extends Omit<
   SimplifiedSessionListProps,
-  'sessions' | 'activeSessionId' | 'cap' | 'dayOf' | 'flat' | 'onReorder'
+  'sessions' | 'activeSessionId' | 'cap' | 'flat' | 'onReorder'
 > {
   row: SessionInfo
   selected: boolean
@@ -1394,13 +1391,11 @@ export function SimplifiedSessionList({
   cap,
   sessions,
   activeSessionId,
-  dayOf,
   flat,
   onReorder,
   ...props
 }: SimplifiedSessionListProps) {
   const { t } = useI18n()
-  const inboxCopy = useInboxCopy()
   const branchCopy = usePortalBranchCopy()
   const sensors = useSensors(useSensor(PointerSensor, ROW_DRAG_SENSOR))
   const isSelected = useFocusedOwner(activeSessionId)
@@ -1665,41 +1660,13 @@ export function SimplifiedSessionList({
       )
     }
 
-    // A heading rides with the first row of its day, so a windowed list mounts and measures them together.
-    const days =
-      dayOf && !props.searching
-        ? dayHeadings(
-            clusters.map(cluster => dayOf(cluster.parent)),
-            now
-          )
-        : []
-
-    // Every row of a headed list keeps one shape, so a row that gains or loses its heading (a newer
-    // chat arriving, midnight) is not remounted out of its focus or its open menu.
-    const renderRow = !days.length
-      ? renderCluster
-      : (index: number) => {
-          const day = days[index]
-
-          return (
-            <Fragment key={keys[index]}>
-              {day && (
-                <h3 className="portal-inbox-day" data-slot="inbox-day">
-                  {inboxCopy[day]}
-                </h3>
-              )}
-              {renderCluster(index)}
-            </Fragment>
-          )
-        }
-
     // An open project or a search can hold thousands of chats: past WINDOW_ROWS_AT only the rows
     // near the sidebar's viewport mount (the drag context still holds every key).
     const list =
       clusters.length > WINDOW_ROWS_AT ? (
-        <WindowedRows keys={keys} renderRow={renderRow} />
+        <WindowedRows keys={keys} renderRow={renderCluster} />
       ) : (
-        clusters.map((_, index) => renderRow(index))
+        clusters.map((_, index) => renderCluster(index))
       )
 
     // Each partition owns its drag context, so a drag cannot cross into the other.

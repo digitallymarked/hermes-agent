@@ -395,8 +395,8 @@ In a split chat layout, select a pane before choosing a chat in the sidebar. The
 that pane; choosing an already-open chat focuses its tab instead. Close pane merges its tabs
 into another pane without deleting conversations. The last chat pane stays open.
 
-The one list of chats (`app/chat/sidebar/inbox/`) runs Pinned, Needs input, Finished, the other chats under day
-headings, Working, Settled, Agents. Each chat is in one of them, and a section without a chat is not there.
+The one list of chats (`app/chat/sidebar/inbox/`) runs Pinned, Needs input, Finished, the other chats by recent
+activity, Working, Settled, Agents. Each chat is in one of them, and a section without a chat is not there.
 Finished holds the unread chats whose last turn has ended, well or not, each with its Finished or Failed label, by
 which the two are told apart. The gateway's word on that turn is enough where no window here saw it run: an agent that
 is not on screen is asked for it as one of its chats turns unread. While it says that the turn runs on, or does not

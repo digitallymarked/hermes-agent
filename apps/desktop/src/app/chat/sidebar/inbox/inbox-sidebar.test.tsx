@@ -782,90 +782,26 @@ it('a project chosen while the one before is still being settled stays chosen, w
   expect($inboxProject.get()?.projectId).toBe('quiet')
 })
 
-// ── Day separators ──────────────────────────────────────────────────────────────────────────────
-
-const seconds = (...parts: [number, number, number, number?, number?, number?]) => new Date(...parts).getTime() / 1000
-/** Headings and chat titles in the order the screen has them. */
-const outline = (root: ParentNode) =>
-  [...root.querySelectorAll('[data-slot="inbox-day"], [data-slot="session-title"]')].map(el => el.textContent)
-
-function mountDays() {
-  vi.useFakeTimers({ now: new Date(2026, 5, 10, 23, 59, 30) })
+it('the list goes by activity and Settled by when a chat was settled, newest first, with no heading between the days', () => {
+  const [day, now] = [86_400, Date.now() / 1000]
   $sessions.set([
-    chat('late', 'Late tonight', seconds(2026, 5, 10, 23)),
-    chat('morning', 'This morning', seconds(2026, 5, 10, 8)),
-    chat('lunch', 'Lunch yesterday', seconds(2026, 5, 9, 12)),
-    chat('week', 'Earlier this week', seconds(2026, 5, 5, 12)),
-    chat('spring', 'Back in spring', seconds(2026, 4, 1, 12)),
-    chat('kept', 'Kept in view', seconds(2026, 5, 9, 9))
+    chat('spring', 'Back in spring', now - 90 * day),
+    chat('morning', 'This morning', now - 60),
+    chat('week', 'Earlier this week', now - 4 * day)
   ])
-  $pinnedSessionIds.set(['kept'])
   shelve(
-    done(chat('closed', 'Closed tonight', seconds(2026, 4, 2)), seconds(2026, 5, 10, 22)),
-    done(chat('shut', 'Shut long ago', seconds(2026, 4, 1)), seconds(2026, 4, 3))
+    done(chat('closed', 'Closed just now', now - 80 * day), now - 60),
+    done(chat('shut', 'Shut last week', now - 9 * day), now - 8 * day)
   )
   $settledShelfOpen.set(true)
   mount()
-}
 
-it('heads the resting list by the day of each chat, and Settled by the day it was settled', () => {
-  mountDays()
+  expect(titlesIn(list())).toEqual(['This morning', 'Earlier this week', 'Back in spring'])
+  expect(titlesIn(region('Settled')!)).toEqual(['Closed just now', 'Shut last week'])
 
-  expect(outline(list())).toEqual([
-    'Today',
-    'Late tonight',
-    'This morning',
-    'Yesterday',
-    'Lunch yesterday',
-    'Previous 7 days',
-    'Earlier this week',
-    'Older',
-    'Back in spring'
-  ])
-  // Settled tonight, whenever the chat was last active.
-  expect(outline(region('Settled')!)).toEqual(['Today', 'Closed tonight', 'Older', 'Shut long ago'])
-
-  const headings = within(list() as HTMLElement).getAllByRole('heading')
-  expect(headings.map(heading => heading.textContent)).toEqual(['Today', 'Yesterday', 'Previous 7 days', 'Older'])
-  expect(headings.every(heading => heading.tabIndex < 0)).toBe(true)
-})
-
-it('the headings move on at local midnight without a reload', () => {
-  mountDays()
-  act(() => void vi.advanceTimersByTime(60_000))
-
-  expect(outline(list())).toEqual([
-    'Yesterday',
-    'Late tonight',
-    'This morning',
-    'Previous 7 days',
-    'Lunch yesterday',
-    'Earlier this week',
-    'Older',
-    'Back in spring'
-  ])
-  expect(outline(region('Settled')!)).toEqual(['Yesterday', 'Closed tonight', 'Older', 'Shut long ago'])
-})
-
-it('Pinned, Needs input, Working, a search and a list in another order carry no day headings', () => {
-  mountDays()
-  run('morning', { needsInput: true })
-  run('lunch', { busy: true })
-  act(() => void vi.advanceTimersByTime(2_100))
-
-  for (const name of ['Pinned', 'Needs input', 'Working']) {
-    expect(region(name)!.querySelector('[data-slot="inbox-day"]'), name).toBeNull()
-    expect(titlesIn(region(name)!)).toHaveLength(1)
+  for (const part of [list(), region('Settled')!]) {
+    expect(within(part as HTMLElement).queryAllByRole('heading')).toEqual([])
   }
-
-  act(() => setSidebarOrdering('created'))
-  expect(list().querySelector('[data-slot="inbox-day"]')).toBeNull()
-  expect(region('Settled')!.querySelector('[data-slot="inbox-day"]')).toBeTruthy()
-
-  act(() => setSidebarOrdering('updated'))
-  expect(list().querySelector('[data-slot="inbox-day"]')).toBeTruthy()
-  searchFor('the')
-  expect(document.querySelector('[data-slot="inbox-day"]')).toBeNull()
 })
 
 // ── Picking several chats ───────────────────────────────────────────────────────────────────────

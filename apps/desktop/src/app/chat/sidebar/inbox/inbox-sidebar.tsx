@@ -137,8 +137,6 @@ function useGoneProject(chosen: InboxProject | null, shown: ReturnType<typeof us
   }, [gone])
 }
 
-const settledDay = (row: SessionInfo) => Number(row.settled_at) * 1000
-
 /** The paging of whatever the list shows: a search's hits, the shown project's chats, or every agent's. */
 function inboxPager(
   sidebar: InboxSidebarLists,
@@ -359,7 +357,6 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <div className="portal-inbox-drawers">
           <InboxSettledShelf
             {...shared}
-            dayOf={settledDay}
             flat
             hidden={searching || showArchived}
             projectColor={projectColor}

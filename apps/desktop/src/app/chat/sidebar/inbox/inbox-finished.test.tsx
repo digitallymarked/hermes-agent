@@ -225,7 +225,6 @@ it('Finished stands between what needs the user and the other chats, the latest 
     'Finished',
     'Failed'
   ])
-  expect(within(screen.getByRole('region', { name: 'Finished' })).queryByRole('heading')).toBeNull()
 })
 
 it('holds the unread chats whose last turn the gateway says is over, though none of them ran here', () => {

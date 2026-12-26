@@ -9,9 +9,7 @@ import { sessionPinId } from '@/store/session'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 
 import { FocusedSessionList } from '../focused-session-list'
-import { orderingActivity } from '../portal/agent-chat-order'
 import { PortalSectionHeader } from '../portal/portal-section-header'
-import { effectivePortalOrdering } from '../portal/portal-session-filter'
 import { PortalSidebarListStates } from '../portal/portal-sidebar'
 
 import { useInboxCopy } from './inbox-copy'
@@ -97,10 +95,6 @@ export function InboxList(props: InboxListProps) {
 function InboxActiveSections({ inbox, list, pinsOpen, sidebar }: InboxListProps) {
   const { ordering, t } = sidebar
   const copy = useInboxCopy()
-  // Days head a list in order of recency alone: under another sort key a day would repeat down the list.
-  const byRecency = effectivePortalOrdering(ordering) === 'updated'
-  // An unsent draft leads the list whenever it was started, so it is today's.
-  const activeDay = (row: SessionInfo) => (row.provisional ? Infinity : orderingActivity(row, sidebar.turnActivity))
   const reorderPins =
     ordering === 'updated' || ordering === 'manual'
       ? (next: SessionInfo[]) => setPinnedSessionOrder(next.map(row => sessionPinId(row)))
@@ -144,7 +138,7 @@ function InboxActiveSections({ inbox, list, pinsOpen, sidebar }: InboxListProps)
         </section>
       )}
       <div className="portal-agent-sessions" data-slot="inbox-list">
-        <FocusedSessionList {...list} dayOf={byRecency ? activeDay : undefined} sessions={inbox.rest} />
+        <FocusedSessionList {...list} sessions={inbox.rest} />
       </div>
     </>
   )

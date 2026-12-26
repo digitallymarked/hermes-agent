@@ -14,17 +14,12 @@ export interface InboxCopy {
   findProject: string
   finished: string
   noProjectMatches: (query: string) => string
-  /** With `previous7Days`, `today` and `yesterday`: the day headings, keyed by `DayGroup`. */
-  older: string
-  previous7Days: string
   project: string
   /** The row menu's way into picking several chats. */
   select: string
   /** The strip's count. Where the verb beside it is long the number comes first, and only the words are cut. */
   selected: (count: number) => string
   showProject: string
-  today: string
-  yesterday: string
 }
 
 const COPY: Record<BundledLocale, InboxCopy> = {
@@ -34,10 +29,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: 'Finished',
     project: 'Project',
     showProject: 'Show project',
-    today: 'Today',
-    yesterday: 'Yesterday',
-    previous7Days: 'Previous 7 days',
-    older: 'Older',
     select: 'Select',
     selected: count => `${count} selected`,
     clearSelection: 'Clear selection',
@@ -53,10 +44,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: 'Fertig',
     project: 'Projekt',
     showProject: 'Projekt anzeigen',
-    today: 'Heute',
-    yesterday: 'Gestern',
-    previous7Days: 'Letzte 7 Tage',
-    older: 'Älter',
     select: 'Auswählen',
     selected: count => `${count} ausgewählt`,
     clearSelection: 'Auswahl aufheben',
@@ -72,10 +59,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: 'Terminé',
     project: 'Projet',
     showProject: 'Afficher le projet',
-    today: 'Aujourd’hui',
-    yesterday: 'Hier',
-    previous7Days: '7 derniers jours',
-    older: 'Plus anciens',
     select: 'Sélectionner',
     selected: count => `${count} ${count < 2 ? 'sélectionné' : 'sélectionnés'}`,
     clearSelection: 'Effacer la sélection',
@@ -91,10 +74,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: 'Listo',
     project: 'Proyecto',
     showProject: 'Mostrar proyecto',
-    today: 'Hoy',
-    yesterday: 'Ayer',
-    previous7Days: 'Últimos 7 días',
-    older: 'Anteriores',
     select: 'Seleccionar',
     selected: count => `${count} ${count === 1 ? 'seleccionado' : 'seleccionados'}`,
     clearSelection: 'Quitar la selección',
@@ -110,10 +89,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: '完了',
     project: 'プロジェクト',
     showProject: 'プロジェクトを表示',
-    today: '今日',
-    yesterday: '昨日',
-    previous7Days: '過去 7 日間',
-    older: 'それ以前',
     select: '選択',
     selected: count => `${count} 件を選択中`,
     clearSelection: '選択を解除',
@@ -129,10 +104,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: '已完成',
     project: '项目',
     showProject: '显示项目',
-    today: '今天',
-    yesterday: '昨天',
-    previous7Days: '过去 7 天',
-    older: '更早',
     select: '选择',
     selected: count => `已选择 ${count} 个`,
     clearSelection: '清除选择',
@@ -148,10 +119,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: '已完成',
     project: '專案',
     showProject: '顯示專案',
-    today: '今天',
-    yesterday: '昨天',
-    previous7Days: '過去 7 天',
-    older: '更早',
     select: '選取',
     selected: count => `已選取 ${count} 個`,
     clearSelection: '清除選取',
@@ -167,10 +134,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: 'اكتمل',
     project: 'المشروع',
     showProject: 'عرض المشروع',
-    today: 'اليوم',
-    yesterday: 'أمس',
-    previous7Days: 'آخر 7 أيام',
-    older: 'أقدم',
     select: 'تحديد',
     selected: count => `المحدد: ${count}`,
     clearSelection: 'إلغاء التحديد',
@@ -186,10 +149,6 @@ const COPY: Record<BundledLocale, InboxCopy> = {
     finished: 'Готово',
     project: 'Проект',
     showProject: 'Показать проект',
-    today: 'Сегодня',
-    yesterday: 'Вчера',
-    previous7Days: 'Предыдущие 7 дней',
-    older: 'Ранее',
     select: 'Выбрать',
     selected: count => `Выбрано: ${count}`,
     clearSelection: 'Снять выделение',
