@@ -48,7 +48,8 @@ async def owner(tmp_path, monkeypatch):
         await authority.submit(connection.actor, Submission(text, SessionRef('live', 'chat'), {'text': text}, 'queue'))
         await asyncio.wait_for(started.wait(), 5)
 
-    yield SimpleNamespace(authority=authority, active=active, submit=submit, release=release)
+    yield SimpleNamespace(authority=authority, active=active, submit=submit, release=release,
+                          listed=lambda: store.persistence.sessions.get('chat'))
     release.set()
 
 
@@ -75,6 +76,19 @@ async def test_a_row_says_which_turn_runs_and_how_it_ended(owner):
     await owner.authority.sessions['chat'].task
     ended = (await owner.active())['chat']
     assert (ended['status'], ended['turn'], ended['turn_outcome']) == ('idle', running['turn'], 'completed')
+
+
+@pytest.mark.asyncio
+async def test_a_row_can_be_told_from_a_list_read_before_its_last_turn_ended(owner):
+    """``session.list`` says who read a chat, here is how its last turn ended: the chat's counters, on both, say
+    whether that list knew of the turn, and whether it is from after its end."""
+    await owner.submit('hi')
+    during = owner.listed()
+    owner.release.set()
+    await owner.authority.sessions['chat'].task
+    ended, after = (await owner.active())['chat'], owner.listed()
+    assert during.runtime_revision < ended['runtime_revision'] == after.runtime_revision
+    assert ended['turn'] == ended['runtime_generation'] == during.runtime_generation == after.runtime_generation
 
 
 @pytest.mark.asyncio

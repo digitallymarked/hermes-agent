@@ -40,7 +40,7 @@ export const agentsWithoutCopy = (copies: readonly RowProject[]): InboxProject['
  *  by the first: the copy of `defaultAgent` (an `agentSidebarKey`), else of the agent it was chosen by. */
 export function projectCopies(
   all: Record<string, AgentPortalProjects>,
-  { owner, projectId }: InboxProject,
+  { from, owner, projectId }: InboxProject,
   defaultAgent?: string
 ): RowProject[] {
   const copyOf = (agent: InboxProject['owner']): RowProject[] => {
@@ -49,7 +49,7 @@ export function projectCopies(
     return project ? [{ owner: agent, project }] : []
   }
 
-  const [own] = copyOf(owner)
+  const [own] = [...copyOf(owner), ...(from ? copyOf(from) : [])]
   const copies = own ? portalOwnersOnConnection(owner, own.project.agents).flatMap(copyOf) : []
 
   if (!copies.some(({ project }) => isSharedProject(project))) {

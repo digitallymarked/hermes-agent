@@ -1,14 +1,13 @@
 import { atom } from 'nanostores'
 
 import { trackTurns, type TurnTracker } from '@/app/chat/sidebar/inbox/inbox-model'
-import { $runtimeSignals } from '@/app/chat/sidebar/use-agent-sidebar-attention'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $parkedReconnectsAnsweredTick } from './reconnect-scope'
 import { $sessions, lineageAliases } from './session'
 import { $sessionDotStateById, hasLiveTurn, rowDotState, type SessionDotState } from './session-dot-state'
 import { liveStateIsOf } from './session-live-source'
-import { $deferringReconcileUnread, parkedReconnects } from './session-states'
+import { $deferringReconcileUnread, $sessionStates, parkedReconnects } from './session-states'
 import { wasLetGo } from './unanswered-turns'
 
 /** Chats in the Working dock, by when their turn started. */
@@ -34,7 +33,7 @@ export function watchInboxTurns(): () => void {
 
     clearTimeout(timer)
     const startedAt = Object.fromEntries(
-      Object.values($runtimeSignals.get()).map(signal => [signal.storedSessionId, signal.turnStartedAt])
+      Object.values($sessionStates.get()).map(state => [state.storedSessionId, state.turnStartedAt])
     )
     const unconfirmed = [...parkedReconnects].flatMap(([id, parked]) =>
       wasLetGo(parked) ? [] : lineageAliases(id, $sessions.get())

@@ -44,7 +44,7 @@ from ._store.portability import (
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
 from ._store.settled import drop_ended_marks
-from ._store.sql_common import _sql_session_last_active
+from ._store.sql_common import _in_one_read, _sql_session_last_active
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
     backfill_null_session_profiles, backfill_repo_roots,
@@ -1120,7 +1120,9 @@ class SQLiteSessionRepository:
     def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
         holder = self._store.holder()
         ids = json.dumps(list(session_ids))
-        with refusals(holder), holder._read_ctx() as conn:
+
+        # One read: a turn that settles meanwhile must not leave an idle chat with the outcome of the turn before.
+        def read(conn):
             target_expr = local_policy_target_expr('m.value')
             rows = conn.execute(
                 "SELECT s.id, s.source, s.title, s.started_at, s.ended_at, s.message_count, s.model, s.hidden, "
@@ -1134,17 +1136,17 @@ class SQLiteSessionRepository:
                 "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
                 "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
                 "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
-            # Only a claim stamps ``transcript_mark``, so steers and cancelled prompts are skipped. Prompts run in the
-            # order they were sent, save a redirect, which goes first: nothing sent before the newest turn that was no
-            # redirect ran after it. The walk back over the pending index ends there; of what is left the highest
-            # generation ran last.
-            turn = ("FROM session_admissions t WHERE t.target_session_id = ids.value AND t.status = 'terminal' "
-                    "AND t.transcript_mark IS NOT NULL")
+            # Only a claim stamps ``transcript_mark``, so steers and cancelled prompts are skipped. The highest generation
+            # ran last, not the last one sent (a redirect goes first, a prompt that moved here keeps its place), and
+            # ``outcome`` is of the row that has it.
             ended = {row['target_session_id']: row for row in conn.execute(
-                "SELECT a.target_session_id, a.generation, a.outcome FROM json_each(?) ids JOIN session_admissions a "
-                f"ON a.seq = (SELECT t.seq {turn} AND t.seq >= COALESCE("
-                f"(SELECT t.seq {turn} AND t.intent != 'redirect' ORDER BY t.seq DESC LIMIT 1), 0) "
-                "ORDER BY t.generation DESC, t.seq DESC LIMIT 1)", (ids,))}
+                "SELECT target_session_id, MAX(generation) AS generation, outcome FROM session_admissions "
+                "WHERE target_session_id IN (SELECT value FROM json_each(?)) AND status = 'terminal' "
+                "AND transcript_mark IS NOT NULL GROUP BY target_session_id", (ids,))}
+            return rows, pending, ended
+
+        with refusals(holder):
+            rows, pending, ended = _in_one_read(holder, read)
         by_session: dict[SessionId, list[PendingAdmissionRef]] = {}
         for row in pending:
             by_session.setdefault(SessionId(row['target_session_id']), []).append(

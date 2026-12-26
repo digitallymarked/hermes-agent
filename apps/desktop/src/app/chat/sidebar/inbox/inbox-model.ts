@@ -105,14 +105,17 @@ export function arrangeInbox({
 
     const { dots, outcomes, turns } = held?.key === key ? held : current
     const start = turns.get(row.id)
+    const dot = rowDotState(row, dots)
 
-    if (rowDotState(row, dots) === 'needs-input') {
+    if (dot === 'needs-input') {
       sections.needsYou.push(row)
     } else if (start !== undefined && liveStateIsOf(row)) {
       startedAt.set(row, start)
       sections.working.push(row)
     } else if (listed(row)) {
-      sections[!archived && rowOutcome(outcomes, row) ? 'finished' : 'rest'].push(row)
+      // The next turn can have begun before the gateway tells of it. Work that goes on behind a reply is no turn.
+      const runs = dot === 'working' || dot === 'stalled'
+      sections[!archived && !runs && rowOutcome(outcomes, row) ? 'finished' : 'rest'].push(row)
     }
   }
 

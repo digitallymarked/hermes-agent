@@ -383,12 +383,13 @@ def test_live_listing_facts_name_the_last_turn_and_how_it_ended(backend, scope_a
 def test_live_listing_facts_name_the_turn_that_ran_last_not_the_one_sent_last(backend, scope_a):
     store_a = backend.open(scope_a)
     require_capability(backend, "durable_admissions")
-    sid = SessionId("lt-2")
-    store_a.sessions.create(_new("lt-2"))
+    sid, before = SessionId("lt-2"), SessionId("lt-before")
+    for new in ("lt-2", "lt-before"):
+        store_a.sessions.create(_new(new))
     epoch = backend.begin_epoch(scope_a, "instance-contract")
 
-    def admit(request_id, intent="queue"):
-        return store_a.admissions.admit(epoch=epoch, principal_id="p", session_id=sid, request_id=request_id, payload={"text": request_id}, intent=intent)[0]
+    def admit(request_id, intent="queue", target=sid):
+        return store_a.admissions.admit(epoch=epoch, principal_id="p", session_id=target, request_id=request_id, payload={"text": request_id}, intent=intent)[0]
 
     def run(expected, outcome):
         claimed = store_a.admissions.claim(epoch=epoch, session_id=sid)
@@ -398,6 +399,7 @@ def test_live_listing_facts_name_the_turn_that_ran_last_not_the_one_sent_last(ba
         # CONTRACT: whatever ended just now is the last turn, though a redirect runs before prompts sent earlier.
         assert (row.last_turn, row.last_turn_outcome) == (claimed.generation, outcome)
 
+    moved = admit("moved", target=before)
     waiting, later = admit("queued-1"), admit("queued-2")
     redirect, second = admit("redirect-1", "redirect"), admit("redirect-2", "redirect")
     run(redirect, "completed")
@@ -405,6 +407,10 @@ def test_live_listing_facts_name_the_turn_that_ran_last_not_the_one_sent_last(ba
     run(waiting, "failed")
     run(later, "completed")
     run(admit("redirect-3", "redirect"), "failed")
+    run(admit("queued-3"), "completed")
+    # CONTRACT: so it is with a prompt that moved here from another session and keeps its earlier place in the order.
+    store_a.admissions.rehome_queued(epoch=epoch, old_session_id=before, new_session_id=sid, principal_prefix="p")
+    run(moved, "failed")
 
 
 # ── store-wide firsts ─────────────────────────────────────────────────────────

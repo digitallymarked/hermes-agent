@@ -8,6 +8,7 @@ import {
   fetchAllProfilesSessionsPerProfile,
   fetchPrimaryProfileSessions,
   fetchProfileRemoteSessionList,
+  fetchRegistrySessionRows,
   mergeRegistrySessionRows
 } from './profile-session-routing'
 import { sessionListSortField } from './session-slice-assembly'
@@ -68,6 +69,93 @@ test('beside a gateway older than settling, every page of settled chats is of th
     [3, 3]
   )
 })
+
+test('an agent that a connected gateway could not read is named with its gateway, whichever page said so', async () => {
+  const chats = gatewayWith(
+    Array.from({ length: 150 }, (_, n) => ({ id: `s-${n}`, profile: 'default', settled_at: 900 - n }))
+  )
+  const failed = { error: 'disk I/O error', profile: 'worker' }
+
+  const getJson = async (target: unknown, path: string) => {
+    if (target === 'away') {
+      throw new Error('ECONNREFUSED')
+    }
+
+    const page = await chats(target, path)
+
+    return target === 'studio' && path.includes('offset=100') ? { ...page, errors: [failed] } : page
+  }
+
+  const sources = [
+    { backends: [{ descriptor: 'studio', profileLabel: null }], connectionId: 'studio', kind: 'remote' },
+    {
+      backends: [
+        { descriptor: 'here', profileLabel: 'default' },
+        { descriptor: 'away', profileLabel: 'scout' }
+      ],
+      connectionId: 'local',
+      kind: 'local'
+    }
+  ]
+
+  const params = new URLSearchParams({ limit: '150', offset: '0', profile: 'all', settled: 'only' })
+  const answered = new Set<string>()
+  const errors: { error: string; profile: string }[] = []
+  const merged: unknown[] = []
+
+  const total = await mergeRegistrySessionRows(
+    sources,
+    params,
+    getJson,
+    merged,
+    {},
+    undefined,
+    answered,
+    undefined,
+    errors
+  )
+
+  const response = composeUnifiedSessionResponse({ errors: [] }, merged, 0, 150, total, {}, errors) as any
+
+  // Both have answered, so what is missing is theirs to name.
+  assert.deepEqual([...answered].sort(), ['local', 'studio'])
+  assert.deepEqual(response.errors, [
+    { connection_id: 'local', error: 'unavailable', profile: 'scout' },
+    { ...failed, connection_id: 'studio' }
+  ])
+})
+
+test.each([
+  ['failed', new Error('Timed out'), [{ connection_id: 'studio', error: 'unavailable', profile: 'all' }]],
+  ['is not there, as on an older gateway', new Error('404: {"detail":"Not Found"}'), []]
+])(
+  'where a gateway’s list of all agents %s, its own list says whether any went unread',
+  async (_why, refusal, unread) => {
+    const own = gatewayWith([{ profile: 'default' }])
+
+    const getJson = async (target: unknown, path: string) => {
+      if (path.startsWith('/api/profiles/')) {
+        throw refusal
+      }
+
+      return own(target, path)
+    }
+
+    const source = { backends: [{ descriptor: 'studio', profileLabel: null }], connectionId: 'studio', kind: 'remote' }
+    const errors: { error: string; profile: string }[] = []
+    const rows = await fetchRegistrySessionRows(
+      [source],
+      new URLSearchParams('limit=20'),
+      getJson,
+      undefined,
+      undefined,
+      errors
+    )
+
+    assert.equal(rows.length, 1)
+    assert.deepEqual(errors, unread)
+  }
+)
 
 test('a remote profile on a gateway older than settling has no settled chats', async () => {
   const params = new URLSearchParams({ limit: '2', offset: '0', settled: 'only' })

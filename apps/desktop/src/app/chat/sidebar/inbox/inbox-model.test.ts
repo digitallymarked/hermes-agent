@@ -60,6 +60,16 @@ describe('arrangeInbox', () => {
     expect(ids(archived.rest)).toEqual(ids(chats))
   })
 
+  it('takes a chat out of Finished as its next turn begins, but not for work that goes on behind a reply', () => {
+    const chats = [chat('again', 2), chat('behind', 1)]
+    const inbox = arrangeInbox(
+      { dots: { again: 'working', behind: 'background' }, pinned: [], rows: chats, turns: new Map() },
+      { outcomes: ended({ again: 'failed', behind: 'finished' }) }
+    )
+
+    expect([ids(inbox.finished), ids(inbox.rest)]).toEqual([['behind'], ['again']])
+  })
+
   it('a chat the list leaves out is in neither Finished nor Threads, and is still there once it asks or runs', () => {
     const listed = () => false
     const outcomes = ended({ new: 'finished' })

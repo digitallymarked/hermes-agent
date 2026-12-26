@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { makeSessionInfo } from '@/test/session-info'
@@ -6,6 +7,7 @@ import {
   $inboxSelection,
   canSettle,
   clearInboxSelection,
+  focusNear,
   type ListedChat,
   pickByClick,
   pickKind,
@@ -182,4 +184,22 @@ describe('picking', () => {
     click('b', SHIFT)
     expect(picked()).toEqual(['a', 'b', 'c'])
   })
+})
+
+// A long list has rows for the chats near the screen alone, and the one the focus comes from can be far from there.
+it.each([
+  { from: 'a', on: 'c', rows: ['c', 'd'] },
+  { from: 'e', on: 'd', rows: ['c', 'd'] },
+  { from: 'c', gone: ['c', 'd'], on: 'b', rows: ['a', 'b', 'c', 'd'] },
+  { from: 'b', gone: ['b'], on: 'list', rows: [] }
+])('from $from the focus goes on to $on, where $rows have a row and $gone are gone', ({ from, gone, on, rows }) => {
+  const { document } = window
+  const items = rows.map(
+    key => `<li data-session-key="${key}"><button class="portal-session-open">${key}</button></li>`
+  )
+  document.body.innerHTML = `<div class="portal-inbox"><ul class="portal-inbox-scroll" title="list" tabindex="-1">${items.join('')}</ul></div>`
+
+  focusNear(['a', 'b', 'c', 'd', 'e'], from, new Set(gone))
+  const held = document.activeElement
+  expect(held?.getAttribute('title') ?? held?.textContent).toBe(on)
 })

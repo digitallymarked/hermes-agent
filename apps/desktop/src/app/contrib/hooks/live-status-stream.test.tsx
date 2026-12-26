@@ -750,6 +750,28 @@ describe('a turn that asked for the user as its gateway went away', () => {
     expect(mark()).toBe('needs-input')
   })
 
+  it('is asked about again after an answer that was too old to count, and stops asking with the next', async () => {
+    const { cache, mark, reconnect } = parkAsking()
+    const answers: ((list: unknown) => void)[] = []
+    testOverrides.requestGatewayForAgent = vi.fn((connectionId: unknown) =>
+      connectionId === 'homelab' ? new Promise(resolve => answers.push(resolve)) : Promise.resolve({ sessions: [] })
+    )
+    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
+    reconnect()
+    await settlePolls()
+
+    act(() => void writeSessionState(id, state => ({ ...state })))
+    answers.shift()?.({ sessions: [] })
+    await settlePolls()
+    expect(mark()).toBe('needs-input')
+
+    await pollAgain()
+    answers.shift()?.({ sessions: [] })
+    await settlePolls()
+    expect(mark()).toBe('unread')
+    expect([$approvalRequests.get(), $clarifyRequests.get()]).toEqual([{}, {}])
+  })
+
   it('without the Inbox keeps its mark until its own events say otherwise, as it always did', () => {
     const { mark, poll, start } = setup()
     start()

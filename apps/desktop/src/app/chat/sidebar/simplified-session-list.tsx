@@ -72,6 +72,8 @@ import { askForName, HoldPlace } from './inbox/inbox-row-questions'
 import {
   $inboxSelection,
   canSettle,
+  focusNear,
+  keysOnScreen,
   pickByClick,
   pickKind,
   rowButton,
@@ -489,25 +491,16 @@ function ArchivedRowTag({ label }: { label?: string }) {
   )
 }
 
-/** The button of the chat after this one on screen, else of the one before it, whichever section that is in. */
-function neighbourOf(row: HTMLElement | null): HTMLElement | undefined {
-  const buttons = [...(row?.closest('.portal-inbox')?.querySelectorAll<HTMLElement>('.portal-session-open') ?? [])]
-  const at = buttons.findIndex(button => row?.contains(button))
-
-  return buttons[at + 1] ?? buttons[at - 1]
-}
-
 /** The row's Settle or Reopen verb. A chat that is running or waiting on the user (`live`) keeps the verb in
  *  place, unavailable, and says why. A chat that cannot be settled (`able`) has none. */
 function useRowSettle(
   row: SessionInfo,
   onSettle: SessionRowProps['onSettle'],
   dotState: SessionDotState,
-  { able, live, settled }: { able: boolean; live: boolean; settled: boolean },
-  rowRef: RefObject<HTMLElement | null>
+  { able, live, settled }: { able: boolean; live: boolean; settled: boolean }
 ) {
   const copy = useSettleCopy()
-  const next = useRef<HTMLElement>(undefined)
+  const next = useRef<() => void>(undefined)
 
   if (!onSettle || !able) {
     return undefined
@@ -518,11 +511,12 @@ function useRowSettle(
   return {
     blocked,
     label: settled ? copy.reopen : copy.settle,
-    /** Settling takes the row away: a keyboard user goes on from here, not from the page's top. */
+    /** Settling takes the row away: a keyboard user goes on from its place, not from the page's top. */
     next,
     onSelect: () => {
       if (!blocked) {
-        next.current = neighbourOf(rowRef.current)
+        const [key, order] = [sessionRowKey(row), keysOnScreen()]
+        next.current = () => focusNear(order, key, new Set([key]))
         onSettle(row, !settled)
       }
     },
@@ -569,7 +563,7 @@ function useInboxRow(
   const ambiguous = props.ambiguousIds.has(row.id)
   const able = canSettle(row, { ambiguous, settles, state: dotState })
   const settled = !row.archived && Boolean(settledKeys?.has(settledKey(row)))
-  const settle = useRowSettle(row, onSettle, dotState, { able, live, settled }, rowRef)
+  const settle = useRowSettle(row, onSettle, dotState, { able, live, settled })
   const rowKey = sessionRowKey(row)
   const kind = selectable ? pickKind({ able, live, pinned: props.pinnedIds.has(rowKey), settled }) : null
   // A button that is picked or not while chats are being picked; at rest it only opens its chat.
@@ -610,7 +604,7 @@ function useInboxRow(
           const free = held === document.body || item?.contains(held)
 
           if (free && (!item || $inboxSelection.get().keys.has(rowKey))) {
-            ;(settle?.next.current ?? rowButton(rowKey))?.focus({ preventScroll: true })
+            ;(settle?.next.current ?? (() => rowButton(rowKey)?.focus({ preventScroll: true })))()
           }
         }
       : undefined,
@@ -632,7 +626,7 @@ function RowSettleButton({ settle, title }: { settle: ReturnType<typeof useRowSe
 function RowSettleControl({ settle, title }: { settle: NonNullable<ReturnType<typeof useRowSettle>>; title: string }) {
   const { blocked, label, next, onSelect, settled } = settle
   const ref = useRef<HTMLButtonElement>(null)
-  const goOn = useEffectEvent(() => next.current?.focus())
+  const goOn = useEffectEvent(() => next.current?.())
 
   useLayoutEffect(() => {
     const row = ref.current?.closest('.portal-session-item')

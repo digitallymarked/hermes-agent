@@ -304,7 +304,7 @@ it('Mark as read takes a chat to its place at once, but not the one that is open
   await chooseInMenu('Write the notes', 'Mark as read')
   await waitFor(() => expect(sections().Finished).toEqual(['Plan the trip']))
   await chooseInMenu('Plan the trip', 'Mark as read')
-  await waitFor(() => expect(Object.values($inboxOutcomes.get()).filter(({ kind }) => kind)).toEqual([]))
+  await waitFor(() => expect(Object.values($inboxOutcomes.get()).map(({ read }) => read)).toEqual([true, true]))
   expect(sections().Finished).toEqual(['Plan the trip'])
 
   arrive('f-header')
@@ -505,34 +505,61 @@ it.each([
   }
 })
 
-it.each(['✓', 'the menu', 'the shortcut'])(
+const settleWays: Record<string, (title: string) => unknown> = {
+  '✓': title => {
+    const settle = screen.getByRole('button', { name: `Settle: ${title}` })
+    act(() => settle.focus())
+    fireEvent.click(settle, { detail: 0 })
+  },
+  'the menu': async title => {
+    openMore(title)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Settle' }))
+  },
+  'the shortcut': title => {
+    act(() => openButton(title).focus())
+    act(() => void expect(runInboxShortcut('settle')).toBe(true))
+  },
+  'the strip': title => {
+    fireEvent.click(openButton(title), { metaKey: true })
+    const settle = within(screen.getByRole('toolbar')).getByRole('button', { name: 'Settle' })
+    act(() => settle.focus())
+    fireEvent.click(settle, { detail: 0 })
+  }
+}
+
+it.each(Object.keys(settleWays))(
+  'the last chat of all settled from the keyboard by %s leaves the focus on the list, not on the page',
+  async way => {
+    focusIsVisible()
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    $sessions.set([chat('f-only', 'The only chat', 100)])
+    mount()
+
+    await settleWays[way]('The only chat')
+    await waitFor(() => expect(names()).toEqual([]))
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('.portal-inbox-scroll')))
+  }
+)
+
+it.each(Object.keys(settleWays))(
   'the only finished chat settled from the keyboard by %s leaves the focus on the chat after it, in the section below',
   async way => {
     focusIsVisible()
     fireEvent.keyDown(document.body, { key: 'Tab' })
+    // Where it goes is on screen as well.
+    $settledShelfOpen.set(true)
     mount()
     finish('f-invoice')
     expect(sections().Finished).toEqual(['Send the invoice'])
-    const settle = screen.getByRole('button', { name: 'Settle: Send the invoice' })
 
-    if (way === '✓') {
-      act(() => settle.focus())
-      fireEvent.click(settle, { detail: 0 })
-    } else if (way === 'the menu') {
-      openMore('Send the invoice')
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Settle' }))
-    } else {
-      act(() => openButton('Send the invoice').focus())
-      act(() => void expect(runInboxShortcut('settle')).toBe(true))
-    }
-
-    await waitFor(() => expect(names()).toEqual(['Threads']))
+    await settleWays[way]('Send the invoice')
+    await waitFor(() => expect(names()).toEqual(['Threads', 'Settled']))
     await waitFor(() => expect(focusedTitle()).toBe('Plan the trip'))
     expect(settled.mock.calls).toEqual([['f-invoice', true]])
 
     // And from then on it is that one's.
     run('f-trip', { needsInput: true })
-    expect(names()).toEqual(['Needs input', 'Threads'])
+    expect(names()).toEqual(['Needs input', 'Threads', 'Settled'])
     expect(focusedTitle()).toBe('Plan the trip')
   }
 )

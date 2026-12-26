@@ -250,8 +250,8 @@ async function askToDelete(project?: string) {
   return screen.findByRole('dialog')
 }
 
-async function askToShare() {
-  choose('Share with agents…')
+async function askToShare(project?: string) {
+  choose('Share with agents…', project)
 
   return screen.findByRole('dialog')
 }
@@ -855,6 +855,24 @@ it.each([
   await waitFor(() => expect(copies()).toEqual(before))
   expect(shown()).toBe('Website')
   expect(titles()).toEqual(['Order flour', 'Draw a logo'])
+})
+
+it.each([
+  { has: 'scout', refuses: '', what: 'it is shown as that one’s' },
+  { has: 'ops', refuses: 'projects.set_agents', what: 'refused, it is still shown as the first one’s' }
+])('given by the only agent that has it to another, $what', async ({ has, refuses }) => {
+  await mount({ by: 'ops', id: 'garden' })
+  refused = refuses
+  await askToShare('Garden')
+  // Some agent has it at any time.
+  tick('Scout')
+  tick('Ops')
+  click('Save')
+
+  await waitFor(() => expect(errors()).toHaveLength(refuses ? 1 : 0))
+  await waitFor(() => expect(Object.keys(copies('garden'))).toEqual([has]))
+  await rest()
+  expect(shown()).toBe('Garden')
 })
 
 it.each([

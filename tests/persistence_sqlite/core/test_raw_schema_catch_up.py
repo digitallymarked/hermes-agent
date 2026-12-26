@@ -3,6 +3,8 @@
 import sqlite3
 from contextlib import closing
 
+import pytest
+
 from persistence import SessionId
 from persistence.authority import runtime as rt
 from persistence.conversation.messages import NewMessage
@@ -24,7 +26,8 @@ def _lagging_store_with_history(home, rows=5, columns=("last_read_at",), settled
             _edit(store, settled=True)
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("DROP INDEX IF EXISTS idx_sessions_effective_activity")
+        for index in ("idx_sessions_effective_activity", "idx_sessions_local_created_started"):
+            conn.execute(f"DROP INDEX IF EXISTS {index}")
         omit_session_list_revision(conn)
         for column in columns:
             conn.execute(f"ALTER TABLE sessions DROP COLUMN {column}")
@@ -106,11 +109,12 @@ def test_a_chat_settled_before_settles_had_numbers_is_in_settled_and_is_reopened
         assert (_listed(store, "exclude"), _listed(store, "only")) == (["kept"], [])
 
 
-def test_a_reader_lists_and_exports_a_store_no_writer_has_caught_up_yet(tmp_path):
+@pytest.mark.parametrize("columns", [SETTLE_COLUMNS, (*SETTLE_COLUMNS, "created_source")])
+def test_a_reader_lists_and_exports_a_store_no_writer_has_caught_up_yet(tmp_path, columns):
     """A backup or a listing may be the first to meet a store after an update. A reader adds no column, so one the
     store lacks reads as unset, and the store stays as it is until its owner opens it."""
     home = tmp_path / "profiles" / "scribe"
-    path = _lagging_store_with_history(home, columns=SETTLE_COLUMNS)
+    path = _lagging_store_with_history(home, columns=columns)
     before = path.read_bytes()
 
     with open_persistence_reader(home) as store:

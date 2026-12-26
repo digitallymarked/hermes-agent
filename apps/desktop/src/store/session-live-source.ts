@@ -78,6 +78,13 @@ export function liveStateIsOf(row: SessionInfo): boolean {
   return ran(row) || !ownerLookupSessionRows().some(other => sessionMatchesStoredId(other, row.id) && ran(other))
 }
 
+/** The chats that run or wait by the word of a gateway's list alone: no event of theirs has come here, so only its next
+ *  list says that this is over. */
+export const listedTurns = (): string[] =>
+  Object.entries($sessionStates.get()).flatMap(([runtimeId, { busy, needsInput, storedSessionId }]) =>
+    (busy || needsInput) && !liveSource(runtimeId) ? [storedSessionId ?? runtimeId] : []
+  )
+
 export function coldLiveSnapshot(runtimeId: string) {
   const state = $sessionStates.get()[runtimeId]
   const scope = state?.busy && liveSnapshotScope(state)

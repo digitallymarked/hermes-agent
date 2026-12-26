@@ -83,11 +83,27 @@ export function setInboxSelected(keys: Iterable<string>): void {
   $inboxSelection.set(next.size ? { ...selection, anchor: kept, keys: next } : NONE)
 }
 
+const rowsOnScreen = () => [...document.querySelectorAll<HTMLElement>('.portal-inbox [data-session-key]')]
+
 /** The button of a listed chat, in whichever section its row is now. */
 export const rowButton = (key: string): HTMLElement | null | undefined =>
-  [...document.querySelectorAll<HTMLElement>('.portal-inbox [data-session-key]')]
+  rowsOnScreen()
     .find(row => row.dataset.sessionKey === key)
     ?.querySelector<HTMLElement>('.portal-session-open')
+
+/** The chats that have a row, as the screen has them. */
+export const keysOnScreen = (): string[] => rowsOnScreen().flatMap(row => row.dataset.sessionKey ?? [])
+
+/** Takes the focus on from the place that a chat had in `order`: to the next one that is still there, else to the one
+ *  before it, else to the list. The chats in `gone` were settled or reopened, and it does not go after them. */
+export function focusNear(order: readonly string[], from: string, gone: ReadonlySet<string> = new Set()): void {
+  const at = Math.max(0, order.indexOf(from))
+  const near = [...order.slice(at), ...order.slice(0, at).reverse()]
+  const next = near.find(key => !gone.has(key) && rowButton(key))
+  const list = document.querySelector<HTMLElement>('.portal-inbox-scroll')
+
+  ;((next && rowButton(next)) || list)?.focus()
+}
 
 /** Tell the selection which chats the list shows. One that left the list, or can no longer be picked for
  *  what the others are, is let go. */

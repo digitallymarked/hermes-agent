@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { type Browser, expect, type Locator, type Page, test } from '@playwright/test'
 
-import { ONE_LIST_OF_CHATS, seedUiPreferences } from '../ui-preferences-seed'
+import { seedUiPreferences, SIDEBAR_AS_SHIPPED } from '../ui-preferences-seed'
 
 import { composer, coreAppEnv, type CoreSandbox, REPO_ROOT, send, webappLaunchLink, withWebapp } from './harness'
 
@@ -26,7 +26,7 @@ with open_persistence(profile_scope()) as db:
         ])
 `
 
-/** The Webapp with the Inbox in its sidebar and these chats (id and title) in it, the last one the newest. */
+/** The Webapp with the sidebar as shipped and these chats (id and title) in it, the last one the newest. */
 async function openInbox(sandbox: CoreSandbox, browser: Browser, chats: [id: string, title: string][]) {
   execFileSync(process.env.HERMES_E2E_PYTHON || 'python3', ['-c', SEED], {
     cwd: REPO_ROOT,
@@ -34,7 +34,7 @@ async function openInbox(sandbox: CoreSandbox, browser: Browser, chats: [id: str
     env: { ...coreAppEnv(sandbox), SEED_CHATS: JSON.stringify(chats) },
     timeout: 60_000
   })
-  seedUiPreferences(sandbox.hermesHome, ONE_LIST_OF_CHATS)
+  seedUiPreferences(sandbox.hermesHome, SIDEBAR_AS_SHIPPED)
 
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 900, width: 1360 } })
   await page.addInitScript(() => {
@@ -49,7 +49,19 @@ async function openInbox(sandbox: CoreSandbox, browser: Browser, chats: [id: str
 /** The chats that are not settled, whichever section has them. */
 const list = (page: Page) => page.locator('.portal-inbox .portal-agent-sessions')
 const shelf = (page: Page) => page.getByRole('region', { exact: true, name: 'Settled' })
+/** The agents' own lists, which are there in place of the Inbox. */
+const byAgent = (page: Page) => page.locator('[data-slot="agent-section"]')
 const chat = (where: Locator, title: string) => where.getByText(title, { exact: true })
+
+async function switchOffOneList(page: Page) {
+  await page.evaluate(() => {
+    window.location.hash = '#/settings?tab=config:appearance'
+  })
+  await page.getByRole('switch', { exact: true, name: 'One list of chats' }).click()
+  await page.evaluate(() => {
+    window.location.hash = '#/'
+  })
+}
 
 /** Settle or reopen one chat by its row's own button. */
 async function press(where: Locator, verb: 'Reopen' | 'Settle', title: string) {
@@ -139,6 +151,21 @@ test('chats settle alone or together, and come back by Undo, by Reopen or by bei
   })
 })
 
+test('the sidebar is one list where nobody has chosen, and by agent once that is switched off, after a reload too', async () => {
+  await withWebapp('sidebar-as-shipped', async (sandbox, _provider, browser) => {
+    const page = await openInbox(sandbox, browser, [['trip', 'Plan the trip']])
+    await expect(chat(list(page), 'Plan the trip')).toBeVisible()
+    await expect(byAgent(page)).toHaveCount(0)
+
+    await switchOffOneList(page)
+    await expect(chat(byAgent(page), 'Plan the trip')).toBeVisible()
+    await expect(list(page)).toHaveCount(0)
+    await page.reload()
+    await expect(chat(byAgent(page), 'Plan the trip')).toBeVisible({ timeout: 120_000 })
+    await expect(list(page)).toHaveCount(0)
+  })
+})
+
 test('with One list of chats switched off a settled chat is listed like any other, and nothing settles', async () => {
   await withWebapp('sidebar-settle-off', async (sandbox, _provider, browser) => {
     const page = await openInbox(sandbox, browser, [
@@ -149,15 +176,8 @@ test('with One list of chats switched off a settled chat is listed like any othe
     await expect(chat(list(page), 'Plan the trip')).toHaveCount(0)
     await expect(shelf(page)).toBeVisible()
 
-    await page.evaluate(() => {
-      window.location.hash = '#/settings?tab=config:appearance'
-    })
-    await page.getByRole('switch', { exact: true, name: 'One list of chats' }).click()
-    await page.evaluate(() => {
-      window.location.hash = '#/'
-    })
-
-    const agents = page.locator('[data-slot="agent-section"]')
+    await switchOffOneList(page)
+    const agents = byAgent(page)
     await expect(chat(agents, 'Unrelated chat')).toBeVisible()
     await expect(chat(agents, 'Plan the trip')).toBeVisible()
     await expect(shelf(page)).toHaveCount(0)

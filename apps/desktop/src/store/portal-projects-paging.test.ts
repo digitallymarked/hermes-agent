@@ -15,7 +15,7 @@ const gatewayMock = vi.hoisted(() => ({
   activeGateway: vi.fn(),
   activeGatewayConnectionId: vi.fn<() => null | string>(() => 'local'),
   ensureActiveGatewayOpen: vi.fn(),
-  gatewayRouteState: vi.fn<() => { gateway: { projectSessionsPaging?: boolean; settledSessions?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
+  gatewayRouteState: vi.fn<(connectionId: null | string, profile: string) => { gateway: { projectSessionsPaging?: boolean; settledSessions?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
     gateway: null,
     open: false
   })),
@@ -172,6 +172,35 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       expect(reads.map(call => [call[2], call[3].settled])).toEqual([
         ['projects.tree', 'exclude'],
         ['projects.project_sessions', 'exclude']
+      ])
+    })
+
+    it('are left out for an agent without a connection of its own too: its gateway’s default one says what that can', async () => {
+      const work = { connectionId: 'studio', profile: 'work' }
+      const reads = async () => {
+        gatewayMock.requestGatewayForAgent.mockClear()
+        await syncPortalAgentProjects(work)
+        await fetchPortalProjectSessions(work, 'p_big', { force: true })
+
+        return gatewayMock.requestGatewayForAgent.mock.calls.filter(call => call[2] !== 'projects.list').map(call => call[3])
+      }
+      $connectionsRegistry.set(makeRegistry(['local', 'studio']))
+      settlingGateway()
+      const settling = gatewayMock.gatewayRouteState('studio', 'default')
+      gatewayMock.gatewayRouteState.mockImplementation((_connectionId, profile) =>
+        profile === 'default' ? settling : { gateway: null, open: false }
+      )
+      gatewayMock.requestGatewayForAgent.mockResolvedValue({ project: null, projects: [] })
+      expect(await reads()).toEqual([
+        { per_project_limit: 25, profile: 'work', settled: 'exclude' },
+        { limit: 25, profile: 'work', project_id: 'p_big', settled: 'exclude' }
+      ])
+
+      // Every other sidebar reads such an agent's chats in one go, as it always did.
+      setInboxSidebar(false)
+      expect(await reads()).toEqual([
+        { preview_limit: 3, profile: 'work' },
+        { profile: 'work', project_id: 'p_big' }
       ])
     })
 

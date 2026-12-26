@@ -80,7 +80,8 @@ export function useProjectMenu({ copies, listRef, sidebar }: ProjectMenuOptions)
 
   // The project is chosen by one agent's copy: once that is gone, the list shows all chats. So a change first makes it
   // the copy that is to go, or one that is to stay. If the gateway refuses, the copy comes back and the project with it.
-  const goBy = (one: AgentSidebarOwner) => $inboxProject.set({ owner: one, projectId: project.id })
+  const goBy = (one: AgentSidebarOwner, from?: AgentSidebarOwner) =>
+    $inboxProject.set({ from, owner: one, projectId: project.id })
 
   /** What asks about the agents that have the project names them by their gateway's word: a copy here can be from before
    *  one came or went. */
@@ -113,7 +114,7 @@ export function useProjectMenu({ copies, listRef, sidebar }: ProjectMenuOptions)
         }}
         onShare={names => {
           // The first of them is this copy's own agent, where that stays.
-          goBy({ ...owner, profile: names[0] })
+          goBy({ ...owner, profile: names[0] }, owner)
           dialogs.onShare(names)
         }}
         removable={theirs.map((copy, at) => ({

@@ -9,6 +9,7 @@ import {
   notify,
   retireNotificationAction
 } from '@/store/notifications'
+import { ownerOf } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
   $portalProjectSessions,
@@ -152,11 +153,6 @@ function refreshProjects(owner: AgentSidebarOwner, moved: ReadonlySet<string>): 
     }
   }
 }
-
-const ownerOf = (row: SessionInfo): AgentSidebarOwner => ({
-  connectionId: row.connection_id || null,
-  profile: row.profile || 'default'
-})
 
 /** A selection can span agents: each one's projects are read on their own. */
 function refreshProjectsOf({ moved }: SettleOutcome, held: HeldOwners): void {

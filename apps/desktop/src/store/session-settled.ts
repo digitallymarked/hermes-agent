@@ -18,11 +18,11 @@ import { isMessagingSource } from '@/lib/session-source'
 import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
 import { $inboxShowing } from './chat-inbox'
-import { gatewayRouteState } from './gateway'
 import { $primaryGatewayRoute } from './gateway-primary-route'
 import { turnsSeen } from './inbox-outcomes'
+import { $inboxTurns, isUnderWay } from './inbox-turns'
 import { $pinnedSessionIds, adoptPinnedSession } from './layout'
-import { movePortalSettledRows, voidPortalProjectReads } from './portal-project-delta'
+import { gatewayOf, movePortalSettledRows, ownerOf, voidPortalProjectReads } from './portal-project-delta'
 import { $sessionListProfileScope, sidebarProfileForScope } from './profile'
 import { $messagingSessions, $sessions, sessionPinId, setMessagingSessions, setSessions } from './session'
 import { $sessionDotStateById, hasLiveTurn, rowDotState, type SessionDotState } from './session-dot-state'
@@ -93,7 +93,8 @@ const laterOf = (row: SessionInfo, other: SessionInfo): SessionInfo => (stageOf(
 const isLive = (row: SessionInfo, dots: Readonly<Record<string, SessionDotState>>): boolean =>
   hasLiveTurn(rowDotState(row, dots) ?? 'idle')
 
-export const isLiveChat = (row: SessionInfo): boolean => isLive(row, $sessionDotStateById.get())
+/** Whether the row says that its chat runs or waits on the user, or may. */
+export const isLiveChat = (row: SessionInfo): boolean => isUnderWay(row, $sessionDotStateById.get(), $inboxTurns.get())
 
 export const $settledSessions = atom<SessionInfo[]>([])
 export const $settledShelfOpen = persistentAtom('hermes.desktop.portalSidebar.settledOpen.v1', false, Codecs.bool)
@@ -164,16 +165,10 @@ export const $settlingOwners = computed(
   }
 )
 
-/** Whether the agent of this chat can settle. One with no chat listed yet answers through its own socket, as its
- *  project reads do. */
-export function settlesFor(owners: ReadonlySet<string>, row: SessionInfo): boolean {
-  const { connection_id: connectionId, profile } = row
-
-  return (
-    owners.has(ownerKey(row)) ||
-    gatewayRouteState(connectionId?.trim() || null, profile?.trim() || 'default').gateway?.settledSessions === true
-  )
-}
+/** Whether the agent of this chat can settle. For one with no chat listed yet its gateway says so, as for its project
+ *  reads. */
+export const settlesFor = (owners: ReadonlySet<string>, row: SessionInfo): boolean =>
+  owners.has(ownerKey(row)) || gatewayOf(ownerOf(row))?.settledSessions === true
 
 /** False once the chats listed show that no agent can settle: there is no shelf to read then, and nothing
  *  for a settle shortcut to act on. With no chat listed it is not known yet, and a shelf may hold them all. */

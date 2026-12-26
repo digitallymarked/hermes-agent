@@ -43,6 +43,8 @@ export function setInboxSidebarFromConfig(value: unknown): void {
 export const $inboxAgentsOpen = persistentAtom('hermes.desktop.inboxAgentsOpen.v1', false, Codecs.bool)
 
 export interface InboxProject {
+  /** The agent that is handing it over to `owner`: it has the project still where their gateway refuses that. */
+  from?: AgentSidebarOwner
   owner: AgentSidebarOwner
   projectId: string
 }

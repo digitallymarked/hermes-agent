@@ -19,12 +19,12 @@ import {
 } from '@/store/delta-refresh-watermarks'
 import {
   activeGatewayConnectionId,
-  gatewayRouteState,
   requestGatewayForAgent
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import {
+  gatewayOf,
   notePortalProjectsListed,
   portalSettleEpoch,
   whileLeaving,
@@ -818,7 +818,7 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
 }
 
 async function agentSupportsProjectSessionsPaging(connectionId: null | string, profile: string): Promise<boolean> {
-  const { gateway } = gatewayRouteState?.(connectionId, profile) ?? { gateway: null }
+  const gateway = gatewayOf({ connectionId, profile })
 
   if (!gateway) {
     return false

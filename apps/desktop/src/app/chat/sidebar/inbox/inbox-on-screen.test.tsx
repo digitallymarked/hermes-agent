@@ -355,7 +355,7 @@ it('a chat that finishes under a group chat is unread until it is back on screen
   expect([finishedTitles(), labelOf('Plan the trip')]).toEqual([['Plan the trip'], 'Finished'])
 
   close()
-  expect(Object.values($inboxOutcomes.get()).filter(({ kind }) => kind)).toEqual([])
+  expect(Object.values($inboxOutcomes.get()).map(({ read }) => read)).toEqual([true])
   expect([finishedTitles(), highlighted()]).toEqual([['Plan the trip'], ['Plan the trip']])
   await open('Fix the header')
   expect(finishedTitles()).toEqual([])

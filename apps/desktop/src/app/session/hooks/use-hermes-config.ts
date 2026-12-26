@@ -57,19 +57,30 @@ function normalizeConfigEffort(value: unknown): string {
   return effort === 'false' || effort === 'disabled' ? 'none' : effort
 }
 
-/** `desktop.inbox_sidebar` is that of the agent this window started on, the first one whose config it read. The
- *  sidebar lists every agent's chats, so opening one with another agent, which reads that agent's config too,
- *  must not swap it. Nor does a window beside the main one decide what the next start opens with. */
-function applyInboxSidebarDefault(
-  startedOnRef: MutableRefObject<null | string>,
-  { connectionId = null, profile }: { connectionId?: null | string; profile: string },
-  value: unknown
-): void {
-  const agent = agentSidebarKey({ connectionId, profile })
-  startedOnRef.current ??= agent
+/** The agent this window started on, and which of the reads of its config was the last to answer. */
+interface StartedOn {
+  agent: string
+  answered: number
+  asked: number
+}
 
-  if (agent === startedOnRef.current && isMainWindow()) {
-    setInboxSidebarFromConfig(value)
+/** `desktop.inbox_sidebar` is that of the agent this window started on: the first one whose config it asks for, whatever
+ *  comes of that read. The sidebar lists every agent's chats, so opening one with another agent, which reads that
+ *  agent's config too, must not swap it. Nor does a window beside the main one decide what the next start opens with.
+ *  Called as a config is asked for; returns what takes the value from the answer, whichever agent is shown by then. */
+function inboxSidebarDefaultFor(
+  startedOnRef: MutableRefObject<null | StartedOn>,
+  { connectionId = null, profile }: { connectionId?: null | string; profile: string }
+): (value: unknown) => void {
+  const agent = agentSidebarKey({ connectionId, profile })
+  const startedOn = (startedOnRef.current ??= { agent, answered: 0, asked: 0 })
+  const read = ++startedOn.asked
+
+  return value => {
+    if (agent === startedOn.agent && read > startedOn.answered && isMainWindow()) {
+      startedOn.answered = read
+      setInboxSidebarFromConfig(value)
+    }
   }
 }
 
@@ -80,7 +91,7 @@ interface HermesConfigOptions {
 export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
   const [sttEnabled, setSttEnabled] = useState(true)
   const profileRefreshEpochRef = useRef(0)
-  const startedOnRef = useRef<null | string>(null)
+  const startedOnRef = useRef<null | StartedOn>(null)
 
   const refreshHermesConfig = useCallback(
     async (force = false, shouldPublish: () => boolean = () => true) => {
@@ -95,9 +106,14 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
 
       // The ambient owner the unscoped config read below goes to.
       const owner = resolveOwnerNow()
+      const takeInboxSidebarDefault = inboxSidebarDefaultFor(startedOnRef, {
+        connectionId: connection?.connectionId,
+        profile
+      })
 
       try {
         const [config, defaults] = await Promise.all([getHermesConfig(), getHermesConfigDefaults().catch(() => ({}))])
+        takeInboxSidebarDefault(config.desktop?.inbox_sidebar)
 
         const canPublish = () => profileRefreshEpochRef.current === profileRefreshEpoch && shouldPublish()
 
@@ -184,11 +200,6 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         setShowToolActivityFromConfig(config.display?.tool_progress)
         setTerminalFontFamilyFromConfig(config.terminal?.font_family)
         setChatFontFamilyFromConfig(config.desktop?.font_family)
-        applyInboxSidebarDefault(
-          startedOnRef,
-          { connectionId: connection?.connectionId, profile },
-          config.desktop?.inbox_sidebar
-        )
 
         if (!canPublish()) {
           return

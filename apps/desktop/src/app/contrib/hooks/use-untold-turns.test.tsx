@@ -6,10 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
-import { $inboxOutcomes, $shownOutcomes, rowOutcome } from '@/store/inbox-outcomes'
+import { $inboxOutcomes, $shownOutcomes, noteTurnEnded, rowOutcome } from '@/store/inbox-outcomes'
+import { isUnderWay } from '@/store/inbox-turns'
 import { $sessionsChangeTick, notifySessionsChanged } from '@/store/live-sync'
-import { $selectedStoredSessionId, $sessions } from '@/store/session'
-import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds } from '@/store/session'
+import { $sessionDotStateById, rowDotState } from '@/store/session-dot-state'
+import {
+  $sessionStates,
+  clearAllSessionStates,
+  publishSessionState,
+  recordSessionEventScope
+} from '@/store/session-states'
+import { $unreadFinishedMarkers } from '@/store/session-unread'
 import { makeSessionInfo } from '@/test/session-info'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -43,8 +51,10 @@ const chat = (id: string, extra: Partial<SessionInfo> = {}) =>
     unread: true,
     ...extra
   })
-const ended = (id: string, turn_outcome = 'completed', turn = 5) => ({
+const ended = (id: string, turn_outcome = 'completed', turn = 5, runtime_revision = 9) => ({
   id,
+  runtime_generation: turn,
+  runtime_revision,
   session_key: id,
   status: 'idle',
   turn,
@@ -125,6 +135,8 @@ afterEach(() => {
   $sessions.set([])
   $selectedStoredSessionId.set(null)
   $inboxOutcomes.set({})
+  $unreadFinishedMarkers.set({})
+  $unreadFinishedSessionIds.set([])
   clearAllSessionStates()
   resetLiveRuntimeTracking()
 })
@@ -181,21 +193,39 @@ describe('its gateway is asked once', () => {
   it('and what it says of the chats that were read in another app gives them no label', async () => {
     answers.work = () => [ended('done'), ended('seen')]
     await mount()
-    const seen = { last_read_at: 100, unread: false }
-    await list(chat('done'), chat('seen', { ...seen, unread: true }))
+    await list(chat('done'), chat('seen', { last_read_at: 100 }))
     expect(label('seen')).toBe('finished')
-    await list(chat('done'), chat('seen', { ...seen, last_read_at: 200 }))
+    await list(chat('done'), chat('seen', { last_read_at: 200, runtime_revision: 10, unread: false }))
+    expect(label('seen')).toBeUndefined()
 
     // Another turn of it, read there as well, is told of along with a chat that is asked about.
-    answers.work = () => [ended('done'), ended('seen', 'completed', 6), ended('new')]
-    const again = chat('seen', { ...seen, last_read_at: 300, runtime_generation: 6 })
-    await list(chat('done'), again, chat('new'))
+    answers.work = () => [ended('done'), ended('seen', 'failed', 6, 12), ended('new')]
+    const again = { last_read_at: 300, runtime_generation: 6, runtime_revision: 12, unread: false }
+    await list(chat('done'), chat('seen', again), chat('new'))
     expect([label('new'), label('seen')]).toEqual(['finished', undefined])
 
-    // Marked unread there, it has the label of that turn, which nobody here had told of.
-    answers.work = () => [ended('done'), ended('seen', 'failed', 6), ended('new')]
-    await list(chat('done'), { ...again, last_read_at: 0, unread: true }, chat('new'))
-    expect([label('seen'), asked.length]).toEqual(['failed', 3])
+    // Marked unread there, it has the label of that turn.
+    await list(
+      chat('done'),
+      chat('seen', { ...again, last_read_at: 0, runtime_revision: 13, unread: true }),
+      chat('new')
+    )
+    expect([label('seen'), asked.length]).toEqual(['failed', 2])
+  })
+
+  it('and asked whether a chat was read before its last turn ended, where its list cannot say', async () => {
+    const own = chat('late', { last_read_at: 100, unread: false })
+    await mount()
+    await list(own)
+    act(() => noteTurnEnded({ kind: 'failed', runtimeId: 'late', storedSessionId: 'late', turn: 6 }))
+    const listed = { last_read_at: 200, runtime_generation: 6, unread: false }
+    await list({ ...own, ...listed, runtime_revision: 10 })
+    expect([label('late'), asked]).toEqual(['failed', ['work']])
+
+    // It ended later than that, and now a list has it as read since.
+    answers.work = () => [ended('late', 'failed', 6, 11)]
+    await list({ ...own, ...listed, last_read_at: 300, runtime_revision: 12 })
+    expect([label('late'), asked]).toEqual([undefined, ['work', 'work']])
   })
 
   it('also where it cannot say, until it has been away and is back', async () => {
@@ -246,12 +276,88 @@ describe('a gateway that cannot tell yet how the turn of an unread chat ended', 
     expect(asked).toEqual([])
   })
 
+  it.each([
+    ['runs', 'working', 'working'],
+    ['waits for an answer', 'waiting', 'needs-input']
+  ])(
+    'has a turn that %s say so on its row, and nothing settles the chat until that is over',
+    async (_what, status, dot) => {
+      const row = chat('late')
+      const says = () => [
+        rowDotState(row, $sessionDotStateById.get()),
+        isUnderWay(row, $sessionDotStateById.get(), new Map())
+      ]
+      answers.work = () => [runs('late', status), runs('other', status)]
+      await mount()
+      await list(row, chat('other', { unread: false }))
+      expect(says()).toEqual([dot, true])
+      // Nobody asks about this one again, so nothing would ever take that off its row.
+      expect($sessionStates.get().other).toBeUndefined()
+
+      answers.work = () => [ended('late')]
+      news('work')
+      await settle()
+      expect([says(), label('late')]).toEqual([['unread', false], 'finished'])
+    }
+  )
+
+  it.each([
+    ['', () => {}],
+    // Such a one has a socket for each request alone. Of its gateway's news the default agent's tells.
+    [', also where that agent has no socket of its own by then', () => void away.add('work')]
+  ])('stops saying that a chat waits once it was read and answered in another app%s', async (_also, meanwhile) => {
+    const read = { last_read_at: 200, runtime_revision: 10, unread: false }
+    const says = () => rowDotState(chat('late'), $sessionDotStateById.get())
+    answers.work = () => [runs('late', 'waiting')]
+    await mount()
+    await list(chat('late', { last_read_at: 100 }))
+    await list(chat('late', read))
+    await socketsMove(meanwhile)
+    expect(says()).toBe('needs-input')
+
+    answers.work = () => [ended('late', 'completed', 5, 11)]
+    news('work')
+    await settle()
+    expect([says(), label('late')]).toEqual(['unread', 'finished'])
+    await list(chat('late', { ...read, last_read_at: 300, runtime_revision: 12 }))
+    expect(label('late')).toBeUndefined()
+  })
+
+  it('stops saying that a chat waits where its gateway, started anew, has no such turn any more', async () => {
+    answers.work = () => [runs('late', 'waiting')]
+    await mount()
+    await list(chat('late'))
+    expect(rowDotState(chat('late'), $sessionDotStateById.get())).toBe('needs-input')
+
+    answers.work = () => []
+    await socketsMove(() => void ['work', 'default'].forEach(profile => away.add(profile)))
+    await socketsMove(() => away.clear())
+    expect([rowDotState(chat('late'), $sessionDotStateById.get()), label('late')]).toEqual(['unread', undefined])
+  })
+
+  it('is asked about a chat that the poll had found waiting, once the reader has gone on to another agent', async () => {
+    const row = chat('late', { unread: false })
+    await mount()
+    await list(row)
+    // The poll goes to the agent of the open chat.
+    act(() => $selectedStoredSessionId.set('late'))
+    answers.default = () => [runs('late', 'waiting')]
+    await pollAgain()
+    expect([rowDotState(row, $sessionDotStateById.get()), asked]).toEqual(['needs-input', []])
+
+    answers = { work: () => [ended('late')] }
+    act(() => $selectedStoredSessionId.set(null))
+    await settle()
+    expect([rowDotState(row, $sessionDotStateById.get()), asked]).toEqual(['unread', ['work']])
+  })
+
   it('is asked after growing pauses, and not for ever', async () => {
     const times: number[] = []
+    // Queued. One that runs is checked on besides, as any turn is that the window shows and hears nothing of.
     answers.work = () => {
       times.push(Date.now())
 
-      return [runs('late')]
+      return [runs('late', 'starting')]
     }
     await mount()
     await list(chat('late'))
@@ -311,8 +417,8 @@ describe('a gateway that cannot tell yet how the turn of an unread chat ended', 
     ['was read elsewhere', () => $sessions.set([chat('late', { last_read_at: 200, unread: false })])],
     ['left the list', () => $sessions.set([])],
     ['is not looked at, as the Inbox is off', () => setInboxSidebar(false)]
-  ])('is left alone once the chat %s', async (_what, change) => {
-    answers.work = () => [runs('late')]
+  ])('is left alone once the chat %s, where its row says of no turn', async (_what, change) => {
+    answers.work = () => [runs('late', 'starting')]
     await mount()
     await list(chat('late'))
     asked = []
@@ -383,6 +489,7 @@ it.each<[string, () => void]>([
   [
     'the only one runs in this window, which hears of its end',
     () => {
+      recordSessionEventScope({ connectionId: 'local', profile: 'work', session_id: 'done' })
       publishSessionState('done', { ...createClientSessionState('done'), busy: true })
       $sessions.set([chat('done')])
     }

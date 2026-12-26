@@ -4,6 +4,7 @@
  *  connected registry gateways exist; the reassembled answer must keep the recents
  *  metadata the batched backend reports, or every owner profile loses its Load more
  *  button past the first page (HADESK-1174). */
+import { isMissingHealthEndpointError } from './backend-health'
 
 /** One property of a value that may not be an object. */
 function fieldOf(data: unknown, key: string): unknown {
@@ -91,6 +92,32 @@ export function settledPart<T>(searchParams: URLSearchParams, answer: T): T {
   return searchParams.get('settled') === 'only' && Array.isArray(rows) && rows.some(row => !row?.settled_at)
     ? { ...answer, profile_totals: {}, sessions: [], total: 0 }
     : answer
+}
+
+/** Reads the pages of one connected gateway for a merged list. A profile that a page could not read is not empty: it goes
+ *  to `scanErrors` with the gateway's name, and the sidebar keeps the rows it had of it. `all` goes there where the list
+ *  of every profile failed and the gateway's own answers in its place; an older gateway has only that one. */
+export function gatewayPages(
+  connection_id: string,
+  searchParams: URLSearchParams,
+  scanErrors: unknown[],
+  getPage: (path: string) => Promise<unknown>
+) {
+  let failed = false
+
+  return async (path: string): Promise<unknown> => {
+    try {
+      const page = settledPart(searchParams, await getPage(path))
+      const unread = [...(errorsOf(page) ?? []), ...(failed ? [{ error: 'unavailable', profile: 'all' }] : [])]
+      scanErrors.push(...unread.map(error => ({ ...error, connection_id })))
+      failed = false
+
+      return page
+    } catch (error) {
+      failed = !isMissingHealthEndpointError(error)
+      throw error
+    }
+  }
 }
 
 /** The flags a sidebar slice carries for its profiles: "another page exists?" per profile. */

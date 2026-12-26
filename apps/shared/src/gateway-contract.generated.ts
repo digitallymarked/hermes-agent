@@ -3871,6 +3871,8 @@ export interface SessionActiveItem {
   title: string
   turn?: number | null
   turn_outcome?: TurnOutcome | null
+  runtime_generation?: number | null
+  runtime_revision?: number | null
 }
 export type LiveSessionStatus = 'idle' | 'starting' | 'waiting' | 'working' | 'streaming' | 'resuming'
 export type TurnOutcome = 'completed' | 'failed' | 'interrupted'

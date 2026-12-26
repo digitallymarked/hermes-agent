@@ -13,6 +13,7 @@ import { $inboxSidebarChoice, setInboxSidebar } from './chat-inbox'
 import {
   $inboxOutcomes,
   $shownOutcomes,
+  $untoldChats,
   forgetRowOutcome,
   recallRowOutcome,
   rowOutcome,
@@ -36,6 +37,7 @@ import {
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope
 } from './session-states'
+import { $unreadFinishedMarkers } from './session-unread'
 import { hydrateSidebarSnapshot, saveSidebarSnapshot } from './sidebar-snapshot'
 
 const chat = (id: string, extra = {}) =>
@@ -79,6 +81,9 @@ const end = (turn: number, status = 'complete') =>
   emit('message.complete', turn, { error: 'boom', status, text: 'Done' })
 
 interface PolledTurn {
+  /** The chat's counters as of that, which its list has too. */
+  runtime_generation?: number
+  runtime_revision?: number
   status: 'idle' | 'working'
   turn?: number
   turn_outcome?: 'completed' | 'failed' | 'interrupted'
@@ -86,6 +91,10 @@ interface PolledTurn {
 
 const snapshot = (row: PolledTurn) =>
   rehydrateLiveSessionStatuses({ sessions: [{ id: 's1', session_key: 's1', ...row }] })
+
+/** Its gateway tells of the last turn, when it had counted this many ends and edits of the chat. */
+const told = (turn: number, runtime_revision: number, turn_outcome: PolledTurn['turn_outcome'] = 'completed') =>
+  snapshot({ runtime_generation: turn, runtime_revision, status: 'idle', turn, turn_outcome })
 
 /** The window goes away and comes back: only what is persisted is left. */
 function reload() {
@@ -109,6 +118,7 @@ beforeEach(() => {
   $inboxOutcomes.set({})
   $sessions.set([chat('s1')])
   $selectedStoredSessionId.set(null)
+  $unreadFinishedMarkers.set({})
   $unreadFinishedSessionIds.set([])
   vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
   stop = watchInboxOutcomes()
@@ -156,6 +166,20 @@ describe('a turn this window sees end', () => {
     expect(label()).toBe('finished')
   })
 
+  it('a retry clears it on an older gateway too, which gives its turns no number', () => {
+    const unnumbered = undefined as unknown as number
+    start(unnumbered)
+    end(unnumbered, 'error')
+    expect(label()).toBe('failed')
+    start(unnumbered)
+    expect(label()).toBeUndefined()
+
+    // Nor does it come back where the end of that one was missed.
+    reconcileBusyStatesOnReconnect()
+    snapshot({ status: 'idle' })
+    expect(label()).toBeUndefined()
+  })
+
   it('a repeated end does not label a chat that has been read', () => {
     start(5)
     end(5)
@@ -170,6 +194,13 @@ describe('a turn this window sees end', () => {
     reload()
     end(5)
     expect(label()).toBe('failed')
+  })
+
+  it('gives a messaging chat no label, as its reply went to its own app', () => {
+    $sessions.set([chat('s1', { source: 'telegram' })])
+    start(5)
+    end(5)
+    expect(label()).toBeUndefined()
   })
 })
 
@@ -312,39 +343,85 @@ describe('a turn that no window here saw run', () => {
 })
 
 describe('a chat that is read in another app', () => {
-  // A turn counts in the one as it starts and in the other as it ends.
+  // The first counts turns as they start. The second counts their ends, and the edits of the chat: reading it is one.
   const list = (row: object) => $sessions.set([chat('s1', { runtime_generation: 5, runtime_revision: 9, ...row })])
   const shown = () => rowOutcome($shownOutcomes.get(), chat('s1'))
+  const asksAbout = () => $untoldChats.get().map(row => row.id)
 
   it('loses its label as its list says so, whoever told of the turn', () => {
     list({ last_read_at: 100, unread: true })
-    snapshot({ status: 'idle', turn: 5, turn_outcome: 'completed' })
+    told(5, 9)
     expect(label()).toBe('finished')
-    list({ last_read_at: 200, unread: false })
+    list({ last_read_at: 200, runtime_revision: 10, unread: false })
     expect(label()).toBeUndefined()
 
     start(6)
     end(6)
     // The list was read before that turn, and so was the chat.
-    list({ last_read_at: 200, unread: false })
+    list({ last_read_at: 200, runtime_revision: 10, unread: false })
     expect(label()).toBe('finished')
-    list({ last_read_at: 300, runtime_generation: 6, runtime_revision: 10, unread: false })
+    told(6, 11)
+    list({ last_read_at: 300, runtime_generation: 6, runtime_revision: 12, unread: false })
     expect(label()).toBeUndefined()
   })
 
   it.each([
-    { counts: { runtime_revision: 9 }, from: 'a gateway that counts the ends of turns' },
-    { counts: { runtime_revision: undefined }, from: 'an older gateway' }
-  ])('keeps it where the list is from before that turn ended, though it was read by then: $from', ({ counts }) => {
+    ['its list', ['list', 'gateway']],
+    ['its gateway', ['gateway', 'list']]
+  ])(
+    'keeps it where it was read while the turn ran, though word of that comes after the end: %s first',
+    (_first, order) => {
+      list({ last_read_at: 100, unread: false })
+      start(6)
+      end(6)
+      const during = { last_read_at: 200, runtime_generation: 6, runtime_revision: 10, unread: false }
+      const comes = { gateway: () => told(6, 11), list: () => list(during) }
+
+      for (const word of order as (keyof typeof comes)[]) {
+        comes[word]()
+        expect(label()).toBe('finished')
+      }
+
+      list({ ...during, runtime_revision: 11, unread: true })
+      expect(label()).toBe('finished')
+    }
+  )
+
+  it('is asked about where its list alone cannot say whether it was read before or after the end', () => {
+    list({ last_read_at: 100, unread: false })
+    start(6)
+    end(6)
+    list({ last_read_at: 300, runtime_generation: 6, runtime_revision: 12, unread: false })
+    expect([label(), asksAbout()]).toEqual(['finished', ['s1']])
+    told(6, 12)
+    expect([label(), asksAbout()]).toEqual([undefined, []])
+  })
+
+  it('has no label either where more messages were counted here than when it was last seen', () => {
+    list({ last_active: 90, last_read_at: 100, unread: false })
+    list({
+      last_active: 250,
+      last_read_at: 300,
+      message_count: 3,
+      runtime_generation: 6,
+      runtime_revision: 12,
+      unread: false
+    })
+    expect($unreadFinishedSessionIds.get()).toEqual(['s1'])
+    told(6, 12)
+    expect(label()).toBeUndefined()
+  })
+
+  it('keeps it on a gateway that does not say how far its lists have come, until it is read here', () => {
+    const counts = { runtime_generation: 6, runtime_revision: undefined }
     list({ ...counts, last_read_at: 100, unread: false })
     start(6)
     end(6)
-    // Read here while the turn ran. This answer was on its way as it ended.
-    const late = { ...counts, last_read_at: 200, runtime_generation: 6 }
-    list({ ...late, unread: false })
-    expect(label()).toBe('finished')
-    list({ ...late, unread: true })
-    expect(label()).toBe('finished')
+    snapshot({ status: 'idle', turn: 6, turn_outcome: 'completed' })
+    list({ ...counts, last_read_at: 200, unread: false })
+    expect([label(), asksAbout()]).toEqual(['finished', []])
+    read()
+    expect(label()).toBeUndefined()
   })
 
   it('keeps it where its gateway does not follow who reads it', () => {
@@ -370,6 +447,7 @@ describe('a chat that is read in another app', () => {
     $selectedStoredSessionId.set('s1')
     start(5)
     end(5)
+    told(5, 9)
     list({ last_read_at: 200, runtime_revision: 10, unread: false })
     expect([label(), shown()]).toEqual([undefined, 'finished'])
 
@@ -379,7 +457,8 @@ describe('a chat that is read in another app', () => {
 })
 
 describe('Mark as unread', () => {
-  const markElsewhere = () => $sessions.set([chat('s1', { last_read_at: 0, unread: true })])
+  const list = (row: object) => $sessions.set([chat('s1', { runtime_generation: 5, ...row })])
+  const markElsewhere = () => list({ last_read_at: 0, runtime_revision: 10, unread: true })
 
   beforeEach(() => {
     start(5)
@@ -403,8 +482,8 @@ describe('Mark as unread', () => {
     expect(label()).toBe('failed')
 
     // It is read like any other.
-    read()
-    $sessions.set([chat('s1', { last_read_at: 200, unread: false })])
+    told(5, 10, 'failed')
+    list({ last_read_at: 200, runtime_revision: 11, unread: false })
     expect(label()).toBeUndefined()
   })
 
@@ -427,13 +506,65 @@ describe('Mark as unread', () => {
   })
 
   it('does not bring the label of an older turn back, where its list has counted another since', () => {
-    const later = { runtime_generation: 6, unread: true }
+    // What its gateway told before that is of the older one as well.
+    told(5, 9, 'failed')
+    const later = { runtime_generation: 6, runtime_revision: 9, unread: true }
     recallRowOutcome(chat('s1', later))
     $sessions.set([chat('s1', { ...later, last_read_at: 0 })])
     expect(label()).toBeUndefined()
 
-    snapshot({ status: 'idle', turn: 6, turn_outcome: 'completed' })
+    told(6, 11)
     expect(label()).toBe('finished')
+  })
+})
+
+describe('a result is of one turn', () => {
+  const list = (row: object) => $sessions.set([chat('s1', { runtime_generation: 5, runtime_revision: 9, ...row })])
+  const labelInList = () => label($sessions.get()[0])
+
+  beforeEach(() => {
+    list({})
+    start(5)
+    end(5, 'error')
+    expect(labelInList()).toBe('failed')
+  })
+
+  it('is not said of the next one, which only its list has counted yet', () => {
+    list({ runtime_generation: 6, runtime_revision: 10, unread: true })
+    expect(labelInList()).toBeUndefined()
+    told(6, 11)
+    expect(labelInList()).toBe('finished')
+  })
+
+  it('stands where the count went on without a turn, as another model counts too, once its gateway has said so', () => {
+    list({ runtime_generation: 6, runtime_revision: 11, unread: true })
+    snapshot({ runtime_generation: 6, runtime_revision: 11, status: 'idle', turn: 5, turn_outcome: 'failed' })
+    expect(labelInList()).toBe('failed')
+  })
+})
+
+describe('how many are kept', () => {
+  const chats = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, at) => chat(`many-${from + at}`, { runtime_generation: 1, unread: true }))
+
+  const finish = (rows: ReturnType<typeof chats>) => {
+    $sessions.set(rows)
+    rehydrateLiveSessionStatuses({
+      sessions: rows.map(({ id }) => ({ id, session_key: id, status: 'idle', turn: 1, turn_outcome: 'completed' }))
+    })
+  }
+
+  const labelled = (rows: ReturnType<typeof chats>) => rows.filter(row => label(row) === 'finished').length
+
+  it('every listed chat has its label, however many there are', () => {
+    finish(chats(0, 230))
+    expect(labelled(chats(0, 230))).toBe(230)
+  })
+
+  it('of the chats that are not in the list any more, the oldest go first', () => {
+    finish(chats(0, 150))
+    finish(chats(150, 270))
+    expect([labelled(chats(0, 70)), labelled(chats(70, 150)), labelled(chats(150, 270))]).toEqual([0, 80, 120])
   })
 })
 
@@ -474,7 +605,7 @@ describe('reading', () => {
   it('a chat read in another window is read here too', () => {
     start(5)
     end(5)
-    const key = 'hermes.desktop.inboxOutcomes.v1'
+    const key = 'hermes.desktop.inboxLastTurns.v1'
     localStorage.setItem(key, '{}')
     window.dispatchEvent(new StorageEvent('storage', { key, newValue: '{}' }))
     expect(label()).toBeUndefined()
@@ -520,7 +651,7 @@ describe('the chat on screen', () => {
 
   /** Another window's word on a chat: what it keeps is all this one hears of it. */
   const elsewhere = (outcomes: object) => {
-    const key = 'hermes.desktop.inboxOutcomes.v1'
+    const key = 'hermes.desktop.inboxLastTurns.v1'
     localStorage.setItem(key, JSON.stringify(outcomes))
     window.dispatchEvent(new StorageEvent('storage', { key }))
   }
@@ -591,7 +722,7 @@ describe('the chat on screen', () => {
   it('keeps it when another window reads the chat, which goes to its place in a window where it is not open', () => {
     failUnseen()
     const [[key, record]] = Object.entries($inboxOutcomes.get())
-    elsewhere({ [key]: { ...record, kind: undefined } })
+    elsewhere({ [key]: { ...record, read: true } })
     expect([label(), shown()]).toEqual([undefined, 'failed'])
 
     setSelectedStoredSessionId('s2')
@@ -625,6 +756,32 @@ describe('the chat on screen', () => {
 
     snapshot({ status: 'idle', turn: 6, turn_outcome: 'completed' })
     expect(shown()).toBeUndefined()
+  })
+
+  it('is read though another window, which nobody looks at, notes the end of its turn after this one', () => {
+    setSelectedStoredSessionId('s1')
+    start(5)
+    end(5)
+    const [[key, record]] = Object.entries($inboxOutcomes.get())
+    elsewhere({ [key]: { ...record, at: record.at + 1, read: false } })
+    setSelectedStoredSessionId('s2')
+    expect([label(), shown()]).toEqual([undefined, undefined])
+  })
+
+  it('loses it to a newer turn that only another window has heard of', () => {
+    start(5)
+    end(5, 'error')
+    setSelectedStoredSessionId('s1')
+    const [[key, record]] = Object.entries($inboxOutcomes.get())
+    elsewhere({ [key]: { at: record.at + 1, session: record.session, turn: 6 } })
+    expect(shown()).toBeUndefined()
+  })
+
+  it('keeps it where its list counts on without a turn, as it can by opening the chat', () => {
+    start(5)
+    end(5, 'error')
+    setSelectedStoredSessionId('s1')
+    expect(shown(chat('s1', { runtime_generation: 6 }))).toBe('failed')
   })
 
   it('is a chat like any other after a reload: it was read', () => {
@@ -663,38 +820,63 @@ describe('whose label it is', () => {
     expect(label(here)).toBeUndefined()
   })
 
-  it('belongs to the agent that was asked, where no event has told of the turn', () => {
-    const here = chat('s1', { connection_id: 'local' })
-    const there = chat('s1', { connection_id: 'studio', profile: 'scout' })
-    $sessions.set([here, there])
-    const poll = (row: PolledTurn) =>
-      rehydrateLiveSessionStatuses(
-        { sessions: [{ id: 's1', session_key: 's1', ...row }] },
-        Date.now(),
-        'scout',
-        undefined,
-        'studio'
-      )
+  // Two agents, each with a chat of the same id.
+  const here = (extra = {}) => chat('copied', { connection_id: 'local', ...extra })
+  const there = (extra = {}) => chat('copied', { connection_id: 'studio', ...extra })
+  const labels = () => [label(here()), label(there())]
+  const FAILED = { status: 'idle', turn: 5, turn_outcome: 'failed' } as const
 
-    poll({ status: 'working', turn: 5 })
-    poll({ status: 'idle', turn: 5, turn_outcome: 'failed' })
-    expect(label(there)).toBe('failed')
-    expect(label(here)).toBeUndefined()
-  })
-
-  it('belongs to the agent whose gateway told of the turn, whichever one a later event of that id is from', () => {
-    const copy = (connection_id: string, extra = {}) => chat('copied', { connection_id, ...extra })
-    $sessions.set([copy('local'), copy('studio')])
+  const tells = (connectionId: string, row: PolledTurn) =>
     rehydrateLiveSessionStatuses(
-      { sessions: [{ id: 'copied', session_key: 'copied', status: 'idle', turn: 5, turn_outcome: 'failed' }] },
+      { sessions: [{ id: 'copied', session_key: 'copied', ...row }] },
       Date.now(),
       'default',
       undefined,
-      'local'
+      connectionId
     )
-    recordSessionEventScope({ connectionId: 'studio', profile: 'default', session_id: 'copied' })
-    $sessions.set([copy('local', { unread: true }), copy('studio')])
-    expect([label(copy('local')), label(copy('studio'))]).toEqual(['failed', undefined])
+
+  const hears = (connectionId: string) =>
+    recordSessionEventScope({ connectionId, profile: 'default', session_id: 'copied' })
+
+  it('belongs to the agent that was asked, where no event has told of the turn', () => {
+    $sessions.set([here(), there()])
+    tells('studio', { status: 'working', turn: 5 })
+    tells('studio', FAILED)
+    expect(labels()).toEqual([undefined, 'failed'])
+  })
+
+  it('belongs to the agent whose gateway told of the turn, whichever one a later event of that id is from', () => {
+    $sessions.set([here(), there()])
+    tells('local', FAILED)
+    hears('studio')
+    $sessions.set([here({ unread: true }), there()])
+    expect(labels()).toEqual(['failed', undefined])
+  })
+
+  it('is not given or taken by what becomes of another agent’s chat with the same id', () => {
+    // Messages are counted by the bare id: these are of the other chat.
+    $sessions.set([here(), there()])
+    tells('studio', FAILED)
+    $sessions.set([here({ message_count: 2 }), there()])
+    expect($unreadFinishedSessionIds.get()).toEqual(['copied'])
+    expect(labels()).toEqual([undefined, undefined])
+
+    $sessions.set([here({ message_count: 2 }), there({ unread: true })])
+    expect(labels()).toEqual([undefined, 'failed'])
+    $unreadFinishedSessionIds.set([])
+    expect(labels()).toEqual([undefined, 'failed'])
+  })
+
+  it.each([
+    ['its gateway’s list', () => tells('studio', { status: 'working', turn: 6 })],
+    ['an event', () => (hears('studio'), emit('message.start', 6, {}, 'copied'))]
+  ])('nor by a turn of that one, told by %s', (_who, runs) => {
+    $sessions.set([here({ unread: true }), there()])
+    tells('local', FAILED)
+    expect(labels()).toEqual(['failed', undefined])
+    runs()
+    expect($workingSessionIds.get()).toEqual(['copied'])
+    expect(labels()).toEqual(['failed', undefined])
   })
 })
 

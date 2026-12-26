@@ -10,7 +10,7 @@ import {
 } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { preserveLocalPendingTurnMessages } from '@/app/session/hooks/use-session-actions/utils'
-import { getLatestSessionMessages, type ProfileScope } from '@/hermes'
+import { getLatestSessionMessages, type ProfileScope, type SessionInfo } from '@/hermes'
 import {
   type ChatMessage,
   preserveLocalAssistantErrors,
@@ -31,7 +31,7 @@ import {
   primaryIdentity,
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
-import { labelTold, noteTurnMissed, noteTurnRunning, type ToldEnds, watchInboxOutcomes } from '@/store/inbox-outcomes'
+import { labelChats, noteTurnRunning, noteTurnTold, watchInboxOutcomes } from '@/store/inbox-outcomes'
 import {
   $changeEventsAvailable,
   $cronChangeTick,
@@ -889,6 +889,9 @@ interface LiveSessionStatusItem {
   /** The running turn, or the last one to end with how it ended. Absent on a backend that cannot say. */
   turn?: null | number
   turn_outcome?: null | TurnOutcome
+  /** As of that, the chat's counters, which its row in the session list has too. */
+  runtime_generation?: null | number
+  runtime_revision?: null | number
 }
 
 interface LiveSessionStatusResponse {
@@ -934,9 +937,9 @@ function noteSnapshotTurn(
   session: LiveSessionStatusItem,
   runtimeId: string,
   storedSessionId: string,
-  { connectionId, profile }: { connectionId: null | string; profile: string },
-  told: ToldEnds
+  { connectionId, profile }: { connectionId: null | string; profile: string }
 ): void {
+  const { runtime_generation: generation, runtime_revision: revision, turn_outcome: outcome } = session
   const owner = connectionId ? { connectionId, profile } : profile
   const turn = { owner, runtimeId, storedSessionId, turn: session.turn ?? undefined }
 
@@ -944,7 +947,7 @@ function noteSnapshotTurn(
     noteTurnRunning(turn)
   } else if (!$sessionStates.get()[runtimeId]?.busy) {
     // Still busy here: a turn sent a moment ago, which the snapshot does not list yet.
-    noteTurnMissed({ ...turn, outcome: session.turn_outcome }, told)
+    noteTurnTold({ ...turn, generation, outcome, revision })
   }
 }
 
@@ -1086,14 +1089,16 @@ function stopAsking(runtimeId: string): void {
  *
  * `askedFor` limits what is painted to those parked turns: the answer of a backend
  * this window does not poll, or of one with no list. A turn parked after the
- * request left is not among them. */
+ * request left is not among them. `chats` are painted too: the ones that such a
+ * backend is asked about until their turn is over. */
 export function rehydrateLiveSessionStatuses(
   response: LiveSessionStatusResponse,
   nowMs = Date.now(),
   profileKey = 'default',
   stateAtRequest = $sessionStates.get(),
   connectionId: null | string = null,
-  askedFor?: ReadonlySet<ParkedReconnect>
+  askedFor?: ReadonlySet<ParkedReconnect>,
+  chats: readonly SessionInfo[] = []
 ): void {
   const backend = backendScopeKey(connectionId, profileKey)
   const scope = registryBackendScopeKey(connectionId, profileKey)
@@ -1104,18 +1109,22 @@ export function rehydrateLiveSessionStatuses(
   const silent = [...parkedReconnects].filter(
     ([, parked]) => answered(parked) && $sessionStates.get()[parked.runtimeId] === stateAtRequest[parked.runtimeId]
   )
+  // The Inbox has more to take back than a dot to light, and asks again where this answer was too old for that.
+  const confirmed = (parked: ParkedReconnect) =>
+    $inboxShowing.get() ? silent.some(([, held]) => held === parked) : answered(parked)
+  const asksAbout = (storedId: string) => chats.some(row => sessionMatchesStoredId(row, storedId))
+  const paints = (storedId: string) => answersFor(parkedReconnects.get(storedId)) || asksAbout(storedId)
   const ownsSnapshot = (runtimeId: string, storedId: string) =>
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
   const previouslyLive = liveRuntimeIdsByScope.get(backend)
   const seen = new Map<string, string>()
-  const told: ToldEnds = new Map()
   const workingStoredIds = new Set<string>()
 
   // Of a chat that is not painted either: how its last turn ended holds without a later poll. An event since the
   // request left is newer than that.
   const noteUnpainted = (session: LiveSessionStatusItem, runtimeId: string, storedId: string): void => {
     if ($sessionStates.get()[runtimeId] === stateAtRequest[runtimeId]) {
-      noteSnapshotTurn(session, runtimeId, storedId, { connectionId, profile: profileKey }, told)
+      noteSnapshotTurn(session, runtimeId, storedId, { connectionId, profile: profileKey })
     }
   }
 
@@ -1131,7 +1140,7 @@ export function rehydrateLiveSessionStatuses(
       continue
     }
 
-    if (!answersFor(parkedReconnects.get(storedSessionId))) {
+    if (!paints(storedSessionId)) {
       noteUnpainted(session, runtimeSessionId, storedSessionId)
 
       continue
@@ -1168,7 +1177,7 @@ export function rehydrateLiveSessionStatuses(
     }
 
     seen.set(runtimeSessionId, storedSessionId)
-    noteSnapshotTurn(session, runtimeSessionId, storedSessionId, { connectionId, profile: profileKey }, told)
+    noteSnapshotTurn(session, runtimeSessionId, storedSessionId, { connectionId, profile: profileKey })
 
     if (unfinished) {
       // A poll that still lists the turn is an event: reset the silence
@@ -1197,8 +1206,11 @@ export function rehydrateLiveSessionStatuses(
   }
 
   if (askedFor) {
+    const before = [...(previouslyLive ?? [])]
+    const askedAbout = new Map(before.filter(([, storedId]) => asksAbout(storedId)))
+    reapVanishedRuntimes(askedAbout, seen, ownsSnapshot, stateAtRequest)
     // The skipped rows are unknown, not gone. Keep them for this backend's next full read to judge.
-    liveRuntimeIdsByScope.set(backend, new Map([...(previouslyLive ?? []), ...seen]))
+    liveRuntimeIdsByScope.set(backend, new Map([...before, ...seen]))
   } else {
     reapVanishedRuntimes(previouslyLive, seen, ownsSnapshot, stateAtRequest)
     liveRuntimeIdsByScope.set(backend, seen)
@@ -1206,19 +1218,20 @@ export function rehydrateLiveSessionStatuses(
 
   // A turn that started just before the drop may never have been polled.
   // Its own source can confirm it ended, but another gateway's absence cannot.
-  confirmReconnectSettlesExcept(workingStoredIds, answered)
+  confirmReconnectSettlesExcept(workingStoredIds, confirmed)
   silent.filter(([storedId]) => !workingStoredIds.has(storedId)).forEach(([, { runtimeId }]) => stopAsking(runtimeId))
   $parkedReconnectsAnsweredTick.set($parkedReconnectsAnsweredTick.get() + 1)
-  labelTold(told, !askedFor)
+  labelChats()
 }
 
 /** Ask a backend this window is not polling about the turns a reconnect parked
- *  for it, and how its other turns ended. Of those no row is painted: it would
- *  have no later poll to clear it. Answers with the chats whose turn is not over
- *  yet, or null where the read failed. */
+ *  for it, about `chats`, and how its other turns ended. Of those no row is
+ *  painted: it would have no later poll to clear it. Answers with the chats whose
+ *  turn is not over yet, or null where the read failed. */
 async function settleParkedTurns(
   owner: SessionOwnerRoute | string,
-  requestGateway: GatewayRequester
+  requestGateway: GatewayRequester,
+  chats?: readonly SessionInfo[]
 ): Promise<null | string[]> {
   const { connectionId, profile } = typeof owner === 'string' ? { connectionId: null, profile: owner } : owner
   const stateAtRequest = $sessionStates.get()
@@ -1227,7 +1240,7 @@ async function settleParkedTurns(
   const said = answer !== null && (!answer.refused || refusalSettlesParked())
 
   if (answer && said) {
-    rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor)
+    rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor, chats)
   }
 
   noteParkedTurnsAsked(parkedFor(connectionId, profile, askedFor), said)
@@ -1423,7 +1436,7 @@ export function useBackgroundSync({
   // Here, not in the sidebar: a chat is also read in a pop-out window, or with the sidebar closed.
   useEffect(() => watchInboxOutcomes(), [])
   useUntoldTurns(
-    owner => settleParkedTurns(owner, requestGateway),
+    (owner, chats) => settleParkedTurns(owner, requestGateway, chats),
     () =>
       sessionRpcOwner($focusedStoredSessionId.get() ?? $selectedStoredSessionId.get()) ??
       (activeConnectionId ? { connectionId: activeConnectionId, profile: activeGatewayProfile } : activeGatewayProfile)

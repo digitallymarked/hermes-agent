@@ -6,6 +6,8 @@ import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 import { $untoldChats } from '@/store/inbox-outcomes'
 import { $sessionsChangeTick, sessionsChangeNoticeForTick, sessionsNoticeMatchesOwner } from '@/store/live-sync'
 import { sessionMatchesStoredId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { listedTurns } from '@/store/session-live-source'
 import { isSessionOwnerRoute, type SessionOwnerRoute, type SessionOwnerScope } from '@/store/session-request-router'
 import { isAuxiliaryWindow } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
@@ -23,7 +25,7 @@ type Owner = SessionOwnerRoute | string
 
 interface Agent {
   owner: Owner
-  /** Its unread chats of which nothing here can say how their last turn ended. */
+  /** Its part of `$untoldChats`. */
   rows: SessionInfo[]
 }
 
@@ -52,15 +54,18 @@ const isNewsOf = (owner: Owner, tick: number): boolean => {
   return sessionsNoticeMatchesOwner(sessionsChangeNoticeForTick(tick), connectionId, profile)
 }
 
-/** The agents with such a chat, by the socket that a question to them takes, where that is open. */
+/** The agents to ask, by the socket that a question to them takes, where that is open. For a chat whose row says that it
+ *  runs or waits it is enough that the gateway is there: nothing else would ever take that back. */
 function untoldAgents(polled: string): Map<string, Agent> {
   const agents = new Map<string, Agent>()
+  const live = listedTurns()
 
   for (const row of $untoldChats.get()) {
     const owner = ownerForSidebarRow(row)
     const { key, open } = routeOf(owner)
+    const saysLive = live.some(id => sessionMatchesStoredId(row, id))
 
-    if (owner && open && key !== polled) {
+    if (owner && key !== polled && (open || (saysLive && isConnected(owner)))) {
       const agent = agents.get(key) ?? { owner, rows: [] }
       agents.set(key, agent)
       agent.rows.push(row)
@@ -70,14 +75,15 @@ function untoldAgents(polled: string): Map<string, Agent> {
   return agents
 }
 
-/** The live poll tells of the turns of one agent, the open chat's. The Inbox lists unread chats of every agent, and to
- *  say in Finished how their last turn ended it asks each of the others once: as the app starts, as its gateway is
- *  back, and then for a chat or a turn that it was not asked about. Where that turn was not over yet it asks again,
- *  and at once as the agent's connection has news, as the poll does. It goes by the open sockets and dials none.
+/** The live poll tells of the turns of one agent, the open chat's. The Inbox lists chats of every agent, and to say in
+ *  Finished how the last turn of an unread one ended it asks each of the others once: as the app starts, as its gateway
+ *  is back, and then for a chat or a turn that it was not asked about. Where that turn was not over yet it asks again,
+ *  and at once as the agent's connection has news, as the poll does. Until then the chat's row says that it runs or
+ *  waits, as the poll would have it say (`ask`). It goes by the open sockets, and dials for such a chat alone.
  *
  *  `ask` answers with the chats whose turn is not over, or null where the agent did not answer. */
 export function useUntoldTurns(
-  ask: (owner: Owner) => Promise<null | readonly string[]>,
+  ask: (owner: Owner, chats: readonly SessionInfo[]) => Promise<null | readonly string[]>,
   polledOwner: () => SessionOwnerScope
 ): void {
   const onAsk = useEffectEvent(ask)
@@ -98,7 +104,7 @@ export function useUntoldTurns(
       const agent: AskedAgent = { due: false, open: new Set(), owner, repeats, turns }
       asked.set(key, agent)
       asking.add(key)
-      const running = await onAsk(owner).catch(() => null)
+      const running = await onAsk(owner, rows).catch(() => null)
       asking.delete(key)
 
       // Not where its gateway went away meanwhile: that one starts over.
@@ -158,6 +164,8 @@ export function useUntoldTurns(
 
     const stops = [
       $untoldChats.listen(askOthers),
+      // The poll goes along with the open chat.
+      $focusedStoredSessionId.listen(askOthers),
       $gatewaySocketStates.listen(askOthers),
       $sessionsChangeTick.listen(onNews)
     ]

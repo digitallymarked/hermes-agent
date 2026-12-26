@@ -122,6 +122,30 @@ describe('SidebarSurface in the redesign', () => {
     expect(shown()).toEqual(['by-agent'])
   })
 
+  it('draws the one list where nobody has chosen, and once it is switched off the sidebar by agent, after a reload too', async () => {
+    /** What a reload keeps is what this browser has stored. */
+    const reload = async () => {
+      cleanup()
+      vi.resetModules()
+      const [surfaces, inbox] = await Promise.all([import('./surfaces'), import('@/store/chat-inbox')])
+      render(
+        <MemoryRouter>
+          <surfaces.SidebarSurface actions={{} as SidebarActions} currentView="chat" />
+        </MemoryRouter>
+      )
+
+      return inbox
+    }
+
+    const { setInboxSidebar: choose } = await reload()
+    expect(shown()).toEqual(['one-list'])
+
+    act(() => choose(false))
+    expect(shown()).toEqual(['by-agent'])
+    await reload()
+    expect(shown()).toEqual(['by-agent'])
+  })
+
   it('leaves a return to the classic shell its own sidebar', () => {
     $shellChoice.set(false)
     render(

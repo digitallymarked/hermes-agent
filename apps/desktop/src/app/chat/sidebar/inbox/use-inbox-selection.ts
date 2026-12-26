@@ -16,9 +16,9 @@ import {
   canSettle,
   claimInboxShortcuts,
   clearInboxSelection,
+  focusNear,
   type InboxShortcut,
   pickKind,
-  rowButton,
   setInboxSelectable,
   setInboxSelected
 } from './inbox-selection'
@@ -37,7 +37,7 @@ interface InboxSelectionOptions {
   ambiguousIds: ReadonlySet<string>
   /** The list is narrowed to a project, and the chats are picked as that one's. */
   inProject: boolean
-  /** The scroller of the list, which takes the focus when no row is left to take it. */
+  /** The scroller of the list. */
   listRef: RefObject<HTMLElement | null>
   /** A chat reopened from the selection, for a search to stop tagging it. */
   onReopened: (row: SessionInfo) => void
@@ -113,22 +113,15 @@ export function useInboxSelection({
   // them. Focus that fell to the page, or is in the strip, goes on from the nearest chat still there; one
   // the user has put elsewhere meanwhile is theirs. The last to ask knows best which chats went.
   const refocus = (gone: ReadonlySet<string>, from: string) => {
-    const start = Math.max(0, order.indexOf(from))
-    const near = [...order.slice(start), ...order.slice(0, start).reverse()]
-
     cancelAnimationFrame(focusing.current)
     focusing.current = requestAnimationFrame(() => {
-      const list = listRef.current
       const held = document.activeElement
+      const free = !held || held === document.body || held.closest('[data-slot="inbox-selection"]')
 
-      if (!list || (held && held !== document.body && !held.closest('[data-slot="inbox-selection"]'))) {
-        return
+      // Not where the Inbox itself has left meanwhile.
+      if (listRef.current && free) {
+        focusNear(order, from, gone)
       }
-
-      // Others can have left meanwhile.
-      const next = near.find(key => !gone.has(key) && rowButton(key))
-
-      ;(rowButton(next ?? '') ?? list).focus()
     })
   }
 

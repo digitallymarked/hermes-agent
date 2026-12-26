@@ -1574,7 +1574,7 @@ it('the turn of one agent is not another agent’s chat of the same id running',
   expect(rowOf('Twin here').querySelector('[data-working]')).toBeNull()
 })
 
-it('a chat that a lost connection holds in Working is neither settled nor picked until its gateway has answered', () => {
+it('a chat that a lost connection holds in Working is neither settled nor picked until its gateway has answered', async () => {
   vi.useFakeTimers()
   mount()
   run('trip', { busy: true })
@@ -1585,6 +1585,14 @@ it('a chat that a lost connection holds in Working is neither settled nor picked
   expect(screen.getByRole('button', { name: 'Settle: Plan the trip, Still running' })).toBeTruthy()
   click('Plan the trip')
   expect(picked()).toEqual([])
+
+  act(() => openButton('Plan the trip').focus())
+  act(() => void expect(runInboxShortcut('settle')).toBe(true))
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect($notifications.get().map(({ message }) => message)).toEqual([
+    '“Plan the trip” is still running or waiting for you.'
+  ])
+  expect(settled).not.toHaveBeenCalled()
 })
 
 it('the settle shortcut leaves an archived chat alone, as its own row does', async () => {

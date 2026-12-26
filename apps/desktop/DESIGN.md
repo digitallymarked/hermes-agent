@@ -398,22 +398,23 @@ into another pane without deleting conversations. The last chat pane stays open.
 The one list of chats (`app/chat/sidebar/inbox/`) runs Pinned, Needs input, Finished, the other chats by recent
 activity, Working, Settled, Agents. Each chat is in one of them, and a section without a chat is not there.
 Finished holds the unread chats whose last turn has ended, well or not, each with its Finished or Failed label, by
-which the two are told apart. The gateway's word on that turn is enough where no window here saw it run: an agent that
-is not on screen is asked for it as one of its chats turns unread. While it says that the turn runs on, or does not
-answer, it is asked again as its connection has news, and else after pauses that double, for about eight minutes. A
-chat that is only unread, and a messaging one, stay among the others. A label goes as the chat's list calls it read, by
-someone in another app, and Mark as unread gives it back; a list saved at the last quit says neither. The gateway
-records a reading only of a chat that it calls unread, and it never does of one that was not marked read or unread
-before: a chat read elsewhere without that keeps its label until it is opened here. Opening a chat moves nothing
-under the pointer: while it is open it keeps its label and its place in Finished, and it goes to its place among the
-others once the reader goes on. Only the chat on screen is highlighted, and it alone is being read: one that a group
-chat, an agent's own chat or another tab came in front of has been left, and is labelled when a turn ends in it.
-A row that leaves its place by its own Settle hands the keyboard to the chat after it,
-whichever section that is in. A chat that changes section by itself, because its turn starts, ends or asks something,
-keeps the focus that the keyboard put on it; what a click left there is let go. With a menu open on its row it waits
-in its section until that has closed. The question for its new name stands over the list instead of in the row, so the
-chat goes on while one is typed. "No chats yet" is said only where there is none: not over settled chats, nor for
-those of hidden agents.
+which the two are told apart. The gateway's word on that turn is enough where no window here saw it run: a connected
+agent that is not on screen is asked for it as one of its chats turns unread. While it says that the turn runs on or
+waits, the chat's row says so too, and it is asked again as its connection has news, and else after pauses that double,
+for about eight minutes, as is one that does not answer. A chat that is only unread, and a messaging one, stay among the
+others. A label is of one turn: it goes with the next one, and as the chat's list calls it read, by someone in another
+app, since that turn ended. Where the list cannot say that it was since, the gateway is asked. Mark as unread gives the
+label back; a list saved at the last quit says neither. The gateway records a reading only of a chat that it calls
+unread, and it never does of one that was not marked read or unread before: a chat read elsewhere without that keeps its
+label until it is opened here. Opening a chat moves nothing under the pointer: while it is open it keeps its label and
+its place in Finished, and it goes to its place among the others once the reader goes on. Only the chat on screen is
+highlighted, and it alone is being read: one that a group chat, an agent's own chat or another tab came in front of has
+been left, and is labelled when a turn ends in it. A row that leaves its place by its own Settle hands the keyboard to
+the chat after it, whichever section that is in, to the one before where it was the last, and to the list itself where no
+chat is left. A chat that changes section by itself, because its turn starts, ends or asks something, keeps the focus
+that the keyboard put on it; what a click left there is let go. With a menu open on its row it waits in its section until
+that has closed. The question for its new name stands over the list instead of in the row, so the chat goes on while one
+is typed. "No chats yet" is said only where there is none: not over settled chats, nor for those of hidden agents.
 
 With that list one chat is open at a time. One opened from the command palette, a notification or a link takes the
 place of the open one as a click in the list does: the open one's turn goes on, and Back returns to it. So does a new
@@ -434,9 +435,9 @@ In that list several chats can be picked to settle or reopen together:
 There are no checkboxes: a picked chat takes the pressed fill inside a 1.5px rule
 (`--portal-sidebar-row-picked-rule`), and the open one keeps its own fill, inside a brand rule. A picked
 row hides its ⋯ and ✓ but not its age, so nothing in it moves under the pointer; on touch every row hides
-them while chats are picked, so a tap can only pick. A chat that Settle would leave alone (running,
-waiting, pinned, never sent) cannot be picked, and picks are of one side of Settled, so the strip for them is a count,
-one verb and ×. It stands in the place of New chat, or of the search field, at their height
+them while chats are picked, so a tap can only pick. A chat that Settle would leave alone (pinned, never sent, or one
+whose row says that it runs or waits) cannot be picked, and picks are of one side of Settled, so the strip for them is a
+count, one verb and ×. It stands in the place of New chat, or of the search field, at their height
 (`--portal-row-panel`), and nothing under it moves. In the narrowest sidebars the verb drops its icon and
 the count's words, never its number, end in an ellipsis. Settle and Reopen take a chat as it was seen: one that
 ran or was archived since, or left the project the list is narrowed to, stays as it is, and the notice counts it.

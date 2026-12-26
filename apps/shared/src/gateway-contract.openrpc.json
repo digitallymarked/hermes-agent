@@ -42283,6 +42283,30 @@
               }
             ],
             "default": null
+          },
+          "runtime_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runtime Generation"
+          },
+          "runtime_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runtime Revision"
           }
         },
         "required": [

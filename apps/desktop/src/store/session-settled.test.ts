@@ -692,6 +692,16 @@ it.each([
     answer: { errors: [{ error: 'disk I/O error', profile: 'work' }] },
     owner: { profile: 'work' },
     whose: 'a profile it failed to read'
+  },
+  {
+    answer: { errors: [{ connection_id: 'studio', error: 'disk I/O error', profile: 'work' }] },
+    owner: { connection_id: 'studio', profile: 'work' },
+    whose: 'an agent that a second gateway failed to read'
+  },
+  {
+    answer: { errors: [{ connection_id: 'studio', error: 'unavailable', profile: 'all' }] },
+    owner: { connection_id: 'studio', profile: 'work' },
+    whose: 'a second gateway that answered for its default agent alone'
   }
 ])('a shelf read keeps the settled chats of $whose, so they do not come back as active', async ({ answer, owner }) => {
   const theirs = row('theirs', { ...owner, settled_at: NOW - 20 })

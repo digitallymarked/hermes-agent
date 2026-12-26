@@ -1,5 +1,5 @@
 import { mapWithConcurrency } from './map-with-concurrency'
-import { deriveProfilesTruncated, sessionListSortField, settledPart } from './session-slice-assembly'
+import { deriveProfilesTruncated, gatewayPages, sessionListSortField, settledPart } from './session-slice-assembly'
 
 export interface SessionListResponse {
   sessions: unknown[]
@@ -312,25 +312,19 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
       ...extra
     })
 
-  const recents = slice('recents_limit', '20', { profile })
+  const scope = { profile, ...(searchParams.has('settled') && { settled: searchParams.get('settled')! }) }
+  const recents = slice('recents_limit', '20', scope)
   const recentsExclude = searchParams.get('recents_exclude')
 
   if (recentsExclude) {
     recents.set('exclude_sources', recentsExclude)
   }
 
-  const messaging = slice('messaging_limit', '100', { profile })
+  const messaging = slice('messaging_limit', '100', scope)
   const messagingExclude = searchParams.get('messaging_exclude')
 
   if (messagingExclude) {
     messaging.set('exclude_sources', messagingExclude)
-  }
-
-  const settled = searchParams.get('settled')
-
-  if (settled) {
-    recents.set('settled', settled)
-    messaging.set('settled', settled)
   }
 
   return {
@@ -362,6 +356,7 @@ export function resolveProfileSessionAggregateRoute({
 }
 
 interface SessionScanError {
+  connection_id?: string
   profile: string
   error: string
 }
@@ -626,7 +621,8 @@ export async function fetchRegistrySessionRows(
   searchParams: URLSearchParams,
   getJson: GetJsonForDescriptor,
   reportedTotals?: Map<string, number>,
-  answered?: Set<string>
+  answered?: Set<string>,
+  scanErrors: SessionScanError[] = []
 ): Promise<unknown[]> {
   const rows: unknown[] = []
 
@@ -689,11 +685,14 @@ export async function fetchRegistrySessionRows(
       source.backends.map(async ({ descriptor, profileLabel }) => {
         const params = new URLSearchParams(searchParams)
         params.delete('profile')
-        const read = await fetchSessionRowsInPages('/api/sessions', params, async path => settledPart(params, await getJson(descriptor, path)))
+        const getPage = gatewayPages(source.connectionId, params, scanErrors, path => getJson(descriptor, path))
+        const read = await fetchSessionRowsInPages('/api/sessions', params, getPage)
 
         if (read) {
           recordTotals(read.first, source.connectionId, profileLabel || 'default')
           tag(read.rows, source.connectionId, profileLabel || 'default')
+        } else {
+          scanErrors.push({ connection_id: source.connectionId, error: 'unavailable', profile: profileLabel || 'default' })
         }
       })
     )
@@ -719,7 +718,7 @@ export async function fetchRegistrySessionRows(
 
       const params = new URLSearchParams(searchParams)
       params.set('profile', 'all')
-      const getShared = async (path: string) => settledPart(searchParams, await getJson(shared.descriptor, path))
+      const getShared = gatewayPages(source.connectionId, params, scanErrors, path => getJson(shared.descriptor, path))
       const aggregate = await fetchSessionRowsInPages('/api/profiles/sessions', params, getShared)
 
       if (aggregate) {
@@ -964,7 +963,7 @@ export type RegistrySessionTotals = Map<string, Record<string, number>>
 
 /** Fetch and merge one registry scan, retaining its backend totals for deep pages. Each source's
  *  `backendId` and `identity.primaryBackendId` decide which totals are the same backend.
- *  `connectionTotals` receives every connection's reported per-profile totals. */
+ *  `connectionTotals` receives every connection's reported per-profile totals, `scanErrors` what it could not read. */
 export async function mergeRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
@@ -973,10 +972,11 @@ export async function mergeRegistrySessionRows(
   profileTotals: Record<string, number>,
   identity: Omit<RegistryBackendIdentity, 'backendIds'> = {},
   answered?: Set<string>,
-  connectionTotals?: RegistrySessionTotals
+  connectionTotals?: RegistrySessionTotals,
+  scanErrors?: SessionScanError[]
 ): Promise<number> {
   const reportedTotals = new Map<string, number>()
-  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered)
+  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered, scanErrors)
 
   if (connectionTotals) {
     for (const [scope, value] of reportedTotals) {

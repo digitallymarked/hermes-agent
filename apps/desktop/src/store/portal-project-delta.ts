@@ -512,18 +512,23 @@ function portalEntryWithout(
   }
 }
 
-const ownerOf = (row: SessionInfo): AgentSidebarOwner => ({
+export const ownerOf = (row: SessionInfo): AgentSidebarOwner => ({
   connectionId: row.connection_id || null,
   profile: row.profile || 'default'
 })
 
+/** The connection that says what the gateway of an agent can do. A second gateway keeps one open for its default agent
+ *  alone, and the Inbox lists the chats of its other agents as well. */
+export function gatewayOf({ connectionId, profile }: AgentSidebarOwner) {
+  const own = gatewayRouteState?.(connectionId, profile)?.gateway
+
+  return own ?? ($inboxShowing.get() ? gatewayRouteState?.(connectionId, 'default')?.gateway : null)
+}
+
 /** The Inbox has a shelf for settled chats, so its project reads leave them out. An older backend refuses the
  *  unknown key; read this once its capabilities are in. */
-export function withoutSettled(owner: AgentSidebarOwner): { settled?: 'exclude' } {
-  const gateway = $inboxShowing.get() ? gatewayRouteState?.(owner.connectionId, owner.profile)?.gateway : null
-
-  return gateway?.settledSessions === true ? { settled: 'exclude' } : {}
-}
+export const withoutSettled = (owner: AgentSidebarOwner): { settled?: 'exclude' } =>
+  $inboxShowing.get() && gatewayOf(owner)?.settledSessions === true ? { settled: 'exclude' } : {}
 
 /** The Inbox and another sidebar change places: the pages read for the one are not the other's, which reads its own
  *  as it mounts. */

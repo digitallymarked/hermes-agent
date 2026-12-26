@@ -1619,12 +1619,13 @@ def session_count(
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments
         exclude_superseded_segments(holder, where_clauses, params)
-    if settled == "include":
+    settled_at = settled_at_sql(holder)
+    # In a store from before settling, which a reader leaves as it is, no chat is settled.
+    if settled == "include" or settled_at == "NULL":
         row = holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)
-        return int(row[0]) if row is not None else 0
+        return int(row[0]) if row is not None and settled != "only" else 0
     # The listing's settled rule. Only a marked row is asked for its activity, and of those only one with a
     # continuation seeds the chain walk, so the count stays close to the plain one.
-    settled_at = settled_at_sql(holder)
     marked = [f"{settled_at} IS NOT NULL", "s.pinned = 0"]
     seeds = _where_sql([*where_clauses, *marked, "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
     counted = _where_sql([*where_clauses, f"{'' if settled == 'only' else 'NOT '}{is_settled_sql(settled_at)}"])
