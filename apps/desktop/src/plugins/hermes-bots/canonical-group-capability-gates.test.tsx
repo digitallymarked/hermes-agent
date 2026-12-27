@@ -610,6 +610,26 @@ describe.each<[string, (view: ReturnType<typeof render>) => void]>([
   })
 })
 
+it('dialog: says that Create was pressed before its gateway has made the room', async () => {
+  const pending = pendingCreation()
+  const said: string[] = []
+  render(
+    <CreateGroupChatDialog
+      onClose={vi.fn()}
+      onCreate={() => said.push('pressed')}
+      onCreated={() => said.push('made')}
+      open
+      roster={roster}
+    />
+  )
+  expect(said).toEqual([])
+  await pickAndSubmit()
+  expect(said).toEqual(['pressed'])
+
+  await act(async () => pending.finish())
+  expect(said).toEqual(['pressed', 'made'])
+})
+
 it('dialog: opened again, it creates though the one before is still under way', async () => {
   const pending = pendingCreation()
   const { view } = await submitDialog()

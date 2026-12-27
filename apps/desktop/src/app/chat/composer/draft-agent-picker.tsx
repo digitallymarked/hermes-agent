@@ -3,6 +3,7 @@ import './draft-agent-picker.css'
 import { useStore } from '@nanostores/react'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 
+import { useAgentSettingsCopy } from '@/app/agent-settings/copy'
 import { giveDraftTo, moveDraftTab } from '@/app/chat/draft-agent'
 import { useSessionView } from '@/app/chat/session-view'
 import { useOrchestrator } from '@/app/chat/sidebar/inbox/use-orchestrator'
@@ -37,17 +38,17 @@ import { Users } from '@/lib/icons'
 import { isImeComposing } from '@/lib/ime'
 import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { $touchPointer } from '@/lib/touch-interaction'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $inboxShowing } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
-import { $tabsChangingAgent } from '@/store/draft-agent'
+import { $chatsWithoutAgent, $tabsChangingAgent, agentChosenFor } from '@/store/draft-agent'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { machineReachable, useMachineRowFactsOf } from '@/store/machine-status'
 import { machineOrderKey } from '@/store/portal-agent-order'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $freshDraftReady, $gatewayState } from '@/store/session'
 import { $draftSessionIds, $sessionTiles } from '@/store/session-states'
 import { $signUpRequired } from '@/store/visitor-access'
@@ -121,6 +122,7 @@ interface DraftAgentMenuProps {
 
 function DraftAgentMenu({ chat }: DraftAgentMenuProps) {
   const { newSessionIn } = useNewSessionCopy()
+  const { unavailable } = useAgentSettingsCopy()
   const { agents } = useSimplifiedAgents(NO_CHATS)
   const usual = agentSidebarKey(useOrchestrator())
   const owner = useUnsentOwner(chat)
@@ -132,16 +134,27 @@ function DraftAgentMenu({ chat }: DraftAgentMenuProps) {
   // What takes the focus as the menu goes. Without one it is the avatar's again.
   const next = useRef<(() => void) | null>(null)
   const unlisted = useAgentName(owner.profile, owner.connectionId)
+  const given = useStoresSelector([$newChatRoute, $newChatProfile], () => agentChosenFor(chat))
+  const current = agentSidebarKey(owner)
+  const listed = agents.find(agent => agentKey(agent) === current)
+  // Chosen for this chat, and in no list any more: it stays the chat's, as its row had it, until another is chosen.
+  const gone = listed || !given ? undefined : { gateway: '', id: current, label: unlisted, ...given }
+  const chosen = listed ?? gone
+  const machines = new Set(agents.map(agent => agent.gateway)).size
+  const label = chosen ? (machines > 1 ? qualifiedAgentLabel(chosen.label, chosen.gateway) : chosen.label) : unlisted
+  const name = gone ? `${label} · ${unavailable}` : label
+  const notice = gone && name
+
+  useEffect(() => {
+    $chatsWithoutAgent.setKey(chat ?? '', notice)
+
+    return () => $chatsWithoutAgent.setKey(chat ?? '', undefined)
+  }, [chat, notice])
 
   // A group chat takes two as well.
-  if (agents.length < 2) {
+  if (agents.length < 2 && !gone) {
     return null
   }
-
-  const current = agentSidebarKey(owner)
-  const chosen = agents.find(agent => agentKey(agent) === current)
-  const machines = new Set(agents.map(agent => agent.gateway)).size
-  const name = chosen ? (machines > 1 ? qualifiedAgentLabel(chosen.label, chosen.gateway) : chosen.label) : unlisted
 
   const choose = (agent: SimplifiedAgent) => {
     next.current = () => requestComposerFocus(target)
@@ -185,7 +198,12 @@ function DraftAgentMenu({ chat }: DraftAgentMenuProps) {
               type="button"
               variant="ghost"
             >
-              <AgentOrb connectionId={owner.connectionId} profile={owner.profile} size={24} />
+              <AgentOrb
+                className={gone && 'opacity-50'}
+                connectionId={owner.connectionId}
+                profile={owner.profile}
+                size={24}
+              />
             </Button>
           </DropdownMenuTrigger>
         </Tip>
@@ -209,7 +227,14 @@ function DraftAgentMenu({ chat }: DraftAgentMenuProps) {
           side="top"
           sideOffset={8}
         >
-          <AgentList agents={agents} chosen={chosen} onChoose={choose} usual={usual} withMachine={machines > 1} />
+          <AgentList
+            agents={gone ? [...agents, gone] : agents}
+            chosen={chosen}
+            gone={gone}
+            onChoose={choose}
+            usual={usual}
+            withMachine={machines > 1}
+          />
           {groups && (
             <NewGroupChat
               onSelect={() => {
@@ -260,8 +285,10 @@ function useIsOffline(): (agent: SimplifiedAgent) => boolean {
 
 interface AgentListProps {
   agents: readonly SimplifiedAgent[]
-  /** None where the chat's agent is not listed, or not any more. */
+  /** None where the chat's agent is not listed. */
   chosen: SimplifiedAgent | undefined
+  /** The one of them that is only there to say that it is not any more. */
+  gone: SimplifiedAgent | undefined
   onChoose: (agent: SimplifiedAgent) => void
   /** Who new chats start with, by `agentSidebarKey`. */
   usual: string
@@ -269,8 +296,9 @@ interface AgentListProps {
 }
 
 /** Mounted while the menu is open, so each opening begins with an empty search. */
-function AgentList({ agents, chosen, onChoose, usual, withMachine }: AgentListProps) {
+function AgentList({ agents, chosen, gone, onChoose, usual, withMachine }: AgentListProps) {
   const { t } = useI18n()
+  const { unavailable } = useAgentSettingsCopy()
   const [query, setQuery] = useState('')
   const [typing, setTyping] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
@@ -333,6 +361,7 @@ function AgentList({ agents, chosen, onChoose, usual, withMachine }: AgentListPr
       >
         {found.map((agent, place) => (
           <DropdownMenuRadioItem
+            disabled={agent === gone}
             key={agent.id}
             value={agent.id}
             // What Enter takes, while it is the field's Enter. Left out, not undefined: a focused row has its own.
@@ -346,7 +375,7 @@ function AgentList({ agents, chosen, onChoose, usual, withMachine }: AgentListPr
               {[
                 isUsual(agent) && t.profiles.defaultBadge,
                 withMachine && agent.gateway,
-                isOffline(agent) && t.shell.gatewayMenu.offline
+                agent === gone ? unavailable : isOffline(agent) && t.shell.gatewayMenu.offline
               ]
                 .filter(Boolean)
                 .join(' · ')}

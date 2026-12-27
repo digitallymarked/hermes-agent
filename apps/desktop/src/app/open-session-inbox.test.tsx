@@ -347,7 +347,7 @@ it('⌘⇧T brings a bot’s chat back over the open one, where ⌘W closed it',
 
 describe('a new chat', () => {
   const startNewChat = vi.fn(() => true)
-  const openTile = vi.fn(async () => {})
+  const openTile = vi.fn(async () => undefined)
   const calls = () => [startNewChat.mock.calls.length, openTile.mock.calls.length]
   let release: () => void
 

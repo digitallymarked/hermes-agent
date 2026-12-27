@@ -25,6 +25,7 @@ import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 import { dropGroupMainTab, handOverToGroup } from './group-panes'
 
 const originalDesktop = window.hermesDesktop
+const HIKE = 'Map a two-day hike.'
 const ROUTE = new File(['hi'], 'route.gpx', { type: 'text/plain' })
 const PHOTO = new File(['me'], 'peak.png', { type: 'image/png' })
 let rooms = 0
@@ -36,7 +37,7 @@ afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); window.h
 function made({ methods, refuses }: { methods?: string[]; refuses?: string } = {}) {
   const binding = { connectionId: 'remote', profile: 'team', roomId: `made-${++rooms}` }
   const key = canonicalGroupKey(binding, binding.roomId)
-  const given = vi.fn()
+  const taken: string[] = []
 
   request.mockImplementation(async (_route, method, params) => {
     if (method === 'groups.state') {return { room: { name: 'Hikers' }, driver_status: {} }}
@@ -54,78 +55,97 @@ function made({ methods, refuses }: { methods?: string[]; refuses?: string } = {
     return {}
   })
   handOverToGroup(key, {
-    giveFiles: async upload => given((await upload([ROUTE, PHOTO]))?.map(file => file.name)),
-    giveText: () => 'Map a two-day hike.'
+    files: Promise.resolve([ROUTE, PHOTO]),
+    onTaken: one => taken.push(typeof one === 'string' ? one : one.name),
+    text: HIKE
   })
 
-  return { binding, given, key }
+  return { binding, key, taken }
+}
+
+/** Has the gateway answer that method only as it is told to. */
+function holdUp(method: string) {
+  const answer = request.getMockImplementation()!
+  let go: () => void = () => undefined
+
+  request.mockImplementation(async (...call) => {
+    if (call[1] === method) {await new Promise<void>(resolve => { go = resolve })}
+
+    return answer(...call)
+  })
+
+  return () => go()
 }
 
 const box = () => screen.getByRole('textbox') as HTMLTextAreaElement
 const asked = (method: string) => request.mock.calls.filter(call => call[1] === method).length
 
 it('has the words and the files in its message box, unsent', async () => {
-  const { binding, given } = made()
+  const { binding, taken } = made()
 
   render(<CanonicalGroupWorkspace binding={binding} />)
 
-  await waitFor(() => expect(box().value).toBe('Map a two-day hike.'))
+  await waitFor(() => expect(box().value).toBe(HIKE))
   expect(await screen.findByText('route.gpx')).toBeTruthy()
   expect(await screen.findByText('peak.png')).toBeTruthy()
-  await waitFor(() => expect(given).toHaveBeenCalledExactlyOnceWith(['route.gpx', 'peak.png']))
+  expect(taken).toEqual([HIKE, 'route.gpx', 'peak.png'])
   expect(asked('groups.send')).toBe(0)
 })
 
+it('has them all the same when its gateway is late to say that it takes files', async () => {
+  const { binding, taken } = made()
+  const say = holdUp('groups.capabilities')
+
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('Hikers')
+  await waitFor(() => expect(box().disabled).toBe(false))
+  say()
+
+  await waitFor(() => expect(taken).toEqual([HIKE, 'route.gpx', 'peak.png']))
+  expect(box().value).toBe(HIKE)
+})
+
 it('leaves the files where they were when its gateway takes none', async () => {
-  const { binding, given } = made({ methods: ['groups.send', 'groups.log', 'groups.state'] })
+  const { binding, taken } = made({ methods: ['groups.send', 'groups.log', 'groups.state'] })
 
   render(<CanonicalGroupWorkspace binding={binding} />)
 
-  await waitFor(() => expect(box().value).toBe('Map a two-day hike.'))
-  await waitFor(() => expect(asked('groups.capabilities')).toBeGreaterThan(0))
+  await waitFor(() => expect(box().value).toBe(HIKE))
   expect(asked('groups.attachment.upload')).toBe(0)
-  expect(given).not.toHaveBeenCalled()
+  expect(taken).toEqual([HIKE])
 })
 
 it('says which files it has when one is refused, so that the other is not lost', async () => {
-  const { binding, given } = made({ refuses: 'peak.png' })
+  const { binding, taken } = made({ refuses: 'peak.png' })
 
   render(<CanonicalGroupWorkspace binding={binding} />)
 
-  await waitFor(() => expect(given).toHaveBeenCalledExactlyOnceWith(['route.gpx']))
   expect((await screen.findByRole('alert')).textContent).toContain('too large')
+  expect(taken).toEqual([HIKE, 'route.gpx'])
 })
 
 it('has no file that arrives after it was closed', async () => {
-  const { binding, given } = made()
-  const answer = request.getMockImplementation()!
-  let arrive: () => void = () => undefined
-
-  request.mockImplementation(async (...call) => {
-    if (call[1] === 'groups.attachment.upload') {await new Promise<void>(resolve => { arrive = resolve })}
-
-    return answer(...call)
-  })
-
+  const { binding, taken } = made()
+  const arrive = holdUp('groups.attachment.upload')
   const { unmount } = render(<CanonicalGroupWorkspace binding={binding} />)
 
   await waitFor(() => expect(asked('groups.attachment.upload')).toBe(1))
   unmount()
   arrive()
   await waitFor(() => expect(asked('groups.attachment.upload')).toBe(2))
-  arrive()
 
-  await waitFor(() => expect(given).toHaveBeenCalledExactlyOnceWith([]))
+  expect(taken).toEqual([HIKE])
 })
 
 it('takes nothing any more once it was closed', async () => {
-  const { binding, given, key } = made()
+  const { binding, key, taken } = made()
 
   dropGroupMainTab(key)
   render(<CanonicalGroupWorkspace binding={binding} />)
 
   await screen.findByText('Hikers')
   await waitFor(() => expect(box().disabled).toBe(false))
+  await waitFor(() => expect(asked('groups.capabilities')).toBe(1))
   expect(box().value).toBe('')
-  expect(given).not.toHaveBeenCalled()
+  expect(taken).toEqual([])
 })

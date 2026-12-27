@@ -71,7 +71,7 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
-import { useChatConnectionStatus } from './connection-status'
+import { useChatConnectionStatus, useStatusWithoutAgent } from './connection-status'
 import { whenWritable, writableActions } from './free-tier-composer'
 import { useFreeTierChatSurface } from './free-tier-surface'
 import { useHistoryWindow } from './history-window'
@@ -686,11 +686,11 @@ const ChatViewContent = memo(function ChatViewContent({
   const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
   const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
   const awaitingBinding = awaitingRuntime(resumePending, isRoutedSessionView, routeSessionMismatch, messagesEmpty, activeSessionId)
-  const connection = useChatConnectionStatus({
+  const connection = useStatusWithoutAgent(useChatConnectionStatus({
     connectionId: composerScope.connectionId, hasPaintedTranscript: !messagesEmpty, isPrimary, onRetryResume,
     ownerConnectionId, ownerRoute: routeOwner, profile: composerScope.profile,
     resumeError, resumeId: routedSessionId, resumePending: awaitingBinding
-  })
+  }), routedSessionId)
 
   const routedHasHistory = sessionHasHistory(sessions, routedSessionId)
 

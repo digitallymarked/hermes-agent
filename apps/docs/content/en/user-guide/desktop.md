@@ -73,7 +73,8 @@ the place of the open one, whose turn goes on, and Back returns to it.
 A new chat starts with your default agent. If you have more than one agent, the picture left of the microphone in
 its message box shows who the chat is with: click it to choose another agent for this chat alone. What you typed
 and attached stays; the model, effort and folder become that agent's, though a chat you started in a project stays
-there if the agent shares it. The next new chat starts with your default agent again. With the first message the
+there if the agent shares it. The next new chat starts with your default agent again. If the agent you chose is
+removed before you send, the picture says so, and nothing is sent until you choose another. With the first message the
 picture goes, and the chat's header names the agent. **New group chat**, last in that list, makes a
 [group chat](./bot-mode.md#groups-and-group-chats) instead: your text moves to its message box, unsent, and so do
 attached files if its gateway takes them. Folders and links stay in the new chat.

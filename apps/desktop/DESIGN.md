@@ -502,14 +502,17 @@ scroll. Under a line stands New group chat. Escape gives the focus back to the a
 modal, as all menus of the row but the model's are: the caret that the message box asks for late cannot close it. With one
 agent there is no avatar, nor in the popped-out and HUD windows, in a guided chat, or for a visitor who has to sign up.
 
-The choice is that chat's alone. Every other new chat, in a split too, starts with the default agent, and each pane keeps
-its own. The avatar changes at once, and the first message goes to the agent it shows or nowhere: one that cannot be
-reached keeps the chat and its words. The window goes to that agent's gateway, as the models, effort and folders on offer
-are from there, while the panes beside it stay. A chat begun in a project stays in it where the agent shares that, and
-else leaves it, and the list goes back to all projects. With the first message the avatar goes, and the header's chip
-names the agent, before the chat has an id. A group chat made from there has the words in its message box, unsent, and the
-files where its gateway takes any; a folder or a link stays in the new chat. Until that box has them they are still in the
-new chat's, and a dialog that was given up changes nothing.
+The choice is that chat's alone. Every other new chat, in a split too, starts with the default agent, on the machine it
+would start on without that choice, and each pane keeps its own. The avatar changes at once, and the first message goes to
+the agent it shows or nowhere: one that cannot be reached keeps the chat and its words. A chosen agent that is not there
+any more keeps its avatar, faded, and its row, marked Unavailable, even with one agent left: Send is off, and says so,
+until another is chosen. The window goes to the agent's gateway, as the models, effort and folders on offer are from
+there, while the panes beside it stay. A chat begun in a project stays in it where the agent shares that, and else leaves
+it, and the list goes back to all projects. With the first message the avatar goes, and the header's chip names the
+agent, before the chat has an id. A group chat made from there gets what the message box held as Create was pressed, once
+and unsent: the words, and the files where its gateway takes any. What its own box has then leaves the new chat's, unless
+it was changed there meanwhile; the rest stays, as a folder or a link does, and a dialog that was given up changes
+nothing.
 
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at

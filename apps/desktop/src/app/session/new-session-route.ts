@@ -61,8 +61,11 @@ export function prepareDefaultNewSession(): void {
   const target = defaultNewSessionTarget()
 
   if (target) {
-    // The default wins this new session: a pick still dialing no longer counts.
-    clearProfilePick()
+    // The default wins this new session: a pick still dialing no longer counts. One that landed is the target itself.
+    if (!profilePickedInWindow()) {
+      clearProfilePick()
+    }
+
     prepareNewSessionFor(target)
   }
 }

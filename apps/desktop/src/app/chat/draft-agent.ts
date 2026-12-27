@@ -10,8 +10,10 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
+import { $activeConnectionId } from '@/store/connections'
 import {
   $tabsChangingAgent,
+  $usualMachine,
   chooseDraftAgent,
   type ChosenAgent,
   showsChosenAgent,
@@ -54,6 +56,7 @@ import { $draftSessionIds, $sessionTiles, discardSessionTile } from '@/store/ses
 import { replaceSessionSlot } from '@/store/session-states/chat-splits'
 
 import { requestComposerFocus } from './composer/focus'
+import { tileHasUnsentText } from './reuse-draft-tab'
 import { newSessionSplitTarget } from './sidebar/simplified-new-session-model'
 import { agentOwner } from './sidebar/use-simplified-agents'
 
@@ -66,6 +69,8 @@ function goToDraftAgent(): void {
   if (activeGatewayConnectionId() === connectionId && $activeGatewayProfile.get() === profile) {
     return
   }
+
+  $usualMachine.set($usualMachine.get() ?? activeGatewayConnectionId() ?? $activeConnectionId.get())
 
   const guard = createPickActivationGuard(currentNewChatIntent())
 
@@ -165,31 +170,33 @@ export function unattached(attachment: ComposerAttachment): ComposerAttachment {
 
 /** An unsent chat in a tab is one at its agent's gateway already, so another agent is another chat there. That takes the
  *  tab's place, with what is typed and attached by then. This one stays where no such chat could be made (which is
- *  said), and where something was sent in it meanwhile. */
+ *  said), where something was sent in it meanwhile, and where the other has words of its own. */
 export async function moveDraftTab(storedSessionId: string, agent: ChosenAgent): Promise<void> {
-  $tabsChangingAgent.set({ ...$tabsChangingAgent.get(), [storedSessionId]: agent })
+  $tabsChangingAgent.setKey(storedSessionId, agent)
 
   try {
     await replaceDraftTab(storedSessionId, agent)
   } finally {
-    const { [storedSessionId]: _done, ...others } = $tabsChangingAgent.get()
-
-    $tabsChangingAgent.set(others)
+    $tabsChangingAgent.setKey(storedSessionId, undefined)
   }
 }
 
 async function replaceDraftTab(storedSessionId: string, agent: ChosenAgent): Promise<void> {
   const pane = `${TILE_PANE_PREFIX}${storedSessionId}`
-  const known = new Set($sessionTiles.get().map(tile => tile.storedSessionId))
   const folder = $currentCwd.get()
   const folderOwner = $workspaceCwdOwner.get()
   const folderPicked = $currentCwdExplicit.get()
 
-  await openTile?.('center', { anchor: pane, before: pane, listed: false, ...newSessionSplitTarget(agent) })
+  const opened = await openTile?.('center', {
+    anchor: pane,
+    before: pane,
+    listed: false,
+    ...newSessionSplitTarget(agent)
+  })
 
   const tiles = $sessionTiles.get()
   const previous = tiles.find(tile => tile.storedSessionId === storedSessionId)
-  const next = tiles.findLast(tile => tile.anchor === pane && !known.has(tile.storedSessionId))
+  const next = tiles.find(tile => tile.storedSessionId === opened)
 
   // A new tab gives the window its folder, which is main's new chat's too.
   if (folderPicked) {
@@ -205,13 +212,17 @@ async function replaceDraftTab(storedSessionId: string, agent: ChosenAgent): Pro
     setWorkspaceCwdOwner(folderOwner)
   }
 
+  if (tileHasUnsentText(next)) {
+    return
+  }
+
   if (!previous || !$draftSessionIds.get().includes(storedSessionId)) {
     discardSessionTile(next.storedSessionId)
 
     return
   }
 
-  tabsGivenAgent.add(next.storedSessionId)
+  tabsGivenAgent.set(next.storedSessionId, agent)
   requestComposerDraftSync('flush', `tile:${storedSessionId}`)
 
   const { attachments, text } = takeSessionDraft(storedSessionId)

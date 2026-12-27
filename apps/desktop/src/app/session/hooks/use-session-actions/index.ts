@@ -845,7 +845,9 @@ export function useSessionActions({
    *  pollution comes solely from the optimistic upsert here. The tab-strip "+"
    *  passes `listed: false` so an unused new tab never clutters the session
    *  list (Cursor-style draft tab); it surfaces on the next refresh once the
-   *  first message persists a turn. "Open in split" keeps the listed behavior. */
+   *  first message persists a turn. "Open in split" keeps the listed behavior.
+   *
+   *  Answers with the stored id of the tile, or nothing where none was opened (which is said). */
   const openNewSessionTile = useCallback(
     async (
       dir: TileDock = 'right',
@@ -1054,6 +1056,8 @@ export function useSessionActions({
         if (listed) {
           broadcastSessionsChanged()
         }
+
+        return stored
       } catch (error) {
         notifyError(error, copy.createSessionFailed)
       }

@@ -7,7 +7,7 @@ import { dataUrlToFile } from '@/lib/preview-annotate/pack'
 import { CreateGroupChatDialog } from '@/plugins/hermes-bots/create-dialog'
 import { $lastRoster } from '@/plugins/hermes-bots/data'
 import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
-import { handOverToGroup } from '@/plugins/hermes-bots/group-panes'
+import { handOverToGroup, type WrittenForGroup } from '@/plugins/hermes-bots/group-panes'
 import {
   type ComposerAttachment,
   freshDraftScope,
@@ -29,10 +29,9 @@ async function asFile(attachment: ComposerAttachment): Promise<File | null> {
   return data ? dataUrlToFile(data, label) : null
 }
 
-const isSame = (a: ComposerAttachment, b: ComposerAttachment) => a.id === b.id && a.occurrenceId === b.occurrenceId
-
-/** What is written in an unsent chat's box goes to that of the group. It leaves here only once it is there. */
-function handOver(group: string, chat: null | string, target: string): void {
+/** What is in an unsent chat's box now, for that of a group. As the group's has it, it leaves this one, unless it was
+ *  changed here meanwhile. */
+function writtenIn(chat: null | string, target: string): WrittenForGroup {
   const scope = chat ?? freshDraftScope()
 
   const read = () => {
@@ -41,42 +40,36 @@ function handOver(group: string, chat: null | string, target: string): void {
     return takeSessionDraft(scope)
   }
 
-  const leave = (text: string, attachments: ComposerAttachment[]) => {
-    stashSessionDraft(scope, text, attachments)
-    requestComposerDraftSync('reload', target)
+  const written = read()
+  const files = new Map<File, ComposerAttachment>()
+
+  const readFiles = async () => {
+    for (const attachment of written.attachments) {
+      const file = await asFile(attachment)
+
+      if (file) {
+        files.set(file, attachment)
+      }
+    }
+
+    return [...files.keys()]
   }
 
-  handOverToGroup(group, {
-    giveFiles: async upload => {
-      const files = new Map<File, ComposerAttachment>()
-
-      for (const attachment of read().attachments) {
-        const file = await asFile(attachment)
-
-        if (file) {
-          files.set(file, attachment)
-        }
-      }
-
-      const taken = files.size > 0 ? ((await upload([...files.keys()])) ?? []) : []
-
-      if (taken.length > 0) {
-        const { attachments, text } = read()
-
-        leave(
-          text,
-          attachments.filter(attachment => !taken.some(file => isSame(files.get(file)!, attachment)))
-        )
-      }
-    },
-    giveText: () => {
+  return {
+    files: readFiles(),
+    onTaken: taken => {
       const { attachments, text } = read()
+      const was = typeof taken === 'string' ? undefined : files.get(taken)
 
-      leave('', attachments)
-
-      return text
-    }
-  })
+      stashSessionDraft(
+        scope,
+        text === taken ? '' : text,
+        attachments.filter(({ id, occurrenceId }) => id !== was?.id || occurrenceId !== was.occurrenceId)
+      )
+      requestComposerDraftSync('reload', target)
+    },
+    text: written.text
+  }
 }
 
 const stop = (event: SyntheticEvent) => event.stopPropagation()
@@ -85,6 +78,7 @@ const stop = (event: SyntheticEvent) => event.stopPropagation()
 export function DraftGroupDialog({ chat, onClose }: { chat: null | string; onClose: () => void }) {
   const roster = useStore($lastRoster)
   const { target } = useComposerScope()
+  const written = useRef<WrittenForGroup | null>(null)
   const made = useRef(false)
 
   const close = () => {
@@ -111,9 +105,16 @@ export function DraftGroupDialog({ chat, onClose }: { chat: null | string; onClo
     >
       <CreateGroupChatDialog
         onClose={close}
+        onCreate={() => {
+          written.current = writtenIn(chat, target)
+        }}
         onCreated={(group, origin) => {
           made.current = true
-          handOver(group, chat, target)
+
+          if (written.current) {
+            handOverToGroup(group, written.current)
+          }
+
           openGroupChat(group, origin)
         }}
         open

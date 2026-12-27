@@ -18,11 +18,13 @@ import {
   type ComposerAttachment,
   freshDraftScope,
   mainComposerScope,
+  requestComposerDraftSync,
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import {
   $gatewaySwapTarget,
   $newChatProfile,
@@ -37,7 +39,8 @@ import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { focusComposerInput } from './focus'
 
-const wire = vi.hoisted(() => ({ connectionId: 'local' as null | string, poppedOut: false }))
+/** `made` answers for the gateway that was asked for a group. */
+const wire = vi.hoisted(() => ({ connectionId: 'local' as null | string, made: () => {}, poppedOut: false }))
 
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
@@ -68,9 +71,11 @@ vi.mock('@/plugins/hermes-bots/group-chat-view', () => ({ openGroupChat: vi.fn()
 vi.mock('@/plugins/hermes-bots/create-dialog', () => ({
   CreateGroupChatDialog: ({
     onClose,
+    onCreate,
     onCreated
   }: {
     onClose: () => void
+    onCreate?: () => void
     onCreated: (key: string, by: 'key') => void
   }) => (
     <Dialog onOpenChange={open => void (open || onClose())} open>
@@ -81,8 +86,11 @@ vi.mock('@/plugins/hermes-bots/create-dialog', () => ({
         </form>
         <button
           onClick={() => {
-            onClose()
-            onCreated('canonical:hikers', 'key')
+            onCreate?.()
+            wire.made = () => {
+              onClose()
+              onCreated('canonical:hikers', 'key')
+            }
           }}
         >
           Create
@@ -120,6 +128,8 @@ function listAgents(listed: Listed[], unreachable: string[] = []) {
     }))
   } as never)
 }
+
+const FILE: ComposerAttachment = { id: 'file:/route.gpx', kind: 'file', label: 'route.gpx', path: '/route.gpx' }
 
 const onSubmit = vi.fn(async () => true)
 
@@ -215,6 +225,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  clearNotifications()
   mainComposerScope.clear()
   $messages.set([])
   setSelectedStoredSessionId(null)
@@ -389,6 +400,81 @@ describe('the agent in a new chat’s message box', () => {
   })
 })
 
+describe('an agent that is not there any more', () => {
+  const [SCOUT] = more('Scout')
+  const send = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Send' })
+  const notices = () => $notifications.get().map(({ message }) => message)
+
+  const enter = () => fireEvent.keyDown(box(), { key: 'Enter' })
+  const isSent = () => waitFor(() => expect(onSubmit).toHaveBeenCalledOnce())
+
+  /** By every way there is, with the time that sending takes. */
+  const trySending = async () => {
+    enter()
+    fireEvent.click(send())
+    fireEvent.submit(box().closest('form')!)
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 50)))
+  }
+
+  it.each([
+    { left: [HERMES, SCOUT], who: 'several others are left' },
+    { left: [HERMES], who: 'one other is left' }
+  ])('stays the chosen one, and nothing is sent until another is chosen, where $who', async ({ left }) => {
+    listAgents([HERMES, ATLAS, SCOUT])
+    stashSessionDraft(freshDraftScope(), 'Map a two-day hike.', [FILE])
+    await show()
+    openMenu()
+    fireEvent.click(rows().find(row => row.textContent === 'Atlas')!)
+    await arrived()
+    act(() => listAgents(left))
+
+    expect(avatar()?.getAttribute('aria-label')).toBe('New chat in: Atlas · Unavailable')
+    await trySending()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(send().disabled).toBe(true)
+    expect(notices()).toEqual(['Atlas · Unavailable'])
+    expect(box().textContent).toBe('Map a two-day hike.')
+
+    openMenu()
+    expect(said()).toEqual(['HermesDefault', ...left.slice(1).map(([, , name]) => name), 'AtlasUnavailable'])
+    fireEvent.click(rows()[0])
+    await arrived()
+
+    expect(isWith()).toMatchObject({ connectionId: 'local', profile: 'default' })
+    expect(box().textContent).toBe('Map a two-day hike.')
+    enter()
+    await isSent()
+    expect(onSubmit).toHaveBeenCalledWith(
+      'Map a two-day hike.',
+      expect.objectContaining({ attachments: [expect.objectContaining({ id: FILE.id })] })
+    )
+  })
+
+  it('is sent to again once it is back', async () => {
+    await show()
+    openMenu()
+    fireEvent.click(rows()[1])
+    await arrived()
+    act(() => listAgents([HERMES]))
+    expect(send().disabled).toBe(true)
+
+    act(() => listAgents([HERMES, ATLAS]))
+    expect(avatar()?.getAttribute('aria-label')).toBe('New chat in: Atlas')
+    expect(send().disabled).toBe(false)
+  })
+
+  it('holds up no chat that it was not chosen for, whose usual one it is', async () => {
+    await show()
+    act(() => listAgents([ATLAS, SCOUT]))
+    expect(avatar()?.getAttribute('aria-label')).toBe('New chat in: Hermes')
+
+    act(() => listAgents([ATLAS]))
+    expect(avatar()).toBeNull()
+    enter()
+    await isSent()
+  })
+})
+
 describe('no agent is offered', () => {
   it.each([
     ['while the sidebar is by agent', () => setInboxSidebar(false)],
@@ -424,9 +510,9 @@ describe('no agent is offered', () => {
 })
 
 describe('New group chat', () => {
-  const FILE: ComposerAttachment = { id: 'file:/route.gpx', kind: 'file', label: 'route.gpx', path: '/route.gpx' }
   const LINK: ComposerAttachment = { id: 'url:peak', kind: 'url', label: 'peak', refText: '@url:peak' }
   const LOST: ComposerAttachment = { id: 'file:/gone.txt', kind: 'file', label: 'gone.txt', path: '/gone.txt' }
+  const NOTES: ComposerAttachment = { id: 'file:/notes.md', kind: 'file', label: 'notes.md', path: '/notes.md' }
 
   async function startGroup() {
     await show()
@@ -459,8 +545,33 @@ describe('New group chat', () => {
     expect(window.document.body.style.pointerEvents).toBe('')
   })
 
-  it('takes along what its box has a place for, and leaves the rest', async () => {
-    stashSessionDraft(freshDraftScope(), 'Map a two-day hike.', [FILE, LINK, LOST])
+  const create = async () => fireEvent.click((await startGroup()).getByRole('button', { name: 'Create' }))
+
+  /** The draft as it is now: its words, and what is attached. */
+  const draft = () => {
+    const { attachments, text } = takeSessionDraft(freshDraftScope())
+
+    return [text, ...attachments.map(({ id }) => id)]
+  }
+
+  const rewrite = async (text: string, attachments: ComposerAttachment[]) => {
+    act(() => {
+      stashSessionDraft(freshDraftScope(), text, attachments)
+      requestComposerDraftSync('reload')
+    })
+    await waitFor(() => expect(box().textContent).toBe(text))
+  }
+
+  const place = vi.fn()
+  const upload = vi.fn((files: File[], onTaken: (file: File) => void) => files.forEach(file => onTaken(file)))
+  /** The box of that group, once it can take what is for it. */
+  const groupTakes = (uploads: typeof upload | null) =>
+    act(async () => takeWrittenForGroup('group-room:canonical:hikers', place, uploads))
+  const uploaded = () => upload.mock.calls.map(([files]) => files.map(({ name }) => name))
+
+  beforeEach(() => {
+    place.mockClear()
+    upload.mockClear()
     window.hermesDesktop.readFileDataUrlForAttach = async path => {
       if (path === LOST.path) {
         throw new Error('no such file')
@@ -468,24 +579,82 @@ describe('New group chat', () => {
 
       return 'data:text/plain;base64,aGk='
     }
-    fireEvent.click((await startGroup()).getByRole('button', { name: 'Create' }))
+  })
+
+  it('takes along what its box has a place for, and leaves the rest', async () => {
+    stashSessionDraft(freshDraftScope(), 'Map a two-day hike.', [FILE, LINK, LOST])
+    await create()
+    act(() => wire.made())
     expect(openGroupChat).toHaveBeenCalledWith('canonical:hikers', 'key')
 
     // The group's box is not there yet: nothing has left this one.
     expect(box().textContent).toBe('Map a two-day hike.')
-    expect(takeSessionDraft(freshDraftScope()).attachments).toHaveLength(3)
+    expect(draft()).toEqual(['Map a two-day hike.', FILE.id, LINK.id, LOST.id])
 
-    const place = vi.fn()
-    const upload = vi.fn(async (files: File[]) => files)
-
-    act(() => takeWrittenForGroup('group-room:canonical:hikers', place, upload))
+    await groupTakes(upload)
     expect(place).toHaveBeenCalledExactlyOnceWith('Map a two-day hike.')
-    await waitFor(() => expect(upload).toHaveBeenCalled())
     expect(upload.mock.calls[0][0].map(file => [file.name, file.type])).toEqual([['route.gpx', 'text/plain']])
-
-    await waitFor(() =>
-      expect(takeSessionDraft(freshDraftScope()).attachments.map(({ id }) => id)).toEqual([LINK.id, LOST.id])
-    )
+    expect(draft()).toEqual(['', LINK.id, LOST.id])
     expect(box().textContent).toBe('')
+  })
+
+  it.each([
+    { madeFirst: false, when: 'while its gateway makes it' },
+    { madeFirst: true, when: 'before its box is there' }
+  ])('gets nothing that is written $when, and that stays where it is', async ({ madeFirst }) => {
+    const isMade = async () => act(() => wire.made())
+    const writeOn = () => rewrite('A private word for Hermes.', [FILE, NOTES])
+
+    stashSessionDraft(freshDraftScope(), 'Map a two-day hike.', [FILE])
+    await create()
+
+    for (const step of madeFirst ? [isMade, writeOn] : [writeOn, isMade]) {
+      await step()
+    }
+
+    await groupTakes(upload)
+
+    expect(place).toHaveBeenCalledExactlyOnceWith('Map a two-day hike.')
+    expect(uploaded()).toEqual([['route.gpx']])
+    expect(draft()).toEqual(['A private word for Hermes.', NOTES.id])
+    expect(box().textContent).toBe('A private word for Hermes.')
+  })
+
+  it('leaves the files here for good where its gateway takes none, with whatever is attached later', async () => {
+    stashSessionDraft(freshDraftScope(), 'Map a two-day hike.', [FILE])
+    await create()
+    act(() => wire.made())
+    await groupTakes(null)
+    expect(draft()).toEqual(['', FILE.id])
+
+    await rewrite('A private word for Hermes.', [FILE, NOTES])
+    await groupTakes(upload)
+    expect(place).toHaveBeenCalledOnce()
+    expect(upload).not.toHaveBeenCalled()
+    expect(draft()).toEqual(['A private word for Hermes.', FILE.id, NOTES.id])
+  })
+
+  it('leaves a file here that was attached again meanwhile', async () => {
+    const attached = (occurrenceId: string) => ({ ...FILE, occurrenceId })
+
+    stashSessionDraft(freshDraftScope(), 'Map a two-day hike.', [attached('at first')])
+    await create()
+    act(() => wire.made())
+    await rewrite('Map a two-day hike.', [attached('again')])
+    await groupTakes(upload)
+
+    expect(uploaded()).toEqual([['route.gpx']])
+    expect(draft()).toEqual(['', FILE.id])
+  })
+
+  it('leaves a file here that its box did not take', async () => {
+    stashSessionDraft(freshDraftScope(), '', [FILE, NOTES])
+    upload.mockImplementationOnce((files, onTaken) => onTaken(files.find(({ name }) => name === 'notes.md')!))
+    await create()
+    act(() => wire.made())
+    await groupTakes(upload)
+
+    expect(place).not.toHaveBeenCalled()
+    expect(draft()).toEqual(['', FILE.id])
   })
 })

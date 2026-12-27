@@ -112,38 +112,37 @@ export function migrateGroupComposerDraft(oldKey: string, newKey: string) {
   groupComposerDrafts.delete(oldKey)
 }
 
-type UploadToGroup = (files: File[]) => Promise<File[]> | undefined
+type UploadToGroup = (files: File[], onTaken: (file: File) => void) => void
 
-/** What was written in a new chat's message box for a group chat that is only made then. The room's own box takes it,
- *  words and files each as soon as it can. Until then it is still where it was written. */
-interface WrittenForGroup {
-  /** Gives the files to `upload`, which answers with those that are in the room by then. */
-  giveFiles: (upload: UploadToGroup) => void
-  /** Gives the words, which are the room's from then on. */
-  giveText?: () => string
+/** What was in a new chat's message box as Create was pressed there for a group chat, and nothing from after that. */
+export interface WrittenForGroup {
+  /** Being read. */
+  files: Promise<File[]>
+  /** The room's own box has this now, the text or a file: only then may it leave the one that it was written in. */
+  onTaken: (taken: File | string) => void
+  text: string
 }
 
-/** By the composer target of the room (`RoomComposerClaim`). */
+/** By the composer target of the room (`RoomComposerClaim`), until that has taken it or is closed. */
 const writtenForGroups = new Map<string, WrittenForGroup>()
 
 export function handOverToGroup(group: string, written: WrittenForGroup): void {
-  writtenForGroups.set(`group-room:${group}`, { ...written })
+  writtenForGroups.set(`group-room:${group}`, written)
 }
 
-/** `upload` is null while the room's gateway is not known to take files. */
+/** The room's box takes what it can, once. `upload` is null where its gateway takes no files. */
 export function takeWrittenForGroup(target: string, place: (text: string) => void, upload: null | UploadToGroup): void {
   const written = writtenForGroups.get(target)
-  const text = written?.giveText?.()
 
-  delete written?.giveText
+  writtenForGroups.delete(target)
 
-  if (text) {
-    place(text)
+  if (written?.text) {
+    place(written.text)
+    written.onTaken(written.text)
   }
 
   if (written && upload) {
-    writtenForGroups.delete(target)
-    written.giveFiles(upload)
+    void written.files.then(files => files.length > 0 && upload(files, written.onTaken))
   }
 }
 

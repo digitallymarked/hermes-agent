@@ -47,6 +47,7 @@ import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
+import { leaveGoneAgent } from '@/store/draft-agent'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
 import {
   $gateway,
@@ -679,7 +680,7 @@ export const host = {
     await refreshProfiles().catch(() => undefined)
 
     if (wasActive) {
-      selectProfile('default')
+      void leaveGoneAgent(activeGatewayConnectionId(), () => selectProfile('default'))
       setActiveProfile('default')
     }
   },

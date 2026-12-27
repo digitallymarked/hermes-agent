@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { useSessionActions } from '@/app/session/hooks/use-session-actions'
+import { prepareDefaultNewSession } from '@/app/session/new-session-route'
 import type { ClientSessionState } from '@/app/types'
 import { I18nProvider } from '@/i18n'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -17,6 +18,7 @@ import {
   clearSessionDraft,
   type ComposerAttachment,
   freshDraftScope,
+  stashedDraftScopes,
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
@@ -24,6 +26,7 @@ import { $defaultProfileRoute, clearProfilePick } from '@/store/default-profile'
 import { $tabsChangingAgent } from '@/store/draft-agent'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { publishRequestConnection } from '@/store/gateway-request-scope'
 import { $portalAgentProjects, armPortalProjectNewChat } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -48,6 +51,7 @@ import {
   setCurrentCwdExplicit,
   setCurrentFastMode,
   setCurrentReasoningEffort,
+  setCurrentServiceTier,
   setSelectedStoredSessionId,
   setSessions
 } from '@/store/session'
@@ -66,6 +70,7 @@ import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { giveDraftTo, moveDraftTab, useDraftAgents } from './draft-agent'
 import { isUntouchedDraftTile } from './reuse-draft-tab'
 import { SessionTilePane, startTileBackendIdentityGuard } from './session-tile'
+import { useOrchestrator } from './sidebar/inbox/use-orchestrator'
 import { newSessionSplitTarget, startSimplifiedAgentSession } from './sidebar/simplified-new-session-model'
 
 /** The gateway the window is on, and one that does not answer. */
@@ -74,12 +79,13 @@ const wire = vi.hoisted(() => ({ away: '', connectionId: 'local' as null | strin
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   activeGatewayConnectionId: () => wire.connectionId,
-  ensureGatewayForAgent: vi.fn(async (connectionId: string) => {
+  ensureGatewayForAgent: vi.fn(async (connectionId: string, profile: string) => {
     if (connectionId === wire.away) {
       return false
     }
 
     wire.connectionId = connectionId
+    publishRequestConnection(connectionId, profile)
 
     return true
   }),
@@ -167,6 +173,7 @@ beforeEach(async () => {
   _resetSessionOwnerHintsForTests()
   wire.away = ''
   wire.connectionId = 'local'
+  publishRequestConnection('local', 'default')
   $shellChoice.set(true)
   setInboxSidebar(true)
   $activeGatewayProfile.set('default')
@@ -175,6 +182,7 @@ beforeEach(async () => {
   setConnection({ connectionId: 'local', mode: 'local' } as never)
   setCurrentReasoningEffort('')
   setCurrentFastMode(false)
+  setCurrentServiceTier('')
   startSimplifiedAgentSession(HERMES)
   await arrived()
 })
@@ -195,7 +203,9 @@ afterEach(() => {
   }
 
   $sessionStates.set({})
+  stashedDraftScopes().forEach(clearSessionDraft)
   setConnection(null)
+  publishRequestConnection(null, 'default')
   setSessions([])
   $shellChoice.set(null)
   Reflect.deleteProperty(window, 'hermesDesktop')
@@ -245,18 +255,38 @@ describe('the first message of a new chat', () => {
     await chosen()
     await act(() => actions.current.createBackendSessionForSend())
 
-    expect(creates()[0].params).not.toHaveProperty('reasoning_effort')
-    expect(creates()[0].params).not.toMatchObject({ fast: true })
+    // Nor "normal speed", which its gateway would put over the agent's own.
+    for (const setting of ['reasoning_effort', 'fast', 'service_tier']) {
+      expect(creates()[0].params).not.toHaveProperty(setting)
+    }
   })
 
-  it('takes the effort set for its own agent along', async () => {
+  it.each([
+    {
+      effort: 'high',
+      taken: { reasoning_effort: 'high' },
+      tier: '',
+      what: 'the effort set in its box, and no speed yet'
+    },
+    { effort: '', taken: { fast: false }, tier: 'normal', what: 'the speed set in its box, normal as it is' },
+    {
+      effort: 'low',
+      taken: { fast: true, reasoning_effort: 'low' },
+      tier: 'priority',
+      what: 'the settings of its own agent, once they are read'
+    }
+  ])('takes along $what', async ({ effort, taken, tier }) => {
     const actions = mountActions()
 
     await choose(STUDIO_ATLAS)
-    setCurrentReasoningEffort('high')
+    setCurrentReasoningEffort(effort)
+    setCurrentFastMode(tier === 'priority')
+    setCurrentServiceTier(tier)
     await act(() => actions.current.createBackendSessionForSend())
 
-    expect(creates()[0].params).toMatchObject({ fast: false, reasoning_effort: 'high' })
+    const { fast, reasoning_effort } = creates()[0].params ?? {}
+
+    expect({ fast, reasoning_effort }).toEqual(taken)
   })
 
   it('takes them along as before while the sidebar is by agent', async () => {
@@ -352,6 +382,76 @@ describe('the new chats after it', () => {
     await act(async () => void (await actions.current.submitTextToNewSession('What is the weather?')))
 
     expect(creates()).toMatchObject([HERMES])
+  })
+
+  it.each([
+    { chosen: ATLAS, saved: null, where: 'on this machine' },
+    { chosen: STUDIO_ATLAS, saved: null, where: 'on another machine' },
+    { chosen: STUDIO_ATLAS, saved: { connectionId: 'office', profile: 'scout' }, where: 'beside a saved default' }
+  ])('start where they did, by every way there is, once an agent was chosen $where', async ({ chosen, saved }) => {
+    const actions = mountActions()
+    // The sidebar's New chat, its shortcuts and a split drawn from it.
+    const sidebar = renderHook(() => useOrchestrator()).result
+
+    act(() => $defaultProfileRoute.set(saved))
+
+    const usual = saved ?? HERMES
+
+    const startEveryWay = async () => {
+      const before = creates().length
+
+      await act(() => actions.current.openNewSessionTile('center'))
+      await act(() => actions.current.openNewSessionTile('right', newSessionSplitTarget(sidebar.current)))
+      act(() => startSimplifiedAgentSession(sidebar.current))
+      await arrived()
+      await act(() => actions.current.createBackendSessionForSend())
+
+      return creates().slice(before)
+    }
+
+    await choose(chosen)
+    expect(await startEveryWay()).toMatchObject([usual, usual, usual])
+
+    // And so once such a chat was sent, whose agent the window is still with.
+    act(() => actions.current.startFreshSessionDraft())
+    await choose(chosen)
+    await act(() => actions.current.createBackendSessionForSend())
+    expect(windowIsWith()).toEqual(chosen)
+    expect(await startEveryWay()).toMatchObject([usual, usual, usual])
+  })
+
+  it('start on the machine that the person goes to, as ever, and not on that of the draft they come back to', async () => {
+    const sidebar = renderHook(() => useOrchestrator()).result
+
+    mountActions()
+    await choose(STUDIO_ATLAS)
+    expect(sidebar.current).toEqual(HERMES)
+
+    act(() => setSelectedStoredSessionId('at-the-office'))
+    await act(() => ensureGatewayAgent('office', 'atlas'))
+    expect(sidebar.current).toEqual({ connectionId: 'office', profile: 'default' })
+
+    act(() => setSelectedStoredSessionId(null))
+    await arrived()
+    expect(windowIsWith()).toEqual(STUDIO_ATLAS)
+    expect(sidebar.current).toEqual({ connectionId: 'office', profile: 'default' })
+  })
+
+  it('go on with the agent last picked for them, however many follow', async () => {
+    const actions = mountActions()
+
+    // Over a saved default, as from an agent's page.
+    $defaultProfileRoute.set({ connectionId: 'office', profile: 'scout' })
+    newSessionInAgent(HERMES)
+    await arrived()
+    await choose(STUDIO_ATLAS)
+
+    for (const _nth of ['first', 'second']) {
+      act(() => prepareDefaultNewSession())
+      act(() => actions.current.startFreshSessionDraft())
+      await arrived()
+      expect(resolveNewChatOwnerRoute()).toMatchObject(HERMES)
+    }
   })
 
   it('leave the saved default alone', async () => {
@@ -619,6 +719,42 @@ describe('with another chat beside it', () => {
     expect(takeSessionDraft('stored-1')).toMatchObject({ attachments: [FILE], text: 'Map a two-day hike.' })
   })
 
+  it('leaves another chat alone that was opened at the pane while its new agent was not answering', async () => {
+    await openDraftBeside()
+
+    let refuse: (reason: Error) => void = () => undefined
+
+    vi.mocked(requestGatewayForAgent).mockReturnValueOnce(new Promise((_answer, reject) => (refuse = reject)) as never)
+    const moved = moveDraftTab('stored-1', STUDIO_ATLAS)
+
+    act(() =>
+      openSessionTile('other', 'center', 'session-tile:stored-1', 'session-tile:stored-1', {
+        ownerRoute: ATLAS,
+        workspaceMode: 'sessions'
+      })
+    )
+    stashSessionDraft('other', 'Order new boots.', [])
+    refuse(new Error('studio is away'))
+    await act(() => moved)
+
+    expect(tabs()).toEqual([
+      ['stored-1', 'right', HERMES],
+      ['other', 'center', ATLAS]
+    ])
+    expect(takeSessionDraft('other')).toEqual({ attachments: [], text: 'Order new boots.' })
+    expect(takeSessionDraft('stored-1')).toMatchObject({ attachments: [FILE], text: 'Map a two-day hike.' })
+  })
+
+  it('puts its words over none that are in the chat opened for them', async () => {
+    await openDraftBeside()
+    stashSessionDraft('stored-2', 'Order new boots.', [])
+    await act(() => moveDraftTab('stored-1', STUDIO_ATLAS))
+
+    expect(tabs().map(([chat]) => chat)).toEqual(['stored-1', 'stored-2'])
+    expect(takeSessionDraft('stored-2')).toEqual({ attachments: [], text: 'Order new boots.' })
+    expect(takeSessionDraft('stored-1')).toMatchObject({ attachments: [FILE], text: 'Map a two-day hike.' })
+  })
+
   it.each([
     ['was closed', () => saveTiles([]), []],
     ['has its first message', () => void publish('runtime-1', { busy: true }), [['stored-1', 'right', HERMES]]]
@@ -663,6 +799,19 @@ describe('with another chat beside it', () => {
         <SessionTilePane key={storedSessionId} storedSessionId={storedSessionId} />
       ))
 
+    const listAgents = (listed: (typeof HERMES)[]) =>
+      $fleetRoster.set({
+        agents: listed.map(({ connectionId, profile }) => ({
+          connectionId,
+          connectionKind: connectionId === 'local' ? 'local' : 'ssh',
+          connectionLabel: connectionId === 'local' ? 'This device' : 'Studio',
+          profile,
+          profileMetadata: { display_name: profile === 'atlas' ? 'Atlas' : 'Hermes' }
+        })),
+        primaryConnectionId: 'local',
+        sources: []
+      } as never)
+
     const showPanes = () =>
       render(
         <I18nProvider configClient={null} initialLocale="en">
@@ -682,17 +831,7 @@ describe('with another chat beside it', () => {
         updateSession: (runtimeId: string, update: (state: ClientSessionState) => ClientSessionState) =>
           publish(runtimeId, update($sessionStates.get()[runtimeId]))
       } as unknown as SessionTileDelegate)
-      $fleetRoster.set({
-        agents: [HERMES, ATLAS, STUDIO_ATLAS].map(({ connectionId, profile }) => ({
-          connectionId,
-          connectionKind: connectionId === 'local' ? 'local' : 'ssh',
-          connectionLabel: connectionId === 'local' ? 'This device' : 'Studio',
-          profile,
-          profileMetadata: { display_name: profile === 'atlas' ? 'Atlas' : 'Hermes' }
-        })),
-        primaryConnectionId: 'local',
-        sources: []
-      } as never)
+      listAgents([HERMES, ATLAS, STUDIO_ATLAS])
     })
 
     afterEach(() => {
@@ -736,6 +875,27 @@ describe('with another chat beside it', () => {
       await waitFor(() => expect(sent()).toEqual([{ ...STUDIO_ATLAS, text: 'Map a two-day hike.' }]))
       expect(agents()).toEqual([])
       expect(screen.getByTestId('chat-agent-chip').textContent).toBe('Atlas')
+    })
+
+    it('sends nothing once the agent chosen for it is gone, until it is given another', async () => {
+      await openDraftBeside()
+      stashSessionDraft('stored-1', 'Map a two-day hike.', [])
+      showPanes()
+      chooseStudioAtlas(0)
+      await waitFor(() => expect(tabs()).toEqual([['stored-2', 'right', STUDIO_ATLAS]]))
+
+      act(() => listAgents([ATLAS]))
+      expect(agents()).toEqual(['Atlas · Unavailable'])
+      enter()
+      await act(() => new Promise<void>(resolve => setTimeout(resolve, 50)))
+      expect(sent()).toEqual([])
+      expect(box().textContent).toBe('Map a two-day hike.')
+
+      fireEvent.pointerDown(avatars()[0], { button: 0, ctrlKey: false })
+      fireEvent.click(screen.getAllByRole('menuitemradio')[0])
+      await waitFor(() => expect(tabs()).toEqual([['stored-3', 'right', ATLAS]]))
+      enter()
+      await waitFor(() => expect(sent()).toEqual([{ ...ATLAS, text: 'Map a two-day hike.' }]))
     })
 
     it('is as it was in every other pane', async () => {

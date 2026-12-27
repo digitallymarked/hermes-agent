@@ -1485,6 +1485,8 @@ export function GroupDialog({ bot, onClose, onCreated }: GroupDialogProps) {
 
 interface CreateGroupChatDialogProps {
   onClose: () => void
+  /** Create was pressed: its gateway has yet to make the group chat. */
+  onCreate?: () => void
   onCreated?: (group: string, origin: CanonicalGroupOrigin) => void
   open: boolean
   roster: RosterRow[]
@@ -1663,7 +1665,7 @@ function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId
  *  by this connection's gateway, which keeps it running with Desktop closed; bots
  *  on other computers are seated through their own gateways. When that is not
  *  possible the dialog says what is missing on which computer and offers Retry. */
-export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }: CreateGroupChatDialogProps) {
+export function CreateGroupChatDialog({ open, roster, onClose, onCreate, onCreated, seed }: CreateGroupChatDialogProps) {
   const { t } = useI18n()
   const b = useBots()
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
@@ -1758,6 +1760,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
       return
     }
 
+    onCreate?.()
     const route = observedRoute
 
     if (!route) {

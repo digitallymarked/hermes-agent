@@ -193,13 +193,17 @@ function composerPaceForCreate(otherScope: string | undefined): Record<string, u
   }
 
   const effort = $currentReasoningEffort.get().trim()
+  const fast = $currentFastMode.get()
+  const tier = $currentServiceTier.get().trim()
+  // An agent chosen for this chat, whose speed is not read yet: false would pin normal over it.
+  const unread = !fast && !tier && usualNewChatOwner() !== null
 
   return {
     ...(effort ? { reasoning_effort: effort } : {}),
-    fast: $currentFastMode.get(),
+    ...(unread ? {} : { fast }),
     // Only Ultrafast needs the tier: `fast` already pins Priority/normal, and a
     // pre-Ultrafast backend rejects the field (createGatewaySession drops it).
-    ...($currentServiceTier.get().trim() === 'ultrafast' ? { service_tier: 'ultrafast' } : {})
+    ...(tier === 'ultrafast' ? { service_tier: 'ultrafast' } : {})
   }
 }
 

@@ -9,8 +9,8 @@ import { ROOM_COMPOSER_AREAS } from './group-room-ui'
 export interface CanonicalGroupAttachment { attachment_id?: string; event_id?: string; kind: string; name: string; mime: string; size?: number }
 type Attachment = CanonicalGroupAttachment
 interface DownloadedAttachment extends Attachment { data_base64: string }
-/** Answers with the files of this call that are in the room by then. */
-export interface CanonicalGroupUploader { upload: (files: File[]) => Promise<File[]> }
+/** `onTaken` hears of each of these files once it is in the room's box. */
+export interface CanonicalGroupUploader { upload: (files: File[], onTaken?: (file: File) => void) => void }
 
 export async function fetchCanonicalGroupAttachment(binding: CanonicalGroupBinding, eventId: string, attachmentId: string) {
   const result = await canonicalGroupRequest<DownloadedAttachment>(binding, 'groups.attachment.download', {
@@ -47,7 +47,7 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
   const [busy, setBusy] = useState(false)
   const lifetime = useRef<AbortController | null>(null)
   // Files still to upload in the running batch; a paste or drop during it joins instead of being lost.
-  const queued = useRef<File[] | null>(null)
+  const queued = useRef<{ file: File; onTaken?: (file: File) => void }[] | null>(null)
 
   useLayoutEffect(() => {
     const controller = new AbortController()
@@ -59,25 +59,25 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
     return () => controller.abort()
   }, [binding.connectionId, binding.profile, binding.roomId, disabled, readOnly])
 
-  useImperativeHandle(ref, () => ({ upload }))
+  useImperativeHandle(ref, () => ({ upload: (files, onTaken) => void upload(files, onTaken) }))
 
-  async function upload(files: File[]): Promise<File[]> {
-    const taken: File[] = []
-
-    if (readOnly) {return taken}
+  async function upload(files: File[], onTaken?: (file: File) => void) {
+    if (readOnly) {return}
+    const pending = files.map(file => ({ file, onTaken }))
 
     if (queued.current) {
-      queued.current.push(...files)
+      queued.current.push(...pending)
 
-      return taken
+      return
     }
 
-    const pending = [...files]
     queued.current = pending
     setBusy(true); setError(''); onUploadingChange?.(true)
     let next = attachments
 
-    try { for (let file = pending.shift(); file; file = pending.shift()) {
+    try { for (let item = pending.shift(); item; item = pending.shift()) {
+      const { file } = item
+
       const data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(String(reader.result).split(',', 2)[1])
@@ -95,12 +95,10 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
       next = [...next, { attachment_id, kind, name, mime, size }]
       onChange?.(next)
 
-      // A room that was closed meanwhile has it no more.
-      if (!lifetime.current?.signal.aborted) {taken.push(file)}
+      // Closed or sending meanwhile, the box does not keep it.
+      if (!lifetime.current?.signal.aborted) {item.onTaken?.(file)}
     } } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     finally { queued.current = null; setBusy(false); onUploadingChange?.(false) }
-
-    return taken
   }
 
   async function download(attachment: Attachment) {
