@@ -70,6 +70,14 @@ chats that were marked read or unread before. Any other stays until you open it 
 One chat is open at a time: one you open from the list, the command palette, a notification or a link takes
 the place of the open one, whose turn goes on, and Back returns to it.
 
+A new chat starts with your default agent. If you have more than one agent, the picture left of the microphone in
+its message box shows who the chat is with: click it to choose another agent for this chat alone. What you typed
+and attached stays; the model, effort and folder become that agent's, though a chat you started in a project stays
+there if the agent shares it. The next new chat starts with your default agent again. With the first message the
+picture goes, and the chat's header names the agent. **New group chat**, last in that list, makes a
+[group chat](./bot-mode.md#groups-and-group-chats) instead: your text moves to its message box, unsent, and so do
+attached files if its gateway takes them. Folders and links stay in the new chat.
+
 For a list per agent, with chat tabs, turn off **Settings → Appearance → One list of chats**; what follows
 about Pinned and agents describes that list. It has no Settle, and what you settled is listed there like any
 other chat until you turn the one list on again. Chat tabs you had open before are there again too.

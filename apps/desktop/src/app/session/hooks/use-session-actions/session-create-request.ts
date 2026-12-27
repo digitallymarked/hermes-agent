@@ -1,5 +1,7 @@
 import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 
+import { $inboxShowing } from '@/store/chat-inbox'
+import { nextNewChatRoute, usualNewChatOwner } from '@/store/draft-agent'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -7,8 +9,7 @@ import {
   type AgentProfileRoute,
   ensureGatewayAgent,
   ensureGatewayProfile,
-  normalizeProfileKey,
-  resolveNewChatOwnerRoute
+  normalizeProfileKey
 } from '@/store/profile'
 import {
   $currentCwdExplicit,
@@ -145,11 +146,12 @@ export async function createGatewaySession(
   return create(params)
 }
 
-// Snapshot the destination owner's saved composer pick before Send awaits
-// gateway activation (or when a multiplexed profile rides the primary socket).
-function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
+// Where the destination owner's composer pick is saved, while the composer is on
+// another agent (Send awaits its gateway's activation, or a multiplexed profile
+// rides the primary socket). Undefined where it is on this one.
+function otherComposerScope(capturedRoute: AgentProfileRoute | null): string | undefined {
   if (!capturedRoute) {
-    return getComposerModelSelection()
+    return undefined
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -160,7 +162,25 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
     targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
     (activeScope === '' || activeScope === targetScope)
 
-  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
+  return activeMatchesTarget ? undefined : targetScope
+}
+
+// Effort and speed of the composer, which are the active agent's. With the one list of chats a new
+// one can be for another agent, and that one's own settings stand then.
+function composerPaceForCreate(otherScope: string | undefined): Record<string, unknown> {
+  if (otherScope !== undefined && $inboxShowing.get()) {
+    return {}
+  }
+
+  const effort = $currentReasoningEffort.get().trim()
+
+  return {
+    ...(effort ? { reasoning_effort: effort } : {}),
+    fast: $currentFastMode.get(),
+    // Only Ultrafast needs the tier: `fast` already pins Priority/normal, and a
+    // pre-Ultrafast backend rejects the field (createGatewaySession drops it).
+    ...($currentServiceTier.get().trim() === 'ultrafast' ? { service_tier: 'ultrafast' } : {})
+  }
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -177,10 +197,11 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
 // value is a mirror of Settings → Model and must not pin the new chat.
 export async function desktopSessionCreateParams(
   cwd: string,
-  capturedRoute = resolveNewChatOwnerRoute(),
-  requestedProfile?: string,
+  capturedRoute = nextNewChatRoute(),
+  requestedProfile = usualNewChatOwner()?.profile,
   legacyProfileIntent = false,
-  includeComposerSelection = true
+  includeComposerSelection = true,
+  inMain = true
 ): Promise<Record<string, unknown>> {
   // Treat Send as the linearization point for the user's sticky selection. The
   // profile handshake below can yield long enough for background config/model
@@ -190,13 +211,12 @@ export async function desktopSessionCreateParams(
   // the live agent (applySavedMainModel) and only flips the source to 'default'.
   // Shipping that stale value as an override pins every new chat to the old
   // model. Omit model/provider unless the source is 'manual'.
-  const picked = composerPickForCreate(capturedRoute)
+  const otherScope = otherComposerScope(capturedRoute)
+  const picked = getComposerModelSelection(otherScope)
   const isManualSelection = picked.source === 'manual'
 
   const selection = {
-    effort: $currentReasoningEffort.get().trim(),
-    fast: $currentFastMode.get(),
-    serviceTier: $currentServiceTier.get().trim(),
+    pace: composerPaceForCreate(otherScope),
     model: isManualSelection ? picked.model.trim() : '',
     provider: isManualSelection ? picked.provider.trim() : ''
   }
@@ -208,7 +228,11 @@ export async function desktopSessionCreateParams(
     normalizeProfileKey($activeGatewayProfile.get())
 
   if (capturedRoute) {
-    await ensureGatewayAgent(capturedRoute.connectionId, profile)
+    // A tab talks to its own agent's gateway. With the one list of chats the other panes can be any agent's,
+    // and are not to give way to this one's as the window goes to it.
+    if (inMain || !$inboxShowing.get()) {
+      await ensureGatewayAgent(capturedRoute.connectionId, profile)
+    }
   } else if (legacyProfileIntent) {
     await ensureGatewayProfile(profile, { forceLegacyRoute: true })
   } else {
@@ -228,11 +252,7 @@ export async function desktopSessionCreateParams(
           ...(selection.model
             ? { model: selection.model, ...(selection.provider ? { provider: selection.provider } : {}) }
             : {}),
-          ...(selection.effort ? { reasoning_effort: selection.effort } : {}),
-          fast: selection.fast,
-          // Only Ultrafast needs the tier: `fast` already pins Priority/normal, and a
-          // pre-Ultrafast backend rejects the field (createGatewaySession drops it).
-          ...(selection.serviceTier === 'ultrafast' ? { service_tier: 'ultrafast' } : {})
+          ...selection.pace
         }
       : {})
   }

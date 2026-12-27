@@ -51,6 +51,7 @@ import { runtimeTranslations, useI18n } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
+import { $tabsChangingAgent, isMeantElsewhere } from '@/store/draft-agent'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { useMachineState } from '@/store/machine-status'
@@ -163,12 +164,13 @@ export function unbindTilesForBackendIdentityChange<
   T extends { error?: string; ownerRoute?: { connectionId?: string }; runtimeId?: string }
 >(
   tiles: readonly T[],
-  activeConnection: { connectionId?: string | null; mode?: string | null } | null | undefined
+  activeConnection: { connectionId?: string | null; mode?: string | null } | null | undefined,
+  isMeant: (tile: T) => boolean = () => false
 ): T[] {
   let changed = false
 
   const next = tiles.map(tile => {
-    if (!tileBackendIdentityChanged(tile.ownerRoute?.connectionId, activeConnection)) {
+    if (isMeant(tile) || !tileBackendIdentityChanged(tile.ownerRoute?.connectionId, activeConnection)) {
       return tile
     }
 
@@ -403,6 +405,7 @@ function TileChat({
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const cwd = useStore(view.$cwd)
   const painted = !useStore(view.$messagesEmpty)
+  const changingAgent = storedSessionId in useStore($tabsChangingAgent)
   const gatewayOpen = useStore($gatewayState) === 'open'
 
   // One attachment set + focus key per tile, stable for the tile's lifetime.
@@ -579,7 +582,10 @@ function TileChat({
           requestModelOptionsForOwner={requestTileGateway}
           resumeError={resumeError}
           // A first open is loading, not reconnecting: only a painted chat waits on a re-attach.
-          resumePending={painted && !tiles.some(tile => tile.storedSessionId === storedSessionId && tile.runtimeId)}
+          resumePending={
+            changingAgent ||
+            (painted && !tiles.some(tile => tile.storedSessionId === storedSessionId && tile.runtimeId))
+          }
         />
       </ComposerScopeProvider>
     </SessionViewProvider>
@@ -1055,7 +1061,7 @@ export function startTileBackendIdentityGuard(activeConnection = () => $connecti
   const run = () => {
     const connection = activeConnection()
     const tiles = $sessionTiles.get()
-    const next = unbindTilesForBackendIdentityChange(tiles, connection)
+    const next = unbindTilesForBackendIdentityChange(tiles, connection, tile => isMeantElsewhere(tile.storedSessionId))
 
     if (next !== tiles) {
       $sessionTiles.set(next)

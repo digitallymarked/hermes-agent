@@ -87,6 +87,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
+import { useDraftAgents } from '../chat/draft-agent'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import {
   openNewSessionTab as openNewSessionTabAction,
@@ -783,8 +784,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   useFirstRunOnboarding(requestGateway, adoptSessionRoute, gatewayState === 'open')
   useWakeWordAutoArm(gatewayState)
-
   useNewProjectSessionRequest(openNewSessionTile)
+  useDraftAgents(openNewSessionTile)
 
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })
 

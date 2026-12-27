@@ -203,7 +203,7 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
 /** The current draft owner, subscribed to every input `resolveNewChatOwnerRoute`
  *  reads: the explicit agent route, the profile pick, the source captured with
  *  that pick (`$newChatConnectionId`), and the ambient gateway/profile. */
-function useDraftOwner(): DraftOwner {
+export function useDraftOwner(): DraftOwner {
   const route = useStore($newChatRoute)
   const newChatProfile = useStore($newChatProfile)
   const newChatConnection = useStore($newChatConnectionId)

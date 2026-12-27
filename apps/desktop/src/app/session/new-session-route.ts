@@ -1,5 +1,6 @@
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import { $defaultProfileRoute, clearProfilePick, profilePickedInWindow } from '@/store/default-profile'
+import { usualNewChatOwner } from '@/store/draft-agent'
 import { notifyError } from '@/store/notifications'
 import {
   $newChatProfile,
@@ -32,8 +33,9 @@ export function defaultNewSessionTarget(): { profile: string; route: AgentProfil
 
   // The window's own pick outranks both the saved default and a profile
   // window's launch profile: the user chose where this window works now.
+  // An agent chosen in an open draft's message box is that draft's alone.
   if (profilePickedInWindow()) {
-    return null
+    return usualNewChatOwner()
   }
 
   // An ordinary New Window inherits its opener only for boot. Reusing that
@@ -43,7 +45,7 @@ export function defaultNewSessionTarget(): { profile: string; route: AgentProfil
   const saved = profile ? { connectionId: windowConnectionOverride(), profile } : $defaultProfileRoute.get()
 
   if (!saved) {
-    return null
+    return usualNewChatOwner()
   }
 
   // A captured target can explicitly choose the legacy profile door (null

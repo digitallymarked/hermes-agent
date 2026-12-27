@@ -112,6 +112,41 @@ export function migrateGroupComposerDraft(oldKey: string, newKey: string) {
   groupComposerDrafts.delete(oldKey)
 }
 
+type UploadToGroup = (files: File[]) => Promise<File[]> | undefined
+
+/** What was written in a new chat's message box for a group chat that is only made then. The room's own box takes it,
+ *  words and files each as soon as it can. Until then it is still where it was written. */
+interface WrittenForGroup {
+  /** Gives the files to `upload`, which answers with those that are in the room by then. */
+  giveFiles: (upload: UploadToGroup) => void
+  /** Gives the words, which are the room's from then on. */
+  giveText?: () => string
+}
+
+/** By the composer target of the room (`RoomComposerClaim`). */
+const writtenForGroups = new Map<string, WrittenForGroup>()
+
+export function handOverToGroup(group: string, written: WrittenForGroup): void {
+  writtenForGroups.set(`group-room:${group}`, { ...written })
+}
+
+/** `upload` is null while the room's gateway is not known to take files. */
+export function takeWrittenForGroup(target: string, place: (text: string) => void, upload: null | UploadToGroup): void {
+  const written = writtenForGroups.get(target)
+  const text = written?.giveText?.()
+
+  delete written?.giveText
+
+  if (text) {
+    place(text)
+  }
+
+  if (written && upload) {
+    writtenForGroups.delete(target)
+    written.giveFiles(upload)
+  }
+}
+
 /** React-style setter argument — the next value, or a function of the current. */
 export type GroupDraftSetter<T> = T | ((current: T) => T)
 
@@ -146,6 +181,8 @@ export function recordGroupMainTab(group: string, close: () => void) {
 }
 
 export function dropGroupMainTab(group: string) {
+  writtenForGroups.delete(`group-room:${group}`)
+
   if (groupChatMainTabs.delete(group)) {
     $groupMainTabsRev.set($groupMainTabsRev.get() + 1)
   }

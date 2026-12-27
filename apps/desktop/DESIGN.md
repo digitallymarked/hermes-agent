@@ -485,6 +485,26 @@ has no such list for this window. The page's search answers for both lists and i
 goes to the chat first, so Back returns to the page. The dialog that makes one sends nothing more once it is closed, and
 opens nothing: a group chat its gateway had made by then is in the list.
 
+With that list a new chat says in its own message box who it is with (`composer/draft-agent-picker.tsx`): the agent's
+avatar, 24px in a control of the row's size, between effort and the microphone. It wraps as one with Send, so it never
+pushes that out, and has a hairline rim and a faint fill, so that it reads as neither a glyph nor the brand circle. The
+name is in its tooltip and its accessible name only. The menu opens upward from its trailing edge: the default agent first,
+which its row says at the end, the chosen one checked, machines named once there are several, and an agent whose
+machine does not answer marked Offline, though it can be chosen. From 8 agents on a search field stays over the rows,
+with the caret, except after a tap, and Enter takes the first match; six rows and half of the next show before they
+scroll. Under a line stands New group chat. Escape gives the focus back to the avatar, a choice to the message box. It is
+modal, as all menus of the row but the model's are: the caret that the message box asks for late cannot close it. With one
+agent there is no avatar, nor in the popped-out and HUD windows, in a guided chat, or for a visitor who has to sign up.
+
+The choice is that chat's alone. Every other new chat, in a split too, starts with the default agent, and each pane keeps
+its own. The avatar changes at once, and the first message goes to the agent it shows or nowhere: one that cannot be
+reached keeps the chat and its words. The window goes to that agent's gateway, as the models, effort and folders on offer
+are from there, while the panes beside it stay. A chat begun in a project stays in it where the agent shares that, and
+else leaves it, and the list goes back to all projects. With the first message the avatar goes, and the header's chip
+names the agent, before the chat has an id. A group chat made from there has the words in its message box, unsent, and the
+files where its gateway takes any; a folder or a link stays in the new chat. Until that box has them they are still in the
+new chat's, and a dialog that was given up changes nothing.
+
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.

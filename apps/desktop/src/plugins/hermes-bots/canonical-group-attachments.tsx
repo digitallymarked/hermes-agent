@@ -9,7 +9,8 @@ import { ROOM_COMPOSER_AREAS } from './group-room-ui'
 export interface CanonicalGroupAttachment { attachment_id?: string; event_id?: string; kind: string; name: string; mime: string; size?: number }
 type Attachment = CanonicalGroupAttachment
 interface DownloadedAttachment extends Attachment { data_base64: string }
-export interface CanonicalGroupUploader { upload: (files: File[]) => void }
+/** Answers with the files of this call that are in the room by then. */
+export interface CanonicalGroupUploader { upload: (files: File[]) => Promise<File[]> }
 
 export async function fetchCanonicalGroupAttachment(binding: CanonicalGroupBinding, eventId: string, attachmentId: string) {
   const result = await canonicalGroupRequest<DownloadedAttachment>(binding, 'groups.attachment.download', {
@@ -58,15 +59,17 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
     return () => controller.abort()
   }, [binding.connectionId, binding.profile, binding.roomId, disabled, readOnly])
 
-  useImperativeHandle(ref, () => ({ upload: files => void upload(files) }))
+  useImperativeHandle(ref, () => ({ upload }))
 
-  async function upload(files: File[]) {
-    if (readOnly) {return}
+  async function upload(files: File[]): Promise<File[]> {
+    const taken: File[] = []
+
+    if (readOnly) {return taken}
 
     if (queued.current) {
       queued.current.push(...files)
 
-      return
+      return taken
     }
 
     const pending = [...files]
@@ -91,8 +94,13 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
       const { attachment_id, kind, name, mime, size } = result
       next = [...next, { attachment_id, kind, name, mime, size }]
       onChange?.(next)
+
+      // A room that was closed meanwhile has it no more.
+      if (!lifetime.current?.signal.aborted) {taken.push(file)}
     } } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     finally { queued.current = null; setBusy(false); onUploadingChange?.(false) }
+
+    return taken
   }
 
   async function download(attachment: Attachment) {

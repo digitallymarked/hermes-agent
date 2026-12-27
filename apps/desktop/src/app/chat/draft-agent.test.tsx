@@ -1,0 +1,762 @@
+// The agent chosen in a new chat's message box: its first message goes there and nowhere else, every other new chat starts
+// with the agent it started with before, and what is open beside it stays as it is.
+import { useStore } from '@nanostores/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { useRouteResume } from '@/app/session/hooks/use-route-resume'
+import { useSessionActions } from '@/app/session/hooks/use-session-actions'
+import type { ClientSessionState } from '@/app/types'
+import { I18nProvider } from '@/i18n'
+import { createClientSessionState } from '@/lib/chat-runtime'
+import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $inboxProject, setInboxSidebar } from '@/store/chat-inbox'
+import {
+  clearSessionDraft,
+  type ComposerAttachment,
+  freshDraftScope,
+  stashSessionDraft,
+  takeSessionDraft
+} from '@/store/composer'
+import { $defaultProfileRoute, clearProfilePick } from '@/store/default-profile'
+import { $tabsChangingAgent } from '@/store/draft-agent'
+import { $fleetRoster } from '@/store/fleet-roster'
+import { requestGatewayForAgent } from '@/store/gateway'
+import { $portalAgentProjects, armPortalProjectNewChat } from '@/store/portal-projects'
+import {
+  $activeGatewayProfile,
+  $gatewaySwapTarget,
+  $newChatProfile,
+  $newChatRoute,
+  captureNewChatSource,
+  ensureGatewayAgent,
+  newSessionInAgent,
+  resolveNewChatOwnerRoute
+} from '@/store/profile'
+import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import {
+  $currentCwd,
+  $currentReasoningEffort,
+  $gatewayState,
+  _resetSessionOwnerHintsForTests,
+  getSessionOwnerHint,
+  setActiveSessionId,
+  setConnection,
+  setCurrentCwd,
+  setCurrentCwdExplicit,
+  setCurrentFastMode,
+  setCurrentReasoningEffort,
+  setSelectedStoredSessionId,
+  setSessions
+} from '@/store/session'
+import {
+  $sessionStates,
+  $sessionTiles,
+  openSessionTile,
+  publishSessionState,
+  saveTiles,
+  type SessionTileDelegate,
+  setSessionTileDelegate
+} from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
+import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
+
+import { giveDraftTo, moveDraftTab, useDraftAgents } from './draft-agent'
+import { isUntouchedDraftTile } from './reuse-draft-tab'
+import { SessionTilePane, startTileBackendIdentityGuard } from './session-tile'
+import { newSessionSplitTarget, startSimplifiedAgentSession } from './sidebar/simplified-new-session-model'
+
+/** The gateway the window is on, and one that does not answer. */
+const wire = vi.hoisted(() => ({ away: '', connectionId: 'local' as null | string }))
+
+vi.mock('@/store/gateway', async original => ({
+  ...(await original<Record<string, unknown>>()),
+  activeGatewayConnectionId: () => wire.connectionId,
+  ensureGatewayForAgent: vi.fn(async (connectionId: string) => {
+    if (connectionId === wire.away) {
+      return false
+    }
+
+    wire.connectionId = connectionId
+
+    return true
+  }),
+  requestGatewayForAgent: vi.fn(),
+  retainGatewayForAgent: vi.fn(async () => () => undefined),
+  retainGatewayForSessionTurn: vi.fn(async () => () => undefined)
+}))
+vi.mock('@/components/assistant-ui/thread', () => ({ Thread: () => null }))
+
+const HERMES = { connectionId: 'local', profile: 'default' }
+const ATLAS = { connectionId: 'local', profile: 'atlas' }
+const STUDIO_ATLAS = { connectionId: 'studio', profile: 'atlas' }
+
+const requestGateway = vi.fn()
+
+function publish(runtimeId: string, patch: Partial<ClientSessionState>): ClientSessionState {
+  const state = { ...($sessionStates.get()[runtimeId] ?? createClientSessionState()), ...patch }
+
+  publishSessionState(runtimeId, state)
+
+  return state
+}
+
+function mountActions() {
+  const ref = <T,>(current: T) => ({ current })
+
+  return renderHook(() => {
+    const actions = useSessionActions({
+      activeSessionId: null,
+      activeSessionIdRef: ref<string | null>(null),
+      busyRef: ref(false),
+      creatingSessionRef: ref(false),
+      ensureSessionState: (runtimeId, storedSessionId) => publish(runtimeId, { storedSessionId }),
+      getRouteToken: () => 'route',
+      getRoutedStoredSessionId: () => null,
+      navigate: vi.fn(),
+      requestGateway,
+      resetViewSync: vi.fn(),
+      routedSessionId: null,
+      runtimeIdByStoredSessionIdRef: ref(new Map()),
+      selectedStoredSessionId: null,
+      selectedStoredSessionIdRef: ref<string | null>(null),
+      sessionStateByRuntimeIdRef: ref(new Map()),
+      syncSessionStateToView: vi.fn(),
+      updateSessionState: (runtimeId, _update, storedSessionId) => publish(runtimeId, { storedSessionId })
+    })
+
+    useDraftAgents(actions.openNewSessionTile)
+
+    return actions
+  }).result
+}
+
+/** Which agent on which gateway each chat was made with, and what was asked for. */
+const creates = () =>
+  vi
+    .mocked(requestGatewayForAgent)
+    .mock.calls.filter(([, , method]) => method === 'session.create')
+    .map(([connectionId, profile, , params]) => ({ connectionId, params, profile }))
+
+const windowIsWith = () => ({ connectionId: wire.connectionId, profile: $activeGatewayProfile.get() })
+
+/** Whatever the window is on its way to, it is there. */
+const arrived = () => act(() => vi.waitFor(() => expect($gatewaySwapTarget.get()).toBeNull()))
+
+const choose = async (agent: typeof HERMES) => {
+  act(() => giveDraftTo(agent))
+  await arrived()
+}
+
+beforeEach(async () => {
+  let made = 0
+
+  requestGateway.mockReset()
+  vi.mocked(requestGatewayForAgent).mockReset()
+  vi.mocked(requestGatewayForAgent).mockImplementation(async (_connectionId, _profile, method, params) => {
+    if (method !== 'session.create') {
+      return { admission_id: params?.submission_id, status: 'started' } as never
+    }
+
+    made += 1
+
+    return { info: {}, session_id: `runtime-${made}`, stored_session_id: `stored-${made}` } as never
+  })
+  _resetSessionOwnerHintsForTests()
+  wire.away = ''
+  wire.connectionId = 'local'
+  $shellChoice.set(true)
+  setInboxSidebar(true)
+  $activeGatewayProfile.set('default')
+  $projectScope.set(ALL_PROJECTS)
+  window.hermesDesktop = { getConnectionFor: async (agent: object) => ({ ...agent, mode: 'remote' }) } as never
+  setConnection({ connectionId: 'local', mode: 'local' } as never)
+  setCurrentReasoningEffort('')
+  setCurrentFastMode(false)
+  startSimplifiedAgentSession(HERMES)
+  await arrived()
+})
+
+afterEach(() => {
+  cleanup()
+  setSelectedStoredSessionId(null)
+  setActiveSessionId(null)
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  captureNewChatSource(null)
+  $defaultProfileRoute.set(null)
+  clearProfilePick()
+
+  for (const profile of ['scout', 'default']) {
+    $activeGatewayProfile.set(profile)
+    saveTiles([])
+  }
+
+  $sessionStates.set({})
+  setConnection(null)
+  setSessions([])
+  $shellChoice.set(null)
+  Reflect.deleteProperty(window, 'hermesDesktop')
+})
+
+describe('the first message of a new chat', () => {
+  it('goes to the agent chosen for it, on the gateway it was chosen on', async () => {
+    const actions = mountActions()
+
+    await choose(STUDIO_ATLAS)
+    await act(() => actions.current.createBackendSessionForSend('Map a two-day hike.'))
+
+    expect(creates()).toMatchObject([{ ...STUDIO_ATLAS, params: { profile: 'atlas' } }])
+    expect(getSessionOwnerHint('stored-1')).toMatchObject(STUDIO_ATLAS)
+  })
+
+  it('tells two agents of one name apart by their machine', async () => {
+    const actions = mountActions()
+
+    await choose(STUDIO_ATLAS)
+    await choose(ATLAS)
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(creates()).toMatchObject([ATLAS])
+  })
+
+  it('goes nowhere when that agent cannot be reached', async () => {
+    const actions = mountActions()
+
+    wire.away = 'studio'
+    vi.mocked(requestGatewayForAgent).mockRejectedValue(new Error('studio is away'))
+    await choose(STUDIO_ATLAS)
+
+    await act(() => expect(actions.current.createBackendSessionForSend()).rejects.toThrow('studio is away'))
+    expect(creates()).toMatchObject([STUDIO_ATLAS])
+    expect(resolveNewChatOwnerRoute()).toMatchObject(STUDIO_ATLAS)
+  })
+
+  it.each([
+    ['before the window is with the chosen one', () => act(() => giveDraftTo(STUDIO_ATLAS))],
+    ['as soon as it is', () => choose(STUDIO_ATLAS)]
+  ])('takes no setting of the agent before along, sent %s', async (_when, chosen) => {
+    const actions = mountActions()
+
+    setCurrentReasoningEffort('high')
+    setCurrentFastMode(true)
+    await chosen()
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(creates()[0].params).not.toHaveProperty('reasoning_effort')
+    expect(creates()[0].params).not.toMatchObject({ fast: true })
+  })
+
+  it('takes the effort set for its own agent along', async () => {
+    const actions = mountActions()
+
+    await choose(STUDIO_ATLAS)
+    setCurrentReasoningEffort('high')
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(creates()[0].params).toMatchObject({ fast: false, reasoning_effort: 'high' })
+  })
+
+  it('takes them along as before while the sidebar is by agent', async () => {
+    const actions = mountActions()
+
+    setInboxSidebar(false)
+    setCurrentReasoningEffort('high')
+    newSessionInAgent(STUDIO_ATLAS)
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(creates()[0].params).toMatchObject({ fast: false, reasoning_effort: 'high' })
+  })
+})
+
+describe('what its box offers', () => {
+  it('is that of the chosen agent, whose gateway the window goes to', async () => {
+    mountActions()
+    await choose(STUDIO_ATLAS)
+
+    expect(windowIsWith()).toEqual(STUDIO_ATLAS)
+  })
+
+  it('is so again after a look at another chat', async () => {
+    mountActions()
+    await choose(STUDIO_ATLAS)
+
+    act(() => setSelectedStoredSessionId('with-hermes'))
+    await act(() => ensureGatewayAgent('local', 'default'))
+    expect(windowIsWith()).toEqual(HERMES)
+
+    act(() => setSelectedStoredSessionId(null))
+    await arrived()
+    expect(windowIsWith()).toEqual(STUDIO_ATLAS)
+  })
+
+  it('stays what the open chat has when that is opened before the agent answers', async () => {
+    mountActions()
+    act(() => giveDraftTo(STUDIO_ATLAS))
+    act(() => setSelectedStoredSessionId('with-hermes'))
+    await arrived()
+
+    expect(windowIsWith()).toEqual(HERMES)
+  })
+})
+
+describe('the new chats after it', () => {
+  it('start with the usual agent', async () => {
+    const actions = mountActions()
+
+    await choose(STUDIO_ATLAS)
+    act(() => actions.current.startFreshSessionDraft())
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(creates()).toMatchObject([HERMES])
+  })
+
+  it('start with the usual agent once the draft is a chat of its own', async () => {
+    const actions = mountActions()
+
+    await choose(STUDIO_ATLAS)
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(resolveNewChatOwnerRoute()).toMatchObject(HERMES)
+  })
+
+  it('start with the usual agent after a launch too, when no new chat has named one yet', async () => {
+    const actions = mountActions()
+
+    $newChatRoute.set(null)
+    $newChatProfile.set(null)
+    captureNewChatSource(null)
+    await choose(STUDIO_ATLAS)
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(resolveNewChatOwnerRoute()).toMatchObject(HERMES)
+  })
+
+  it('start with the usual agent in a tab beside it, while it is still unsent', async () => {
+    const actions = mountActions()
+
+    await choose(STUDIO_ATLAS)
+    await act(() => actions.current.openNewSessionTile('center'))
+
+    expect(creates()).toMatchObject([HERMES])
+    // The draft keeps its own.
+    expect(resolveNewChatOwnerRoute()).toMatchObject(STUDIO_ATLAS)
+  })
+
+  it('start with the usual agent from Quick Entry, while it is still unsent', async () => {
+    const actions = mountActions()
+
+    requestGateway.mockResolvedValue({ info: {}, session_id: 'runtime-q', stored_session_id: 'stored-q' })
+    await choose(STUDIO_ATLAS)
+    await act(async () => void (await actions.current.submitTextToNewSession('What is the weather?')))
+
+    expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'default' }))
+  })
+
+  it('leave the saved default alone', async () => {
+    const saved = { connectionId: 'local', profile: 'default' }
+
+    $defaultProfileRoute.set(saved)
+    await choose(STUDIO_ATLAS)
+
+    expect($defaultProfileRoute.get()).toBe(saved)
+  })
+
+  it('leave the draft its agent when it is only left for another chat', async () => {
+    const draft = freshDraftScope()
+
+    await choose(STUDIO_ATLAS)
+    act(() => setSelectedStoredSessionId('another-chat'))
+    act(() => setSelectedStoredSessionId(null))
+    await arrived()
+
+    expect(freshDraftScope()).toBe(draft)
+    expect(resolveNewChatOwnerRoute()).toMatchObject(STUDIO_ATLAS)
+  })
+})
+
+describe('started in a project', () => {
+  /** With Hermes, which shares the project with Atlas on this machine. */
+  async function startInProject() {
+    const actions = mountActions()
+    const project = { agents: ['default', 'atlas'], backend: true, createdAt: 1, id: 'p-hike', name: 'Hike' }
+
+    $portalAgentProjects.set(
+      Object.fromEntries(
+        [HERMES, ATLAS].map(owner => [agentSidebarKey(owner), { projects: [project], sessionProject: {} }])
+      )
+    )
+    $inboxProject.set({ owner: HERMES, projectId: 'p-hike' })
+    armPortalProjectNewChat(HERMES, 'p-hike', [], null, { backend: true })
+    act(() => startSimplifiedAgentSession(HERMES, { preservePendingProject: true }))
+    act(() => actions.current.startFreshSessionDraft({ rotateFreshDraftKey: false, workspaceTarget: '/work/hike' }))
+    await arrived()
+
+    return actions
+  }
+
+  afterEach(() => {
+    $portalAgentProjects.set({})
+    $inboxProject.set(null)
+  })
+
+  it('stays in it with an agent that shares it', async () => {
+    const actions = await startInProject()
+
+    await choose(ATLAS)
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(creates()).toMatchObject([{ ...ATLAS, params: { cwd: '/work/hike', project_id: 'p-hike' } }])
+    expect($inboxProject.get()).toMatchObject({ projectId: 'p-hike' })
+  })
+
+  it('leaves it with one that does not, and its row stays in the list', async () => {
+    const actions = await startInProject()
+
+    await choose(STUDIO_ATLAS)
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(creates()).toMatchObject([STUDIO_ATLAS])
+    expect(creates()[0].params).not.toHaveProperty('project_id')
+    expect(creates()[0].params).not.toHaveProperty('cwd')
+    expect($inboxProject.get()).toBeNull()
+  })
+})
+
+describe('in the web app, whose address names the usual agent', () => {
+  const STUDIO_HERMES = { connectionId: 'studio', profile: 'default' }
+
+  beforeEach(() => void (window.document.documentElement.dataset.hermesDesktopHost = 'browser'))
+
+  afterEach(() => {
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    window.history.replaceState(null, '', '/')
+  })
+
+  /** A new chat with the usual agent, at its address. */
+  async function mountRoute(usual: typeof HERMES, address: string) {
+    const ref = <T,>(current: T) => ({ current })
+
+    act(() => startSimplifiedAgentSession(usual))
+    window.history.replaceState(null, '', address)
+
+    const route = renderHook(
+      (props: { gatewayState: string }) =>
+        useRouteResume({
+          activeSessionId: null,
+          activeSessionIdRef: ref<string | null>(null),
+          creatingSessionRef: ref(false),
+          currentView: 'chat',
+          freshDraftReady: true,
+          locationPathname: '/',
+          locationSearch: address.split('#/')[1],
+          resumeExhaustedSessionId: null,
+          resumeFailedSessionId: null,
+          resumeSession: vi.fn(),
+          routedSessionId: null,
+          runtimeIdByStoredSessionIdRef: ref(new Map()),
+          selectedStoredSessionId: null,
+          selectedStoredSessionIdRef: ref<string | null>(null),
+          sessionResumeRequest: null,
+          startFreshSessionDraft: vi.fn(),
+          ...props
+        }),
+      { initialProps: { gatewayState: 'open' } }
+    )
+
+    await arrived()
+
+    return route
+  }
+
+  const back = () => act(() => void window.dispatchEvent(new PopStateEvent('popstate')))
+
+  it('keeps the chosen one as Back returns to it', async () => {
+    await mountRoute(HERMES, '/?profile=default#/')
+    await choose(STUDIO_ATLAS)
+    back()
+    await arrived()
+
+    expect(resolveNewChatOwnerRoute()).toMatchObject(STUDIO_ATLAS)
+    expect(windowIsWith()).toEqual(STUDIO_ATLAS)
+  })
+
+  it('keeps the chosen one as the gateway comes back', async () => {
+    const route = await mountRoute(STUDIO_HERMES, '/#/?connection=studio&profile=default')
+
+    await choose(ATLAS)
+    act(() => route.rerender({ gatewayState: 'connecting' }))
+    act(() => route.rerender({ gatewayState: 'open' }))
+    await arrived()
+
+    expect(resolveNewChatOwnerRoute()).toMatchObject(ATLAS)
+    expect(windowIsWith()).toEqual(ATLAS)
+  })
+
+  it('gives way to an address that names a third', async () => {
+    await mountRoute(HERMES, '/?profile=default#/')
+    await choose(STUDIO_ATLAS)
+    window.history.replaceState(null, '', '/?profile=scout#/')
+    back()
+    await arrived()
+
+    expect(resolveNewChatOwnerRoute()).toMatchObject({ connectionId: 'local', profile: 'scout' })
+  })
+})
+
+describe('with another chat beside it', () => {
+  const FILE: ComposerAttachment = { id: 'file:/route.gpx', kind: 'file', label: 'route.gpx', path: '/route.gpx' }
+  const tabs = () =>
+    $sessionTiles
+      .get()
+      .map(({ dir, error, ownerRoute, storedSessionId }) => [storedSessionId, dir, error ?? ownerRoute])
+
+  /** An unsent chat with Hermes in a pane to the right, with something typed in it. */
+  async function openDraftBeside() {
+    const actions = mountActions()
+
+    await act(() => actions.current.openNewSessionTile('right', { listed: false, ...newSessionSplitTarget(HERMES) }))
+    stashSessionDraft('stored-1', 'Map a two-day hike.', [FILE])
+
+    return actions
+  }
+
+  let stopGuard: () => void
+
+  // As the app does from its start: it takes a tab of another machine than the window's for a stale one.
+  beforeEach(() => void (stopGuard = startTileBackendIdentityGuard()))
+  afterEach(() => stopGuard())
+
+  const openBeside = (chat: string, ownerRoute: typeof HERMES) =>
+    act(() => openSessionTile(chat, 'right', undefined, undefined, { ownerRoute, workspaceMode: 'sessions' }))
+
+  it('leaves that where it is', async () => {
+    const actions = mountActions()
+
+    openBeside('with-hermes', HERMES)
+    await choose(STUDIO_ATLAS)
+    expect(tabs()).toEqual([['with-hermes', 'right', HERMES]])
+
+    await act(() => actions.current.createBackendSessionForSend())
+    act(() => setSelectedStoredSessionId('stored-1'))
+    // A reconnect says again which machine the window is on.
+    act(() => setConnection(connection => ({ ...connection! })))
+    expect(tabs()).toEqual([['with-hermes', 'right', HERMES]])
+  })
+
+  it('shows each agent its own again once the window goes to one for a chat of its', async () => {
+    mountActions()
+    openBeside('with-hermes', HERMES)
+    await act(() => ensureGatewayAgent('local', 'scout'))
+    openBeside('with-scout', { connectionId: 'local', profile: 'scout' })
+    await act(() => ensureGatewayAgent('local', 'default'))
+    await choose(STUDIO_ATLAS)
+    expect(tabs()).toEqual([['with-hermes', 'right', HERMES]])
+
+    act(() => setSelectedStoredSessionId('another-with-scout'))
+    await act(() => ensureGatewayAgent('local', 'scout'))
+    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['with-scout'])
+  })
+
+  it('gives each of two new chats an agent of its own', async () => {
+    const actions = await openDraftBeside()
+
+    await act(() => moveDraftTab('stored-1', STUDIO_ATLAS))
+
+    // The window is main's: the chat in the pane has its own gateway.
+    expect(windowIsWith()).toEqual(HERMES)
+    expect(resolveNewChatOwnerRoute()).toMatchObject(HERMES)
+
+    await choose(ATLAS)
+    await act(() => actions.current.createBackendSessionForSend())
+
+    expect(creates()).toMatchObject([HERMES, STUDIO_ATLAS, ATLAS])
+    expect(tabs()).toEqual([['stored-2', 'right', STUDIO_ATLAS]])
+  })
+
+  it('takes what is typed and attached in a pane along to its new agent', async () => {
+    await openDraftBeside()
+    await act(() => moveDraftTab('stored-1', STUDIO_ATLAS))
+
+    expect(takeSessionDraft('stored-2')).toMatchObject({ attachments: [FILE], text: 'Map a two-day hike.' })
+    expect(takeSessionDraft('stored-1')).toEqual({ attachments: [], text: '' })
+  })
+
+  it.each([
+    ['is with its new agent', { info: { cwd: '/home/atlas' }, session_id: 'runtime-2', stored_session_id: 'stored-2' }],
+    ['could not be', { session_id: 'runtime-2' }]
+  ])('keeps the folder picked for the new chat in main when the pane %s', async (_how, created) => {
+    const actions = await openDraftBeside()
+
+    setCurrentCwd('/work/hermes')
+    setCurrentCwdExplicit(true)
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce(created as never)
+    await act(() => moveDraftTab('stored-1', STUDIO_ATLAS))
+    expect($currentCwd.get()).toBe('/work/hermes')
+
+    await act(() => actions.current.createBackendSessionForSend())
+    expect(creates().at(-1)).toMatchObject({ ...HERMES, params: { cwd: '/work/hermes', cwd_explicit: true } })
+  })
+
+  it('is not what the next new chat opens, blank as it is', async () => {
+    const standsInForNewChat = () => $sessionTiles.get().filter(isUntouchedDraftTile).length
+
+    await openDraftBeside()
+    clearSessionDraft('stored-1')
+    expect(standsInForNewChat()).toBe(1)
+
+    await act(() => moveDraftTab('stored-1', STUDIO_ATLAS))
+    expect(standsInForNewChat()).toBe(0)
+  })
+
+  it('leaves the pane as it is when its new agent cannot be reached', async () => {
+    await openDraftBeside()
+    vi.mocked(requestGatewayForAgent).mockRejectedValue(new Error('studio is away'))
+    await act(() => moveDraftTab('stored-1', STUDIO_ATLAS))
+
+    expect(tabs()).toEqual([['stored-1', 'right', HERMES]])
+    expect(takeSessionDraft('stored-1')).toMatchObject({ attachments: [FILE], text: 'Map a two-day hike.' })
+  })
+
+  it.each([
+    ['was closed', () => saveTiles([]), []],
+    ['has its first message', () => void publish('runtime-1', { busy: true }), [['stored-1', 'right', HERMES]]]
+  ])('opens nothing in the place of a pane that %s before the new agent answered', async (_what, happens, left) => {
+    await openDraftBeside()
+
+    let answer: (created: unknown) => void = () => undefined
+
+    vi.mocked(requestGatewayForAgent).mockReturnValueOnce(new Promise(resolve => (answer = resolve)) as never)
+    const moved = moveDraftTab('stored-1', STUDIO_ATLAS)
+
+    expect($tabsChangingAgent.get()).toEqual({ 'stored-1': STUDIO_ATLAS })
+    await act(async () => happens())
+    answer({ info: {}, session_id: 'runtime-2', stored_session_id: 'stored-2' })
+    await act(() => moved)
+
+    expect($tabsChangingAgent.get()).toEqual({})
+    expect(tabs()).toEqual(left)
+    expect(takeSessionDraft('stored-1')).toMatchObject({ text: 'Map a two-day hike.' })
+  })
+
+  describe('and its message box', () => {
+    const avatars = () => screen.queryAllByRole('button', { name: /^New chat in: / })
+    const agents = () => avatars().map(avatar => avatar.getAttribute('aria-label')?.replace('New chat in: ', ''))
+    const box = () => window.document.querySelector<HTMLElement>('[data-slot="composer-rich-input"]')!
+    const enter = () => fireEvent.keyDown(box(), { key: 'Enter' })
+
+    const sent = () =>
+      vi
+        .mocked(requestGatewayForAgent)
+        .mock.calls.filter(([, , method]) => method === 'prompt.submit')
+        .map(([connectionId, profile, , params]) => ({ connectionId, profile, text: params?.text }))
+
+    const chooseStudioAtlas = (pane: number) => {
+      fireEvent.pointerDown(avatars()[pane], { button: 0, ctrlKey: false })
+      fireEvent.click(screen.getByRole('menuitemradio', { name: /^Atlas.*Studio/ }))
+    }
+
+    /** Every pane there is, as the app draws it. */
+    const Panes = () =>
+      useStore($sessionTiles).map(({ storedSessionId }) => (
+        <SessionTilePane key={storedSessionId} storedSessionId={storedSessionId} />
+      ))
+
+    const showPanes = () =>
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <MemoryRouter>
+              <Panes />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </I18nProvider>
+      )
+
+    beforeEach(() => {
+      stubMenuDomApis()
+      stubResizeObserver()
+      $gatewayState.set('open')
+      setSessionTileDelegate({
+        updateSession: (runtimeId: string, update: (state: ClientSessionState) => ClientSessionState) =>
+          publish(runtimeId, update($sessionStates.get()[runtimeId]))
+      } as unknown as SessionTileDelegate)
+      $fleetRoster.set({
+        agents: [HERMES, ATLAS, STUDIO_ATLAS].map(({ connectionId, profile }) => ({
+          connectionId,
+          connectionKind: connectionId === 'local' ? 'local' : 'ssh',
+          connectionLabel: connectionId === 'local' ? 'This device' : 'Studio',
+          profile,
+          profileMetadata: { display_name: profile === 'atlas' ? 'Atlas' : 'Hermes' }
+        })),
+        primaryConnectionId: 'local',
+        sources: []
+      } as never)
+    })
+
+    afterEach(() => {
+      cleanup()
+      $fleetRoster.set(null)
+      setSessionTileDelegate(null as never)
+      $gatewayState.set('idle')
+    })
+
+    it('has the chosen agent at once, and sends nothing until the chat is with that one', async () => {
+      await openDraftBeside()
+
+      let arrives: () => void = () => undefined
+      const underway = new Promise<void>(resolve => (arrives = resolve))
+      const answer = vi.mocked(requestGatewayForAgent).getMockImplementation()!
+
+      vi.mocked(requestGatewayForAgent).mockImplementation(async (...asked) => {
+        if (asked[2] === 'session.create') {
+          await underway
+        }
+
+        return answer(...asked)
+      })
+      clearSessionDraft('stored-1')
+      stashSessionDraft('stored-1', 'Map a two-day hike.', [])
+      showPanes()
+      expect(agents()).toEqual(['Hermes · This device'])
+
+      chooseStudioAtlas(0)
+      expect(agents()).toEqual(['Atlas · Studio'])
+      enter()
+      expect(box().textContent).toBe('Map a two-day hike.')
+
+      await act(async () => arrives())
+      await waitFor(() => expect(tabs()).toEqual([['stored-2', 'right', STUDIO_ATLAS]]))
+      expect(agents()).toEqual(['Atlas · Studio'])
+      expect(box().textContent).toBe('Map a two-day hike.')
+      expect(sent()).toEqual([])
+
+      enter()
+      await waitFor(() => expect(sent()).toEqual([{ ...STUDIO_ATLAS, text: 'Map a two-day hike.' }]))
+      expect(agents()).toEqual([])
+      expect(screen.getByTestId('chat-agent-chip').textContent).toBe('Atlas')
+    })
+
+    it('is as it was in every other pane', async () => {
+      const actions = await openDraftBeside()
+
+      await act(() => actions.current.openNewSessionTile('right', { listed: false, ...newSessionSplitTarget(ATLAS) }))
+      showPanes()
+      expect(agents()).toEqual(['Hermes · This device', 'Atlas · This device'])
+
+      chooseStudioAtlas(0)
+      await waitFor(() => expect(tabs()[0]).toEqual(['stored-3', 'right', STUDIO_ATLAS]))
+      expect(agents()).toEqual(['Atlas · Studio', 'Atlas · This device'])
+    })
+  })
+})
+
+it('drops the effort of the agent before as the window arrives, until its own is read', async () => {
+  mountActions()
+  setCurrentReasoningEffort('high')
+  await choose(STUDIO_ATLAS)
+
+  expect($currentReasoningEffort.get()).toBe('')
+})

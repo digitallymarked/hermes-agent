@@ -2,6 +2,7 @@ import { defaultNewSessionTarget } from '@/app/session/new-session-route'
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
+import { tabsGivenAgent } from '@/store/draft-agent'
 import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import {
   $activeGatewayProfile,
@@ -104,6 +105,7 @@ export function isUntouchedDraftTile(tile: SessionTile): boolean {
     Boolean(state) &&
     state.messages.length === 0 &&
     !state.busy &&
+    !tabsGivenAgent.has(tile.storedSessionId) &&
     ownedByDefault(getSessionOwnerHints(tile.storedSessionId), tile.ownerProfile || 'default') &&
     inNewChatProject(
       draftTabFolder(tile.runtimeId) ?? state.cwd ?? '',

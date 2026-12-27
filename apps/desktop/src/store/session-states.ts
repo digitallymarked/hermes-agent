@@ -48,6 +48,7 @@ import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } f
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from './desktop-metrics'
+import { keepsPanes } from './draft-agent'
 import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
 import { primaryConnectionForProfile } from './gateway-shared-route'
@@ -1351,7 +1352,7 @@ if (!isSecondaryWindow() && !isBrowserWindow()) {
   const restoreVisibleTiles = () => {
     const nextScope = tileScopeKey()
 
-    if (nextScope === visibleTileScope) {
+    if (keepsPanes(nextScope) || nextScope === visibleTileScope) {
       return
     }
 

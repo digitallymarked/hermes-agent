@@ -2,6 +2,7 @@ import { type ComposerFeature, type ComposerInsertMode, OVERLAY_SURFACE_SELECTOR
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef } from 'react'
 
 import { focusComposerEnd } from './group-chat-parts'
+import { takeWrittenForGroup } from './group-panes'
 
 /** Text into the room's plain-text draft the way the chat composer places it: a block on its
  *  own line, inline after a space, a prefix in front. */
@@ -31,7 +32,7 @@ interface RoomComposerClaim {
   setDraft: Dispatch<SetStateAction<string>>
   target: string
   /** Image pastes go through the room's upload when the room offers uploads. */
-  upload: (files: File[]) => void
+  upload: (files: File[]) => Promise<File[]> | undefined
   uploads: boolean
 }
 
@@ -104,6 +105,12 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
       focusComposerEnd(composer)
     }
   }, [composer, locked, setDraft])
+
+  useEffect(() => {
+    if (!locked) {
+      takeWrittenForGroup(room.target, text => place(text, 'block'), uploads ? upload : null)
+    }
+  })
 
   const settle = (text: string): boolean => {
     if (lockedNow.current) {

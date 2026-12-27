@@ -1240,7 +1240,7 @@ export function selectProfile(name: string): void {
   })
 }
 
-function createPickActivationGuard(intent: number): {
+export function createPickActivationGuard(intent: number): {
   beforeActivate: () => boolean
   dispose: () => void
   signal: AbortSignal

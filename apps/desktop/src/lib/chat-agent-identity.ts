@@ -124,14 +124,11 @@ export function resolveChatAgent(input: {
   sessions: readonly SessionInfo[]
   profiles: readonly ProfileInfo[]
   roster: DesktopAgentRoster | null | undefined
+  /** Whose a chat with no id yet is: its first message is on its way. */
+  unsent?: Pick<SessionInfo, 'connection_id' | 'profile'>
 }): ChatAgentIdentity | null {
-  const { activeConnectionId = null, profiles, roster, sessionId, sessions } = input
-
-  if (!sessionId) {
-    return null
-  }
-
-  const row = sessions.find(session => sessionMatchesStoredId(session, sessionId))
+  const { activeConnectionId = null, profiles, roster, sessionId, sessions, unsent } = input
+  const row = sessionId ? sessions.find(session => sessionMatchesStoredId(session, sessionId)) : unsent
 
   if (!row) {
     return null

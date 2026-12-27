@@ -168,7 +168,7 @@ function keepSessionTab({ runtimeId, storedSessionId }: SessionTile) {
 
 // Keep the old slot's persisted dock (not its owner or runtime), including
 // other splits docked against it. Switching chats is not a closed-tab entry.
-function replaceSessionSlot(tiles: SessionTile[], previous: SessionTile, next: SessionTile) {
+export function replaceSessionSlot(tiles: SessionTile[], previous: SessionTile, next: SessionTile) {
   const pane = `${TILE_PANE_PREFIX}${previous.storedSessionId}`
   const replacement = `${TILE_PANE_PREFIX}${next.storedSessionId}`
   saveTiles(
