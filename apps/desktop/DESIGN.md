@@ -444,10 +444,12 @@ the count's words, never its number, end in an ellipsis. Settle and Reopen take 
 as its own row had it: one in which something was said since, or that was archived, or left the project the list is
 narrowed to, stays as it is, and the notice counts it. A change of its settings, or opening it, says nothing in it.
 Undo takes back that one settle or reopen, and nothing that came after it. There is one Undo at a time, the last
-action's. What an action says comes in front at once, or, if a newer one has a notice up that goes by itself (an Undo, or
-that chats were left alone), right after that: a slow gateway can answer one after the next. It takes the card in front in
-place, as the stack would keep that one there. What failed goes on behind it until it is closed, without its Undo, and an
-Undo still on offer is there again for its rest.
+action's, and no older one comes after it. A slow gateway can answer an action when the next one has had its say: that it
+went through is not said then, as its chats have left the list, and what it could not do or left alone is said at once,
+or right after the newer notice if that goes by itself (an Undo, or that chats were left alone). New words take the card
+in front in place, as the stack would keep that one there. What failed goes on behind them until it is closed, without its
+Undo, and an Undo still on offer is there again for its rest. That a chat was left as it was is not said any more once it
+was settled or reopened since.
 
 That list narrows to one project at a time. The Filters menu gives it one line, the first, which ends in the
 project's name or All, so the menu is as tall and as wide with 240 projects as with one; the projects are in

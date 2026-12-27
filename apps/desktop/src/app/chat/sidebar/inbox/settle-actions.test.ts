@@ -72,7 +72,7 @@ let server = settleBackend(() => NOW)
 /** Chats whose settle or reopen a gateway fails to save. */
 let refused: string[] = []
 /** What a gateway waits for before it answers a settle or a reopen of this chat. */
-let saving: (id: string) => Promise<unknown> = async () => {}
+let saving: (id: string) => Promise<unknown> | undefined = () => undefined
 
 const asListed = (row: Chat): Chat => {
   const { archived, pinned, said, settledAt, settleRevision } = server.chat(row.id)
@@ -122,7 +122,7 @@ beforeEach(() => {
   chats = [desktopChat, telegramChat]
   server = settleBackend(() => Date.now() / 1000)
   refused = []
-  saving = async () => {}
+  saving = () => undefined
   $sessions.set([])
   $messagingSessions.set([])
   $portalProjectSessions.set({})
@@ -179,7 +179,7 @@ it('a batch under way when the gateway is switched in Settings has nothing more 
 
 it('what waits for the Undo of a newer action has nothing more to say once the gateway is switched in Settings', async () => {
   const answer = deferred<void>()
-  saving = id => (id === telegramChat.id ? answer.promise : Promise.resolve())
+  saving = id => (id === telegramChat.id ? answer.promise : undefined)
   refused = [telegramChat.id]
   const failing = settleChat(telegramChat, copy)
   await settleChat(desktopChat, copy)
@@ -512,6 +512,8 @@ describe('on screen, where the stack shows the one card in front', () => {
   }
 
   const later = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  /** A click where the Undo of the card in front is, if it has one. */
+  const undo = () => act(async () => void (card() && within(card()!).queryByText('Undo')?.click()))
   const failed = '1 could not be settled. Try again.'
 
   const SAYS = {
@@ -521,9 +523,13 @@ describe('on screen, where the stack shows the one card in front', () => {
   }
 
   /** Begin to settle these chats. What comes of it is known once the gateway answers. */
-  const begin = (rows: Chat[], outcome: keyof typeof SAYS) => {
-    const [answer, others] = [deferred<void>(), saving]
-    saving = id => (ids(rows).includes(id) ? answer.promise : others(id))
+  const begin = (
+    rows: Chat[],
+    outcome: keyof typeof SAYS,
+    does: (rows: Chat[]) => Promise<unknown> = chosen => settleChats(chosen, copy)
+  ) => {
+    const [answer, before, asked] = [deferred<void>(), saving, new Set(ids(rows))]
+    saving = id => before(id) ?? (asked.delete(id) ? answer.promise : undefined)
 
     if (outcome === 'fails') {
       refused.push(...ids(rows))
@@ -531,7 +537,7 @@ describe('on screen, where the stack shows the one card in front', () => {
       rows.forEach(row => server.change(row.id, { said: 1 }))
     }
 
-    const acting = settleChats(rows, copy)
+    const acting = does(rows)
 
     const answered = () =>
       act(async () => {
@@ -571,10 +577,10 @@ describe('on screen, where the stack shows the one card in front', () => {
 
   afterEach(cleanup)
 
-  it('the Undo of the next action is in front of what failed before it, which is there again after it', async () => {
-    refused = ['b']
-    await act(() => settleChats(picked.slice(0, 2), copy))
-    expect(front()).toEqual({ says: `Settled 1 chat. ${failed}`, undo: true })
+  it('the Undo of the next action is in front of what failed before it, and what is left of that is there again after it', async () => {
+    refused = ['b', 'c']
+    await act(() => settleChats(picked, copy))
+    expect(front()).toEqual({ says: 'Settled 1 chat. 2 could not be settled. Try again.', undo: true })
 
     refused = []
     await act(() => settleChats([picked[1]], copy))
@@ -582,6 +588,139 @@ describe('on screen, where the stack shows the one card in front', () => {
 
     await later(8_000)
     expect(front()).toEqual({ says: `Settled 1 chat. ${failed}`, undo: false })
+  })
+
+  it.each([
+    { does: settleChats, done: 'Settled 1 chat.', not: failed },
+    { does: reopenPicked, done: 'Reopened 1 chat.', not: '1 could not be reopened. Try again.' }
+  ])('$not is not said again once a second try went through', async ({ does, done, not }) => {
+    refused = ['a']
+    server.change('a', { settledAt: does === reopenPicked ? NOW - 60 : null })
+    const [row] = listed()
+    await act(async () => void (await does([row], copy)))
+    expect(front()).toEqual({ says: not, undo: false })
+
+    refused = []
+    await act(async () => void (await does([row], copy)))
+    expect(await inFront()).toEqual([{ says: done, undo: true }])
+  })
+
+  it.each([
+    { meanwhile: () => act(() => settleChats([picked[0]], copy)), says: ['Settled 1 chat.'], what: 'a second try' },
+    {
+      meanwhile: async () => {
+        await act(() => settleChats([picked[0]], copy))
+        await undo()
+      },
+      says: [],
+      what: 'a second try that was taken back'
+    },
+    {
+      meanwhile: async () => {
+        server.change('a', { settledAt: NOW })
+        act(() => $settledSessions.set(listed()))
+      },
+      says: ['Settled 2 chats.'],
+      what: 'another window'
+    }
+  ])(
+    'what failed late is not said at all where $what settled the chat before its turn',
+    async ({ meanwhile, says }) => {
+      const older = begin(picked.slice(0, 1), 'fails')
+      const newer = begin(picked.slice(1), 'settles')
+      await newer.answered()
+      await older.answered()
+
+      refused = []
+      await meanwhile()
+      expect((await inFront()).map(shown => shown.says)).toEqual(says)
+    }
+  )
+
+  it('what failed on a gateway that is not the active one by then is said, though that has settled a chat of the same id', async () => {
+    setApiRequestConnection('laptop')
+    const older = begin(picked.slice(0, 1), 'fails')
+    const newer = begin(picked.slice(1), 'settles')
+    await newer.answered()
+    await older.answered()
+
+    act(() => {
+      setApiRequestConnection('studio')
+      $settledSessions.set([...$settledSessions.get(), { ...picked[0], settle_revision: 1, settled_at: NOW }])
+    })
+    expect(await inFront()).toEqual([newer.notice, older.notice])
+  })
+
+  it.each([
+    { outcome: 'is refused', settled: [], what: 'each of them, one after the other' },
+    { outcome: 'fails', settled: ['a'], what: 'only the one that is so by then' }
+  ] as const)('of two older actions that wait for their turn it says $what', async ({ outcome, settled }) => {
+    chats = [...picked, chat('d')]
+    const waiting = [begin(chats.slice(0, 1), outcome), begin(chats.slice(1, 3), outcome)]
+    const last = begin(chats.slice(3), 'settles')
+
+    for (const action of [last, ...waiting]) {
+      await action.answered()
+    }
+
+    settled.forEach(id => server.change(id, { settledAt: NOW }))
+    act(() => $settledSessions.set(listed()))
+    expect(await inFront()).toEqual([last, ...waiting.slice(settled.length)].map(action => action.notice))
+  })
+
+  it('that an older action settled a chat is not said once the newer notice is over, when the chat may be open again', async () => {
+    const older = begin(picked.slice(0, 1), 'settles')
+    const newer = begin(picked.slice(1), 'settles')
+    await newer.answered()
+    await older.answered()
+
+    server.change('a', { said: 1 })
+    act(() => $sessions.set(listed()))
+    expect(await inFront()).toEqual([newer.notice])
+  })
+
+  it.each([
+    { left: ['a', 'b', 'c'], over: () => later(8_000), what: 'its eight seconds' },
+    {
+      left: ['a', 'b'],
+      over: async () => {
+        await undo()
+        await undo()
+      },
+      what: 'a double click on it'
+    },
+    { left: ['a', 'b'], over: () => act(async () => void [undoLastSettle(), undoLastSettle()]), what: 'its shortcut' }
+  ])('no older Undo comes after that of the last action, be it over by $what', async ({ left, over }) => {
+    const [first, second, last] = picked.map(row => begin([row], 'settles'))
+
+    for (const action of [last, second, first]) {
+      await action.answered()
+      expect(front()).toEqual(last.notice)
+    }
+
+    await over()
+    expect(front()).toBeNull()
+    expect(undoLastSettle()).toBe(false)
+    expect(settledNow()).toEqual(left)
+  })
+
+  it('settling a chat once more before the gateway has answered, which then has nothing to do, takes no Undo away', async () => {
+    const first = begin(picked.slice(0, 1), 'settles')
+    const again = begin(picked.slice(0, 1), 'settles', ([row]) => settleChat(row, copy, { unpins: true }))
+    await first.answered()
+    await again.answered()
+    expect(await inFront()).toEqual([first.notice])
+  })
+
+  it('that a chat could not be settled is over as the first try goes through after all', async () => {
+    const [slow, second] = [begin(picked.slice(0, 1), 'settles'), begin(picked.slice(0, 1), 'fails')]
+    await second.answered()
+    expect(front()).toEqual(second.notice)
+
+    refused = []
+    await slow.answered()
+    expect(settledNow()).toEqual(['a'])
+    expect(front()).toBeNull()
   })
 
   it('the Undo of the next action is not covered by what failed late, which comes once it cannot be used any more', async () => {
@@ -611,9 +750,9 @@ describe('on screen, where the stack shows the one card in front', () => {
 
   // Which of the two notices are in front, one after the other, where the older action is answered first and where last.
   describe.each([
-    ['settles', 'settles', { first: ['newer'], last: ['newer', 'older'] }],
-    ['settles', 'fails', { first: ['newer', 'older'], last: ['older', 'newer'] }],
-    ['settles', 'is refused', { first: ['newer', 'older'], last: ['newer', 'older'] }],
+    ['settles', 'settles', { first: ['newer'], last: ['newer'] }],
+    ['settles', 'fails', { first: ['newer', 'older'], last: ['newer'] }],
+    ['settles', 'is refused', { first: ['newer', 'older'], last: ['newer'] }],
     ['fails', 'settles', { first: ['newer', 'older'], last: ['newer', 'older'] }],
     ['fails', 'fails', { first: ['newer', 'older'], last: ['older', 'newer'] }],
     ['fails', 'is refused', { first: ['newer', 'older'], last: ['newer', 'older'] }],

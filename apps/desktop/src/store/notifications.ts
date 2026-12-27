@@ -607,9 +607,9 @@ export function notifyError(
   )
 }
 
-/** Take a notice's action away and leave what it says. */
-export function retireNotificationAction(id: string) {
-  $notifications.set($notifications.get().map(item => (item.id === id ? { ...item, action: undefined } : item)))
+/** Change a notice in its place, where another `notify` under its id would put it first. */
+export function reviseNotification(id: string, change: Partial<AppNotification>) {
+  $notifications.set($notifications.get().map(item => (item.id === id ? { ...item, ...change } : item)))
 }
 
 export function dismissNotification(id: string) {

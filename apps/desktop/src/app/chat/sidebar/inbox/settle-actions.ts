@@ -7,7 +7,7 @@ import {
   dismissNotification,
   type NotificationInput,
   notify,
-  retireNotificationAction
+  reviseNotification
 } from '@/store/notifications'
 import { ownerOf } from '@/store/portal-project-delta'
 import {
@@ -23,9 +23,11 @@ import {
 } from '@/store/portal-projects-sync'
 import {
   $lastSettleUndo,
+  $settledSessionKeys,
   $shelvedSessions,
   type HeldOwners,
   holdOwners,
+  settledKey,
   type SettleMove,
   type SettleOutcome,
   type SettlePick,
@@ -42,25 +44,81 @@ const UNDO_MS = 8_000
 /** Counts the actions as they are begun: a gateway can be slower to answer one than the next. */
 let begun = 0
 
-/** An action, and the chats that it moved, for its Undo to take back, and no other. */
-interface Undo {
+/** An action, and what came of it. */
+interface Report {
   action: number
   copy: SettleCopy
   held: HeldOwners
-  moved: readonly SettleMove[]
-  /** For the settle shortcut's undo to take as well: that one is for settles alone. */
-  shortcut?: boolean
+  outcome: SettleOutcome
+  /** Whether it was to settle its chats, or to reopen them. */
+  settles: boolean
+  /** Of the one chat that was settled by its own row. */
+  title?: string
+  /** It took another action back. */
+  undoes?: boolean
 }
 
-/** The cards that this has said something on, and of which action. */
-const said = new Map<string, number>()
+/** By chat, the last action here that settled or reopened it. */
+const movedBy = new Map<string, number>()
+
+/** What came of an action, as far as it is still so: what it left undone is over once the chat was settled or reopened
+ *  since, by a later action or, where it was to be settled, by anyone. */
+function stillSo({ action, held, outcome, settles }: Report): SettleOutcome {
+  const settled = $settledSessionKeys.get()
+
+  const isOver = (row: SessionInfo) =>
+    (movedBy.get(settledKey(row)) ?? 0) > action || (settles && settled.has(settledKey(row)))
+
+  const left = (rows: readonly SessionInfo[]) => rows.filter(row => !held.named([row]).some(isOver))
+
+  return {
+    changed: left(outcome.changed),
+    failed: left(outcome.failed),
+    live: left(outcome.live),
+    moved: outcome.moved,
+    pinned: left(outcome.pinned)
+  }
+}
+
+const sentence = (parts: readonly (false | string)[]) => parts.filter(Boolean).join(' ')
+
+/** One message says how many of the chats were settled or reopened, how many were not, and why. None where nothing of it
+ *  is left to say. */
+function words(report: Report): string {
+  const { copy, settles, title } = report
+  const { changed, failed, live, moved, pinned } = stillSo(report)
+  const done = settles ? copy.settledChats : copy.reopenedChats
+  const unsaved = settles ? copy.leftFailed : copy.reopenFailed
+
+  return sentence([
+    moved.length > 0 && (title ? copy.settledOne(title) : done(moved.length)),
+    live.length > 0 && (title ? copy.refusedOne(title) : copy.leftLive(live.length)),
+    pinned.length > 0 && copy.leftPinned(pinned.length),
+    changed.length > 0 && copy.leftChanged(changed.length),
+    failed.length > 0 && unsaved(failed.length)
+  ])
+}
+
+/** The cards that this has said something on, and what came of which action. */
+const said = new Map<string, Report>()
 const ours = () => $notifications.get().filter(card => said.has(card.id))
+
+/** Leave on a card what could not be done, as far as that is still so, or else take it away. */
+function leaveFailure({ id }: { id: string }): void {
+  const report = said.get(id)!
+
+  if (stillSo(report).failed.length > 0) {
+    reviseNotification(id, { action: undefined, message: words(report) })
+  } else {
+    dismissNotification(id)
+  }
+}
 
 /** Say something, in front of all that was said here before. The stack keeps in front what was there first, so the new
  *  words go on that card, where they are read out too. What it said goes on behind them, and is in front again after them,
  *  if it still holds: that something failed, or an Undo that is on offer yet. Words that are up already come on a card of
  *  their own, or nothing would seem to have happened. */
-function say(notice: NotificationInput, action: number): void {
+function say(notice: NotificationInput, report: Report): void {
   ours()
     .filter(card => card.message === notice.message)
     .forEach(card => dismissNotification(card.id))
@@ -71,24 +129,23 @@ function say(notice: NotificationInput, action: number): void {
     said.set(notify({ ...last, durationMs: 0, id: undefined }), said.get(last.id)!)
   }
 
-  said.set(notify({ ...notice, id: last?.id }), action)
+  said.set(notify({ ...notice, id: last?.id }), report)
 }
 
-/** What was answered late, that of the newest action first. */
-const late: [NotificationInput, Undo][] = []
+/** What older actions left undone, for when no notice of a newer one is up any more that goes by itself. */
+const late: Report[] = []
 
-/** Whether a newer action has a notice up that goes by itself: an Undo on offer, or that its chats were left alone. */
-const isLate = ({ action }: Undo) =>
-  ours().some(card => (card.action || card.kind !== 'warning') && said.get(card.id)! > action)
+/** The cards that go by themselves: an Undo on offer, or that chats were left alone. */
+const passing = () => ours().filter(card => card.action || card.kind !== 'warning')
 
-// Once that has gone, and not as it goes: a card whose button was pressed is closed only after what the button did.
+// Once they have gone, and not as they go: a card whose button was pressed is closed only after what the button did.
 $notifications.listen(() =>
   queueMicrotask(() => {
-    if (late.length > 0 && !isLate(late[0][1])) {
-      const [notice, undo] = late.shift()!
+    while (late.length > 0 && passing().length === 0) {
+      const report = late.shift()!
 
-      if (undo.held.current()) {
-        tell(notice, undo)
+      if (report.held.current()) {
+        tell(report)
       }
     }
   })
@@ -97,27 +154,32 @@ $notifications.listen(() =>
 /** Ends the one Undo there is, the last action's. */
 let endUndo: (() => void) | null = null
 
-/** Say what came of an action, in front at once or right after the notice of a newer one that goes by itself. An Undo of
- *  it is there for eight seconds, or until the next action or until nothing is left to take back: once, whether by the
- *  notice's button or by the shortcut. What could not be done stays said after that. The Undo is the Inbox's alone, and
- *  goes when that does: no other sidebar settles anything. */
-function tell(notice: NotificationInput, undo: Undo): void {
-  const { action, copy, held, moved, shortcut } = undo
+/** Say what came of an action and is still so, in front at once or right after the notice of a newer one that goes by
+ *  itself. An Undo of it is there for eight seconds, or until the next action or until nothing is left to take back: once,
+ *  whether by the notice's button or by the shortcut. What could not be done stays said after that. The Undo is the
+ *  Inbox's alone, and goes when that does: no other sidebar settles anything. */
+function tell(report: Report): void {
+  const { copy, held, settles } = report
+  const { failed, moved } = stillSo(report)
+  const message = words(report)
 
-  if (isLate(undo)) {
-    late.push([notice, undo])
-    late.sort(([, a], [, b]) => b.action - a.action)
+  if (!message) {
+    return
+  }
+
+  if (passing().some(card => said.get(card.id)!.action > report.action)) {
+    late.push(report)
 
     return
   }
+
+  const kind = failed.length > 0 ? 'warning' : moved.length > 0 ? 'success' : 'info'
 
   if (moved.length === 0 || !$inboxShowing.get()) {
-    say(notice, action)
+    say({ kind, message }, report)
 
     return
   }
-
-  const lasting = notice.kind === 'warning'
 
   const take = () => {
     if (endUndo === end) {
@@ -126,7 +188,7 @@ function tell(notice: NotificationInput, undo: Undo): void {
     }
   }
 
-  say({ ...notice, action: { label: copy.undo, onClick: take }, durationMs: 0 }, action)
+  say({ action: { label: copy.undo, onClick: take }, durationMs: 0, kind, message }, report)
 
   const end = () => {
     clearTimeout(timer)
@@ -140,7 +202,7 @@ function tell(notice: NotificationInput, undo: Undo): void {
     // On whichever card it has come to be.
     ours()
       .filter(card => card.action?.onClick === take)
-      .forEach(card => (lasting ? retireNotificationAction : dismissNotification)(card.id))
+      .forEach(leaveFailure)
   }
 
   const timer = setTimeout(end, UNDO_MS)
@@ -148,9 +210,27 @@ function tell(notice: NotificationInput, undo: Undo): void {
   endUndo?.()
   endUndo = end
 
-  if (shortcut) {
+  // The shortcut's undo is for settles alone.
+  if (settles) {
     $lastSettleUndo.set(take)
   }
+}
+
+/** Go on from the answer to an action. That it settled or reopened chats is said for the sake of its Undo: not of an Undo
+ *  itself, nor once a newer action has had its say, since the one Undo there is, is the last one's, and the chats have
+ *  left the list. What was said of those chats before is over. */
+function answered(report: Report): void {
+  const { action, held, outcome, undoes } = report
+  const overtaken = [...said.values()].some(other => other.action > action)
+  const moved = held.named(outcome.moved.map(move => move.row))
+
+  moved.forEach(row => movedBy.set(settledKey(row), action))
+  refreshProjectsOf(moved)
+  tell(undoes || overtaken ? { ...report, outcome: { ...outcome, moved: [] } } : report)
+
+  ours()
+    .filter(card => card.kind === 'warning' && !card.action)
+    .forEach(leaveFailure)
 }
 
 $inboxShowing.listen(showing => showing || endUndo?.())
@@ -183,10 +263,10 @@ function refreshProjects(owner: AgentSidebarOwner, moved: ReadonlySet<string>): 
 }
 
 /** A selection can span agents: each one's projects are read on their own. */
-function refreshProjectsOf({ moved }: SettleOutcome, held: HeldOwners): void {
+function refreshProjectsOf(moved: readonly SessionInfo[]): void {
   const byOwner = new Map<string, SessionInfo[]>()
 
-  for (const row of held.named(moved.map(move => move.row))) {
+  for (const row of moved) {
     const key = JSON.stringify(ownerOf(row))
     byOwner.set(key, [...(byOwner.get(key) ?? []), row])
   }
@@ -196,47 +276,12 @@ function refreshProjectsOf({ moved }: SettleOutcome, held: HeldOwners): void {
   }
 }
 
-const sentence = (parts: readonly (false | string)[]) => parts.filter(Boolean).join(' ')
-
-/** The chats an action left as they are, and why. */
-const leftAlone = ({ changed, live, pinned }: SettleOutcome, copy: SettleCopy) => [
-  live.length > 0 && copy.leftLive(live.length),
-  pinned.length > 0 && copy.leftPinned(pinned.length),
-  changed.length > 0 && copy.leftChanged(changed.length)
-]
-
 /** Undo a settle or a reopen. It says only what it had to leave as it is. */
 async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: SettleCopy): Promise<void> {
   const action = ++begun
   const outcome = await undoMoves(moves, held)
-  const { failed } = outcome
-  const unsaved = moves.some(move => move.settled) ? copy.reopenFailed : copy.leftFailed
-  const message = sentence([...leftAlone(outcome, copy), failed.length > 0 && unsaved(failed.length)])
 
-  refreshProjectsOf(outcome, held)
-
-  if (message) {
-    tell({ kind: failed.length > 0 ? 'warning' : 'info', message }, { action, copy, held, moved: [] })
-  }
-}
-
-/** One message says how many of the picked chats were settled or reopened and how many were not. */
-function report(
-  outcome: SettleOutcome,
-  undo: Undo,
-  done: (count: number) => string,
-  unsaved: (count: number) => string
-): void {
-  const { failed, moved } = outcome
-  const message = sentence([
-    moved.length > 0 && done(moved.length),
-    ...leftAlone(outcome, undo.copy),
-    failed.length > 0 && unsaved(failed.length)
-  ])
-
-  if (message) {
-    tell({ kind: failed.length > 0 ? 'warning' : moved.length > 0 ? 'success' : 'info', message }, undo)
-  }
+  answered({ action, copy, held, outcome, settles: !moves.some(move => move.settled), undoes: true })
 }
 
 /** Reopen the chats the user picked together, or one from its own row. */
@@ -245,8 +290,7 @@ export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCop
   const held = holdOwners()
   const outcome = await unsettleSessions(rows, held)
 
-  refreshProjectsOf(outcome, held)
-  report(outcome, { action, copy, held, moved: outcome.moved }, copy.reopenedChats, copy.reopenFailed)
+  answered({ action, copy, held, outcome, settles: false })
 
   return outcome
 }
@@ -256,21 +300,9 @@ export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCop
 export async function settleChat(row: SessionInfo, copy: SettleCopy, pick?: SettlePick): Promise<void> {
   const action = ++begun
   const held = holdOwners()
-  const title = sessionTitle(row)
   const outcome = await settleSessions([row], held, pick)
-  const { failed, live, moved } = outcome
-  const left = live.length > 0 ? copy.refusedOne(title) : sentence(leftAlone(outcome, copy))
-  const undo = { action, copy, held, moved, shortcut: true }
 
-  refreshProjectsOf(outcome, held)
-
-  if (left) {
-    tell({ message: left }, undo)
-  } else if (failed.length > 0) {
-    tell({ kind: 'warning', message: copy.leftFailed(1) }, undo)
-  } else if (moved.length > 0) {
-    tell({ kind: 'success', message: copy.settledOne(title) }, undo)
-  }
+  answered({ action, copy, held, outcome, settles: true, title: sessionTitle(row) })
 }
 
 /** Settle the chats the user picked together. A pinned one (`pinned` set on its row), and one that is
@@ -284,8 +316,7 @@ export async function settleChats(
   const held = holdOwners()
   const outcome = await settleSessions(rows, held, { inProject })
 
-  refreshProjectsOf(outcome, held)
-  report(outcome, { action, copy, held, moved: outcome.moved, shortcut: true }, copy.settledChats, copy.leftFailed)
+  answered({ action, copy, held, outcome, settles: true })
 
   return outcome
 }
