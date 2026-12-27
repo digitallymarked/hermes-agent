@@ -15,6 +15,7 @@ import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
 import { routeSessionId } from '@/app/routes'
+import { clearRemovedDraftBinding } from '@/app/settings/disconnect-connection'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
@@ -1522,6 +1523,7 @@ export function useGatewayBoot({
         // to a route that no longer exists.
         forgetSessionOwnerHintsForConnection(payload.connectionId)
         forgetItemIndexOwner(payload.connectionId)
+        clearRemovedDraftBinding(payload.connectionId)
       }
     })
 

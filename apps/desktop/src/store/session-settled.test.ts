@@ -378,6 +378,17 @@ it('an answer that does not say what became of the chat is a failure, not a sett
   expect($settledWrites.get()).toBeGreaterThan(before)
 })
 
+it('a chat is settled where the answer does not say whether a pin went with it, and an Undo puts none back', async () => {
+  const { patch } = server
+  server.patch = (...asked) => ({ ...patch(...asked), unpinned: undefined })
+  server.change('chat', { pinned: true })
+  const { failed, moved } = await settleSessions([row('chat')], holdOwners(), { unpins: true })
+  expect([failed, moved.length]).toEqual([[], 1])
+
+  await undoMoves(moved, holdOwners())
+  expect(server.chat('chat')).toMatchObject({ pinned: false, settledAt: null })
+})
+
 describe('a settle meant for this computer’s gateway', () => {
   it('says so in every request, for the main process to hold it there', async () => {
     await settleSessions([row('mine'), row('theirs', { connection_id: 'laptop' })])

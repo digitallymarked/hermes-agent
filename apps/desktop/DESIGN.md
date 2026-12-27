@@ -511,7 +511,8 @@ modal, as all menus of the row but the model's are: the caret that the message b
 agent there is no avatar, nor in the popped-out and HUD windows, in a guided chat, or for a visitor who has to sign up.
 
 The choice is that chat's alone. Every other new chat, in a split too, starts with the default agent, on the machine it
-would start on without that choice, and each pane keeps its own. The avatar changes at once, and the first message goes to
+would start on without that choice, or on the window's own once that was removed, and each pane keeps its own.
+The avatar changes at once, and the first message goes to
 the agent it shows or nowhere: one that cannot be reached keeps the chat and its words. A chosen agent that is not there
 any more keeps its avatar, faded, and its row, marked Unavailable, even with one agent left: Send is off, and says so,
 until another is chosen. The window goes to the agent's gateway, as the models, effort and folders on offer are from

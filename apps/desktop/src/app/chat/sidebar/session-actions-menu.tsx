@@ -35,6 +35,7 @@ import { exportSession } from '@/lib/session-export'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { activeGateway } from '@/store/gateway'
+import { forgetOutcome } from '@/store/inbox-outcomes'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $portalAgentProjects,
@@ -738,6 +739,9 @@ function useSessionActions({
           if (unread) {
             onToggleUnread?.()
           }
+
+          // Last: a row takes its label with the write above, and puts it back where that is refused.
+          forgetOutcome(sessionId)
         } else {
           onToggleUnread?.()
         }

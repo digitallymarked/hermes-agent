@@ -4,10 +4,14 @@
  * It is held where the owner of the unsent chat always is (`$newChatRoute` and its kin), so that Send, the chat's row and
  * the box itself all read the one thing. Here is only who new chats start with otherwise, for every one but that.
  */
-import { atom, map } from 'nanostores'
+import { atom, computed, map } from 'nanostores'
+
+import { routeSessionId } from '@/app/routes'
 
 import { $freshDraftKey, freshDraftScope, newSessionDraftAnnouncedFor } from './composer'
+import { $connectionsRegistry } from './connection-registry-state'
 import { notifyError } from './notifications'
+import { isPortalOwnerRegistered } from './portal-projects'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -18,6 +22,8 @@ import {
   pinLegacyNewChatProfile,
   pinNewChatProfile,
   pinNewChatRoute,
+  requestFreshSession,
+  resolveActiveSourceOwnerRoute,
   resolveNewChatOwnerRoute
 } from './profile'
 import { $selectedStoredSessionId } from './session'
@@ -82,13 +88,20 @@ function waitForDraftToEnd(): () => void {
   return () => stops.forEach(stop => stop())
 }
 
-/** Who a new chat starts with while the open one has an agent of its own choosing; null while it has none. */
-export const usualNewChatOwner = (): NewChatOwner | null => choiceInForce()?.usual ?? null
+/** Who a new chat starts with while the open one has an agent of its own choosing; null while it has none. Once that
+ *  machine was removed, in whichever window, it is the default agent where this one is. */
+export function usualNewChatOwner(): NewChatOwner | null {
+  const usual = choiceInForce()?.usual ?? null
+
+  return usual?.route && !isPortalOwnerRegistered(usual.route)
+    ? { profile: 'default', route: resolveActiveSourceOwnerRoute('default') }
+    : usual
+}
 
 /** Whether an address that names this agent for the open new chat is out of date: it goes on naming the usual one, and
  *  is not to take back a chat that was given another. */
 export function isAddressOfUsualAgent(named: { connectionId: string; profile: string }): boolean {
-  const usual = usualNewChatOwner()?.route
+  const usual = choiceInForce()?.usual.route
 
   return (
     usual?.connectionId === named.connectionId &&
@@ -128,33 +141,45 @@ export const agentChosenFor = (chat: null | string): ChosenAgent | undefined =>
  *  sent from them until another is chosen. */
 export const $chatsWithoutAgent = map<Record<string, string>>({})
 
-/** Whether main shows a new chat with an agent of its own choosing. */
-export const showsChosenAgent = (): boolean => choiceInForce() !== null && !$selectedStoredSessionId.get()
-
 /** The window's agent was deleted, or its machine removed. `startOver` takes the window to that machine's default agent
- *  and main to a new chat; where main shows one with an agent of its own choosing, only the window goes. */
+ *  and main to a new chat. One that was given an agent stays as it is: only the window goes, and the chat that is in
+ *  front of it, which went with the agent. Any other page can stay. */
 export function leaveGoneAgent(connectionId: null | string, startOver: () => Promise<void> | void) {
-  return showsChosenAgent()
-    ? ensureGatewayAgent(connectionId, 'default').catch(error =>
-        notifyError(error, 'Failed to switch to profile "default"')
-      )
-    : startOver()
+  if (!choiceInForce()) {
+    return startOver()
+  }
+
+  if ($selectedStoredSessionId.get()) {
+    requestFreshSession({
+      preserveRoute: !routeSessionId(window.location.hash.slice(1)),
+      rotateFreshDraftKey: false
+    })
+  }
+
+  return ensureGatewayAgent(connectionId, 'default', { rejectIfNotActivated: true }).catch(error =>
+    notifyError(error, 'Failed to switch to profile "default"')
+  )
 }
 
 let broughtBy: null | string = null
 
-/** The machine that the window left for nothing but the agent chosen for main's new chat: the others go on starting
- *  there. Null while it is where the person went. */
-export const $usualMachine = atom<null | string>(null)
+/** The machine that the window left for nothing but the agent chosen for main's new chat. */
+export const $machineLeft = atom<null | string>(null)
+
+/** Where the other new chats go on starting, then. Null while the window is where the person went, and once that machine
+ *  was removed. */
+export const $usualMachine = computed([$machineLeft, $connectionsRegistry], connectionId =>
+  isPortalOwnerRegistered({ connectionId, profile: 'default' }) ? connectionId : null
+)
 
 /** Whether the panes beside main stay as the window goes to an agent (`scope`), which has a set of its own. They do
  *  where only the agent chosen for the new chat in main brings it there, and then for as long as it is with that one. */
 export function keepsPanes(scope: string): boolean {
-  if (showsChosenAgent()) {
+  if (choiceInForce() && !$selectedStoredSessionId.get()) {
     broughtBy = scope
   } else if (broughtBy !== scope) {
     broughtBy = null
-    $usualMachine.set(null)
+    $machineLeft.set(null)
   }
 
   return broughtBy !== null

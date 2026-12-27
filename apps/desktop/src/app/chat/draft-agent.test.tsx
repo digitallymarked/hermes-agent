@@ -6,9 +6,12 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useFreshSessionRequest } from '@/app/contrib/wiring-effects'
+import { DeleteProfileDialog } from '@/app/profiles/delete-profile-dialog'
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import { prepareDefaultNewSession } from '@/app/session/new-session-route'
+import { disconnectSavedConnection } from '@/app/settings/disconnect-connection'
 import type { ClientSessionState } from '@/app/types'
 import { I18nProvider } from '@/i18n'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -22,11 +25,13 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, clearProfilePick } from '@/store/default-profile'
-import { $tabsChangingAgent } from '@/store/draft-agent'
+import { $tabsChangingAgent, agentChosenFor } from '@/store/draft-agent'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { requestGatewayForAgent } from '@/store/gateway'
+import { ensureGatewayForAgent, requestGatewayForAgent } from '@/store/gateway'
 import { publishRequestConnection } from '@/store/gateway-request-scope'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects, armPortalProjectNewChat } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -43,6 +48,7 @@ import {
   $currentCwd,
   $currentReasoningEffort,
   $gatewayState,
+  $selectedStoredSessionId,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
   setActiveSessionId,
@@ -156,6 +162,19 @@ const choose = async (agent: typeof HERMES) => {
   await arrived()
 }
 
+const listAgents = (listed: (typeof HERMES)[]) =>
+  $fleetRoster.set({
+    agents: listed.map(({ connectionId, profile }) => ({
+      connectionId,
+      connectionKind: connectionId === 'local' ? 'local' : 'ssh',
+      connectionLabel: connectionId === 'local' ? 'This device' : 'Studio',
+      profile,
+      profileMetadata: { display_name: profile === 'atlas' ? 'Atlas' : 'Hermes' }
+    })),
+    primaryConnectionId: 'local',
+    sources: []
+  } as never)
+
 beforeEach(async () => {
   let made = 0
 
@@ -207,6 +226,9 @@ afterEach(() => {
   setConnection(null)
   publishRequestConnection(null, 'default')
   setSessions([])
+  $fleetRoster.set(null)
+  $connectionsRegistry.set(null)
+  clearNotifications()
   $shellChoice.set(null)
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
@@ -320,6 +342,25 @@ describe('what its box offers', () => {
     act(() => setSelectedStoredSessionId(null))
     await arrived()
     expect(windowIsWith()).toEqual(STUDIO_ATLAS)
+  })
+
+  it.each([
+    ['was deleted', () => listAgents([HERMES, { connectionId: 'studio', profile: 'default' }])],
+    ['went with its machine', () => $connectionsRegistry.set({ connections: [{ id: 'local' }] } as never)]
+  ])('is nothing to ask for any more once that one %s, and the box says so already', async (_how, goes) => {
+    mountActions()
+    listAgents([HERMES, STUDIO_ATLAS])
+    await choose(STUDIO_ATLAS)
+    act(() => setSelectedStoredSessionId('with-hermes'))
+    await act(() => ensureGatewayAgent('local', 'default'))
+    goes()
+    wire.away = 'studio'
+    vi.mocked(ensureGatewayForAgent).mockClear()
+
+    act(() => setSelectedStoredSessionId(null))
+    await arrived()
+    expect(ensureGatewayForAgent).not.toHaveBeenCalled()
+    expect($notifications.get()).toEqual([])
   })
 
   it('stays what the open chat has when that is opened before the agent answers', async () => {
@@ -799,19 +840,6 @@ describe('with another chat beside it', () => {
         <SessionTilePane key={storedSessionId} storedSessionId={storedSessionId} />
       ))
 
-    const listAgents = (listed: (typeof HERMES)[]) =>
-      $fleetRoster.set({
-        agents: listed.map(({ connectionId, profile }) => ({
-          connectionId,
-          connectionKind: connectionId === 'local' ? 'local' : 'ssh',
-          connectionLabel: connectionId === 'local' ? 'This device' : 'Studio',
-          profile,
-          profileMetadata: { display_name: profile === 'atlas' ? 'Atlas' : 'Hermes' }
-        })),
-        primaryConnectionId: 'local',
-        sources: []
-      } as never)
-
     const showPanes = () =>
       render(
         <I18nProvider configClient={null} initialLocale="en">
@@ -836,7 +864,6 @@ describe('with another chat beside it', () => {
 
     afterEach(() => {
       cleanup()
-      $fleetRoster.set(null)
       setSessionTileDelegate(null as never)
       $gatewayState.set('idle')
     })
@@ -909,6 +936,65 @@ describe('with another chat beside it', () => {
       await waitFor(() => expect(tabs()[0]).toEqual(['stored-3', 'right', STUDIO_ATLAS]))
       expect(agents()).toEqual(['Atlas · Studio', 'Atlas · This device'])
     })
+  })
+})
+
+describe('behind another chat, whose agent goes and the chat with it', () => {
+  const STUDIO_HERMES = { connectionId: 'studio', profile: 'default' }
+
+  const deleteStudioAtlas = () => {
+    render(
+      <DeleteProfileDialog
+        onClose={() => undefined}
+        onDeleted={() => listAgents([HERMES, ATLAS, STUDIO_HERMES])}
+        open
+        owner={STUDIO_ATLAS}
+        profile={{ name: 'atlas', path: '/home/atlas' }}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  }
+
+  const removeStudio = () =>
+    act(async () => void (await disconnectSavedConnection('studio', { activeConnectionId: 'studio' })))
+
+  it.each([
+    { chosen: STUDIO_ATLAS, goes: deleteStudioAtlas, left: STUDIO_HERMES, what: 'its own agent is deleted' },
+    { chosen: STUDIO_ATLAS, goes: removeStudio, left: HERMES, what: 'its own agent goes with the machine' },
+    { chosen: ATLAS, goes: deleteStudioAtlas, left: ATLAS, what: 'another agent is deleted' },
+    {
+      away: 'local',
+      chosen: STUDIO_ATLAS,
+      goes: removeStudio,
+      left: STUDIO_ATLAS,
+      said: ['Failed to switch to profile "default"'],
+      what: 'the machine goes and this computer does not answer, which is said'
+    }
+  ])('keeps its words and who it is for: $what', async ({ away = '', chosen, goes, left, said = [] }) => {
+    const connections = [{ id: 'local', kind: 'local', label: 'This device' }]
+    const actions = mountActions()
+
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      api: async () => ({ ok: true }),
+      connections: { remove: async () => ({ ok: true, registry: { connections, primary: 'local', version: 2 } }) }
+    } as never
+    renderHook(() => useFreshSessionRequest(actions.current.startFreshSessionDraft))
+    listAgents([HERMES, ATLAS, STUDIO_HERMES, STUDIO_ATLAS])
+    await choose(chosen)
+    stashSessionDraft(freshDraftScope(), 'Map a two-day hike.', [])
+    act(() => setSelectedStoredSessionId('with-studio-atlas'))
+    await act(() => ensureGatewayAgent('studio', 'atlas'))
+    wire.away = away
+
+    await goes()
+    await waitFor(() => expect($selectedStoredSessionId.get()).toBeNull())
+    await arrived()
+
+    expect(takeSessionDraft(freshDraftScope()).text).toBe('Map a two-day hike.')
+    expect(agentChosenFor(null)).toEqual(chosen)
+    expect(windowIsWith()).toEqual(left)
+    expect($notifications.get().map(({ title }) => title)).toEqual(said)
   })
 })
 

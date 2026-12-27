@@ -60,11 +60,13 @@ import {
   publishSessionState,
   saveTiles
 } from '@/store/session-states'
+import { $unreadFinishedMarkers } from '@/store/session-unread'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { PortalSidebar } from '../portal/portal-sidebar'
+import { SessionContextMenu } from '../session-actions-menu'
 
 import { InboxSidebar } from './inbox-sidebar'
 
@@ -251,6 +253,7 @@ beforeEach(async () => {
   $pinnedSessionIds.set([])
   $inboxOutcomes.set({})
   $unreadFinishedSessionIds.set([])
+  $unreadFinishedMarkers.set({})
   setMessages(TRANSCRIPT)
   closers.push(registry.register({ area: ROUTES_AREA, data: { path: PLUGIN_ROUTE }, id: 'kanban', render: () => null }))
   tree.declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'main' }))
@@ -570,4 +573,36 @@ it('only Mark all as read reads chats that were not on screen, and it leaves the
 
   act(markAllSessionsRead)
   expect([finishedTitles(), unread()]).toEqual([['Plan the trip'], []])
+})
+
+it('Mark as read in the menu of a tab, which knows no more of its chat than the id, reads it here too', async () => {
+  finish('o-notes')
+  expect([finishedTitles(), unread()]).toEqual([['Write the notes'], ['o-notes']])
+
+  render(
+    <SessionContextMenu sessionId="o-notes" surface="tab" title="Write the notes">
+      <button type="button">Its tab</button>
+    </SessionContextMenu>
+  )
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'Its tab' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark as read' }))
+  await waitFor(() => expect([finishedTitles(), unread()]).toEqual([[], []]))
+})
+
+it('Mark all as read is there for a chat that finished under a page, until it is read, and by agent for none', () => {
+  const markAll = () => screen.queryByRole('button', { name: 'Mark all as read' })
+  expect(markAll()).toBeNull()
+
+  visit(PROFILES_ROUTE)
+  finish('o-trip')
+  expect($unreadFinishedSessionIds.get()).toEqual([])
+  expect(markAll()).toBeTruthy()
+
+  // That sidebar has no labels.
+  act(() => setInboxSidebar(false))
+  expect(markAll()).toBeNull()
+  act(() => setInboxSidebar(true))
+
+  fireEvent.click(markAll()!)
+  expect([unread(), markAll()]).toEqual([[], null])
 })

@@ -12,13 +12,15 @@ import {
 } from '@/store/composer'
 import { $activeConnectionId } from '@/store/connections'
 import {
+  $machineLeft,
   $tabsChangingAgent,
   $usualMachine,
+  agentChosenFor,
   chooseDraftAgent,
   type ChosenAgent,
-  showsChosenAgent,
   tabsGivenAgent
 } from '@/store/draft-agent'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
@@ -27,7 +29,8 @@ import {
   $portalAgentProjects,
   agentPortalProjectsFor,
   armPortalProjectNewChat,
-  clearPendingPortalProjectNewChat
+  clearPendingPortalProjectNewChat,
+  isPortalOwnerRegistered
 } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -58,7 +61,7 @@ import { replaceSessionSlot } from '@/store/session-states/chat-splits'
 import { requestComposerFocus } from './composer/focus'
 import { tileHasUnsentText } from './reuse-draft-tab'
 import { newSessionSplitTarget } from './sidebar/simplified-new-session-model'
-import { agentOwner } from './sidebar/use-simplified-agents'
+import { agentKey, agentOwner } from './sidebar/use-simplified-agents'
 
 /** What main's box offers (models, effort, commands, folders) is from the gateway the window is on, so that goes to the
  *  chosen agent's. */
@@ -70,7 +73,7 @@ function goToDraftAgent(): void {
     return
   }
 
-  $usualMachine.set($usualMachine.get() ?? activeGatewayConnectionId() ?? $activeConnectionId.get())
+  $machineLeft.set($usualMachine.get() ?? activeGatewayConnectionId() ?? $activeConnectionId.get())
 
   const guard = createPickActivationGuard(currentNewChatIntent())
 
@@ -126,6 +129,18 @@ export function giveDraftTo(agent: ChosenAgent): void {
   goToDraftAgent()
 }
 
+/** Whether an agent is not there any more: its machine was removed, or lists others and not this one. */
+function isGone(agent: ChosenAgent): boolean {
+  const onItsMachine = ($fleetRoster.get()?.agents ?? []).filter(
+    ({ connectionId }) => machineOrderKey(connectionId) === machineOrderKey(agent.connectionId)
+  )
+
+  return (
+    !isPortalOwnerRegistered(agent) ||
+    (onItsMachine.length > 0 && !onItsMachine.some(listed => agentKey(listed) === agentKey(agent)))
+  )
+}
+
 type OpenNewSessionTile = ReturnType<typeof useSessionActions>['openNewSessionTile']
 
 let openTile: OpenNewSessionTile | null = null
@@ -141,11 +156,13 @@ export function useDraftAgents(openNewSessionTile: OpenNewSessionTile): void {
     }
   }, [openNewSessionTile])
 
-  // Back at main's new chat from another, which had the window go to its own agent.
+  // Back at main's new chat from another, which had the window go to its own agent. The box says it when that is gone.
   useEffect(
     () =>
       $focusedStoredSessionId.listen(chat => {
-        if (!chat && showsChosenAgent()) {
+        const agent = chat ? undefined : agentChosenFor(null)
+
+        if (agent && !isGone(agent)) {
           goToDraftAgent()
         }
       }),

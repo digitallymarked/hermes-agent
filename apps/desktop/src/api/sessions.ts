@@ -615,7 +615,12 @@ export async function setSessionSettledRemote(
   const scope = sessionMutationScope(id, profile)
   const path = `/api/sessions/${encodeURIComponent(id)}`
 
-  const { settle_revision, settled_at, settled_changed, unpinned } = await mutateSessionFenced<Partial<SettleReceipt>>(
+  const {
+    settle_revision,
+    settled_at = null,
+    settled_changed,
+    unpinned = false
+  } = await mutateSessionFenced<Partial<SettleReceipt>>(
     // A name of its own: the next one asked for is not this one tried again, whatever became of this.
     JSON.stringify([scope, id, randomUuid()]),
     () => getSessionMutationSnapshot(id, profile),
@@ -634,32 +639,31 @@ export async function setSessionSettledRemote(
         }
 
         const query = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
-        const receipt = receiptFrom(await hermesApiFresh<SessionInfo>({ ...scope, path: path + query }), edit)
 
-        if (!receipt) {
-          throw error
-        }
-
-        return receipt
+        // Failing here would have its name kept for another try, and there is none.
+        return hermesApiFresh<SessionInfo>({ ...scope, path: path + query }).then(
+          row => receiptFrom(row, edit),
+          () => ({})
+        )
       }
     }
   )
 
-  if (typeof settle_revision !== 'number' || typeof settled_changed !== 'boolean' || typeof unpinned !== 'boolean') {
+  if (typeof settle_revision !== 'number' || typeof settled_changed !== 'boolean') {
     throw new Error('The gateway did not say what became of the chat')
   }
 
-  return { settle_revision, settled_at: settled_at ?? null, settled_changed, unpinned }
+  return { settle_revision, settled_at, settled_changed, unpinned }
 }
 
 /** What a chat's own row tells of a settle or reopen: that made the next number after the one it named, if it was saved.
- *  Null where the chat is as it was. No row tells whether a pin went with it. */
-function receiptFrom(row: SessionInfo, { settle_revision: named = 0, settled }: SettleEdit): null | SettleReceipt {
+ *  Nothing where the chat is as it was. No row tells whether a pin went with it. */
+function receiptFrom(row: SessionInfo, { settle_revision: named = 0, settled }: SettleEdit): Partial<SettleReceipt> {
   const { settle_revision = 0, settled_at = null } = row
   const isSo = settled === (settled_at !== null)
   const settled_changed = isSo && settle_revision === Math.abs(named) + 1
 
-  return isSo || settle_revision !== named ? { settle_revision, settled_at, settled_changed, unpinned: false } : null
+  return isSo || settle_revision !== named ? { settle_revision, settled_at, settled_changed } : {}
 }
 
 export function setSessionUnreadRemote(

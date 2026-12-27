@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-import { setFlagsFromString } from 'node:v8'
-import { runInNewContext } from 'node:vm'
-
 import { act, cleanup, render, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -37,7 +34,7 @@ import {
 } from '@/store/portal-projects-sync'
 import { $messagingSessions, $sessions } from '@/store/session'
 import { applySessionsChangeDelta } from '@/store/session-delta-patch'
-import { $settledSessions, resetSettledSessions } from '@/store/session-settled'
+import { $settledSessions, $shelvedSessions, resetSettledSessions } from '@/store/session-settled'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { deferred } from '@/test/deferred'
 import { stubResizeObserver } from '@/test/jsdom'
@@ -437,29 +434,18 @@ describe('what is picked, by the time it is acted on', () => {
   })
 })
 
-it('nothing is kept of an action whose notice has gone', async () => {
-  setFlagsFromString('--expose-gc')
-  const gc = runInNewContext('gc') as () => void
-  // These words are in no store: only what is kept of the action has them.
-  const spoken: WeakRef<object>[] = []
-  const settle = (row: Chat) => {
-    const words = { ...copy }
-    spoken.push(new WeakRef(words))
-
-    return settleChat(row, words)
-  }
-
-  await settle(desktopChat)
-  await settle(telegramChat)
+it('of the actions whose notices have gone only the last is kept, for the shortcut, and not for longer than its Undo', async () => {
+  vi.useFakeTimers({ now: NOW * 1000 })
+  await settleChat(desktopChat, copy)
+  await settleChat(telegramChat, copy)
   clearNotifications()
+  // A store that was only read is let go of after a second.
+  vi.advanceTimersByTime(2_000)
+  const watching = $shelvedSessions.lc
 
-  for (let pass = 0; pass < 3; pass += 1) {
-    gc()
-    await new Promise(resolve => setTimeout(resolve, 0))
-  }
-
-  // The last one can still be taken back by the shortcut.
-  expect(spoken.map(ref => ref.deref() !== undefined)).toEqual([false, true])
+  vi.advanceTimersByTime(8_000)
+  expect(watching - $shelvedSessions.lc).toBe(1)
+  expect(undoLastSettle()).toBe(false)
 })
 
 describe('an Undo with nothing left to take back', () => {

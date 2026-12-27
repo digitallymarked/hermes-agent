@@ -141,6 +141,15 @@ export function rowOutcome(outcomes: InboxOutcomes, row: SessionInfo): InboxOutc
   return record && isLabel(record) && isLast(record, row) ? (record.kind ?? undefined) : undefined
 }
 
+/** Whether a chat in the list has a label that is still to be read. */
+export const $labelsListed = computed(
+  [$inboxShowing, $inboxOutcomes, $sessions],
+  (showing, outcomes, rows) =>
+    showing &&
+    Object.values(outcomes).some(isLabel) &&
+    rows.some(row => !row.settled_at && rowOutcome(outcomes, row) !== undefined)
+)
+
 /** Where a chat's record lives, and every key an earlier id of it may have left one under. */
 interface Place {
   key: string
@@ -187,11 +196,14 @@ function locate(id: string, owner: SessionOwnerScope, asked?: SessionOwnerScope)
   return { key, keys: [key] }
 }
 
+/** Of a chat that is known by its id alone. */
+const placeOfId = (id: string): Place => locate(id, knownOwnerForSession(id))
+
 /** The chat on screen, whether or not anyone is looking at this window. */
 function openPlace(): null | Place {
   const open = $shownStoredSessionId.get()
 
-  return open ? locate(open, knownOwnerForSession(open)) : null
+  return open ? placeOfId(open) : null
 }
 
 const openKey = (): null | string => openPlace()?.key ?? null
@@ -477,6 +489,9 @@ function take(place: Place): InboxOutcome | undefined {
 
   return known
 }
+
+/** The user marked a chat read where there is no row of it, as in the menu of its tab. */
+export const forgetOutcome = (id: string): void => void take(placeOfId(id))
 
 /** The user marked this chat unread, and it has the label back that reading took, if that is of its last turn. Returns
  *  what takes it away again where the mark could not be saved, unless something newer happened to the chat. */

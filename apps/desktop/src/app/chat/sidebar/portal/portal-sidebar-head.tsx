@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
+import { $labelsListed } from '@/store/inbox-outcomes'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
@@ -89,7 +90,8 @@ export function PortalSidebarHead({ project, search }: PortalSidebarHeadProps) {
   const hasPersistedMarkers = useStoreSelector($unreadFinishedMarkers, markers =>
     Object.values(markers).some(ids => ids.length > 0)
   )
-  const hasUnread = hasUnreadFinished || hasPersistedMarkers
+  const hasLabels = useStore($labelsListed)
+  const hasUnread = hasUnreadFinished || hasPersistedMarkers || hasLabels
 
   return (
     <div className="portal-sidebar-head" data-window-drag="">
