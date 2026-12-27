@@ -32,6 +32,7 @@ import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
+import { nextNewChatRoute } from '@/store/draft-agent'
 import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
@@ -132,6 +133,7 @@ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-r
 import { useArchiveActions } from './archive-actions'
 import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
+import { createSessionForText } from './create-for-text'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
@@ -194,7 +196,6 @@ import {
   resumedViewMessages
 } from './resume-reconcile'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
-import { activatedCreateOwner, createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
 import { settledRunning, turnSettledSinceAnyView } from './settled-turns'
 import { tileWorkspaceScope } from './tile-workspace-scope'
@@ -709,44 +710,13 @@ export function useSessionActions({
 
   const submitTextToNewSession = useCallback(
     async (text: string, owner?: string): Promise<{ runtimeSessionId: string; sessionId: string }> => {
-      // IPC delivers the quick-entry submit as one task, and the drift guard
-      // classifies by route/selection tokens. Capture them BEFORE the create:
-      // the session.create round-trip is seconds long, and this call's own
-      // re-home onto the created session must never read as user drift
-      // (same contract as createBackendSessionForSend's starting tokens).
-      const startingRouteToken = getRouteToken()
-      const startingSelectedStoredId = selectedStoredSessionIdRef.current
-      const params = await desktopSessionCreateParams(resolveNewSessionCwd())
-      // One exact owner for the chat and its prompt, as in createBackendSessionForSend. Without it the
-      // create goes to the gateway of the chat in front, and the prompt to the primary's agent of that name.
-      const capturedRoute = activatedCreateOwner(params)
-      const profile = $activeGatewayProfile.get()
-      const created = await createGatewaySession(capturedRoute, params, requestGateway)
-      const stored = created.stored_session_id
-
-      if (!stored) {
-        throw new Error('The new session did not return a stored id.')
-      }
-
-      // Only a genuine user move to a DIFFERENT chat mid-create orphans the
-      // minted session; our own re-home below names it, so it is not drift.
-      const drift = sessionContextDrift({
-        startRouteToken: startingRouteToken,
-        nowRouteToken: getRouteToken(),
-        startSelectedStoredId: startingSelectedStoredId,
-        nowSelectedStoredId: selectedStoredSessionIdRef.current,
-        submitTargetStoredId: stored
+      // One exact owner for the chat and its prompt, as in createBackendSessionForSend.
+      const capturedRoute = nextNewChatRoute()
+      const { created, stored } = await createSessionForText(resolveNewSessionCwd(), capturedRoute, {
+        getRouteToken,
+        requestGateway,
+        selectedStoredSessionIdRef
       })
-
-      if (drift) {
-        console.warn('[submit-drift-abort]', drift, { phase: 'quick-entry-new' })
-        throw new Error(`Quick Entry destination changed mid-create: ${drift}`)
-      }
-
-      // With no exact owner the prompt follows the window's profile, so that must still be the create's.
-      if (!capturedRoute && $activeGatewayProfile.get() !== profile) {
-        throw new Error(`Quick Entry destination changed mid-create: ${profile}->${$activeGatewayProfile.get()}`)
-      }
 
       // The owner is the requesting submit's correlation when the caller knows
       // it (quick entry); otherwise this call owns its own generation.
