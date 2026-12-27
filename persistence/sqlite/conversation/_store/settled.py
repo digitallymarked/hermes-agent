@@ -75,6 +75,20 @@ def listed_chat(conn, session_id: str):
             """, (session_id, session_id)).fetchone()
 
 
+def said_since(conn, ids: Iterable[str], message_id: Optional[int]) -> bool:
+    """Whether anything was said in the chat of these rows after the message with this id; never with none named. What a
+    compaction writes is not: its summary, and the messages it keeps, which are there twice from then on. Nor is the
+    note that tells the model of a change of model."""
+    return bool(conn.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM messages m WHERE m.session_id IN (SELECT value FROM json_each(:ids)) AND m.id > :seen
+            AND m._compressed_summary = 0 AND COALESCE(m.display_kind, '') != 'model_switch'
+            AND NOT EXISTS (
+                SELECT 1 FROM messages kept WHERE kept.session_id IN (SELECT value FROM json_each(:ids))
+                AND kept.message_uid = m.message_uid AND kept.id <= :seen))
+        """, {"ids": json.dumps(list(ids)), "seen": message_id}).fetchone()[0])
+
+
 def set_mark(conn, ids: Iterable[str], settled_at: Optional[float], revision: int) -> None:
     conn.execute("UPDATE sessions SET settled_at = ?, settle_revision = ? WHERE id IN (SELECT value FROM json_each(?))",
                  (settled_at, revision, json.dumps(list(ids))))

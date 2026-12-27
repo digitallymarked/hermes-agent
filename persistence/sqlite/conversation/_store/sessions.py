@@ -21,6 +21,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _CHAIN_MAX_SQL, _source_match_clause, launch_stub_filter_sql,
+    LAST_MESSAGE_ID_SQL,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -1350,7 +1351,7 @@ def list_sessions_rich(
     select_head = (
         f"SELECT {_compact_select(holder) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
-        + f",\n                    {preview_expr},\n                    "
+        + f",\n                    {preview_expr},\n                    {LAST_MESSAGE_ID_SQL},\n                    "
     )
     prompt_join = (
         "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"

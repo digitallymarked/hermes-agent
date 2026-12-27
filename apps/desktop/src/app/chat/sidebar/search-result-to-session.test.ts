@@ -85,7 +85,13 @@ describe('searchResultToSession', () => {
   })
 
   it('keeps the counts by which Settle and Reopen name the chat as it was found', () => {
-    const counts = { runtime_generation: 3, runtime_revision: 7, settle_revision: 2, settled_at: 1753450000 }
+    const counts = {
+      last_message_id: 90,
+      runtime_generation: 3,
+      runtime_revision: 7,
+      settle_revision: 2,
+      settled_at: 1753450000
+    }
     const s = searchResultToSession({
       ...counts,
       model: null,

@@ -12,6 +12,7 @@ import { $removedSessionIds } from '@/store/session-removal'
 import {
   $settledSessionKeys,
   $shelvedSessions,
+  asSeen,
   forgetSettledSession,
   isLiveChat,
   isSettledRow,
@@ -136,7 +137,11 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, shown
     settled,
     shared: {
       ...shared,
-      onSettle: (row: SessionInfo, value: boolean) => (value ? settleRow(row) : reopenRow(row)),
+      onSettle: (row: SessionInfo, value: boolean) => {
+        const [seen] = asSeen([row])
+
+        return value ? settleRow(seen) : reopenRow(seen)
+      },
       onUpdate,
       settledKeys: shownSettledKeys
     }

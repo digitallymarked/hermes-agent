@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { act, cleanup, render, within } from '@testing-library/react'
+import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const gateway = vi.hoisted(() => ({ request: vi.fn() }))
@@ -13,11 +15,12 @@ vi.mock('@/store/gateway', async importOriginal => ({
 }))
 
 import { setApiRequestConnection } from '@/api/client'
+import { NotificationStack } from '@/components/notifications'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { wipeSessionListsForGatewaySwitch } from '@/store/gateway-switch'
-import { $notifications, clearNotifications } from '@/store/notifications'
+import { $notifications, clearNotifications, dismissNotification } from '@/store/notifications'
 import {
   $portalAgentProjects,
   $portalProjectSessions,
@@ -34,9 +37,11 @@ import { applySessionsChangeDelta } from '@/store/session-delta-patch'
 import { $settledSessions, resetSettledSessions } from '@/store/session-settled'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { deferred } from '@/test/deferred'
+import { stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 import { settleBackend } from '@/test/settle-backend'
 
+import { $inboxSelection, clearInboxSelection, startInboxPicking } from './inbox-selection'
 import { reopenPicked, settleChat, settleChats, undoLastSettle } from './settle-actions'
 import { resolveSettleCopy } from './settle-copy'
 
@@ -70,9 +75,9 @@ let refused: string[] = []
 let saving: () => Promise<unknown> = async () => {}
 
 const asListed = (row: Chat): Chat => {
-  const { archived, pinned, settledAt, settleRevision } = server.chat(row.id)
+  const { archived, pinned, said, settledAt, settleRevision } = server.chat(row.id)
 
-  return { ...row, archived, pinned, settle_revision: settleRevision, settled_at: settledAt }
+  return { ...row, archived, last_message_id: said, pinned, settle_revision: settleRevision, settled_at: settledAt }
 }
 
 const listed = () => chats.map(asListed)
@@ -353,7 +358,7 @@ describe('reopening the picked chats', () => {
     await reopenPicked(picked, copy)
     server.change('a', { pinned: true })
     // The turn is over again: nothing about the chat says that it runs.
-    server.change('b', { generation: 1 })
+    server.change('b', { said: 1 })
     press()
 
     await vi.waitFor(() => expect(messages()).toEqual(['1 pinned, left as is. 1 changed since, left as is.']))
@@ -385,6 +390,36 @@ describe('reopening the picked chats', () => {
   })
 })
 
+describe('what is picked, by the time it is acted on', () => {
+  const rows = ['a', 'b', 'c'].map(id => chat(id))
+  const picks = () => [...$inboxSelection.get().chats.values()]
+  const pickAll = (kind: 'open' | 'settled') => listed().forEach(row => startInboxPicking({ key: row.id, kind, row }))
+
+  beforeEach(() => void (chats = rows))
+  afterEach(clearInboxSelection)
+
+  it('a chat in which something was said since is left open and counted', async () => {
+    pickAll('open')
+    server.change('b', { said: 1 })
+    $sessions.set(listed())
+    await settleChats(picks(), copy)
+
+    expect(settledNow()).toEqual(['a', 'c'])
+    expect(messages()).toEqual(['Settled 2 chats. 1 changed since, left as is.'])
+  })
+
+  it('a chat that was settled anew since is left settled and counted', async () => {
+    rows.forEach(row => server.change(row.id, { settledAt: NOW - 60 }))
+    pickAll('settled')
+    ;[null, NOW].forEach(settledAt => server.change('b', { settledAt }))
+    $settledSessions.set(listed())
+    await reopenPicked(picks(), copy)
+
+    expect(settledNow()).toEqual(['b'])
+    expect(messages()).toEqual(['Reopened 2 chats. 1 changed since, left as is.'])
+  })
+})
+
 describe('an Undo with nothing left to take back', () => {
   const picked = ['a', 'b', 'c'].map(id => chat(id))
   /** Meanwhile these chats came to this, and the sidebar reads that. */
@@ -400,10 +435,10 @@ describe('an Undo with nothing left to take back', () => {
 
   it('goes, and its shortcut with it, once the chats it settled have come back by themselves, all of them', async () => {
     await settleChats(picked, copy)
-    meanwhile(['a', 'b'], { generation: 1 })
+    meanwhile(['a', 'b'], { said: 1 })
     expect(messages()).toEqual(['Settled 3 chats.'])
 
-    meanwhile(['c'], { generation: 1 })
+    meanwhile(['c'], { said: 1 })
     expect(messages()).toEqual([])
     expect(undoLastSettle()).toBe(false)
   })
@@ -431,7 +466,7 @@ describe('an Undo with nothing left to take back', () => {
       [failed, undefined]
     ])
 
-    meanwhile(['b'], { generation: 1 })
+    meanwhile(['b'], { said: 1 })
     expect(shown()).toEqual([[failed, undefined]])
   })
 
@@ -443,6 +478,80 @@ describe('an Undo with nothing left to take back', () => {
     expect(messages()).toEqual(['Settled 3 chats.'])
     expect(undoLastSettle()).toBe(true)
     await vi.waitFor(() => expect(settledNow()).toEqual([]))
+  })
+})
+
+describe('on screen, where the stack shows the one card in front', () => {
+  const picked = ['a', 'b', 'c'].map(id => chat(id))
+
+  const front = () => {
+    const card = within(document.querySelector<HTMLElement>('[data-stack-active="true"]')!)
+
+    return { says: card.getByRole('status').querySelector('p')!.textContent, undo: card.queryByText('Undo') !== null }
+  }
+
+  const later = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
+  const failed = '1 could not be settled. Try again.'
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW * 1000 })
+    stubResizeObserver()
+    chats = picked
+    render(createElement(NotificationStack))
+  })
+
+  afterEach(cleanup)
+
+  it('the Undo of the next action is in front of what failed before it, which is there again after it', async () => {
+    refused = ['b']
+    await act(() => settleChats(picked.slice(0, 2), copy))
+    expect(front()).toEqual({ says: `Settled 1 chat. ${failed}`, undo: true })
+
+    refused = []
+    await act(() => settleChats([picked[1]], copy))
+    expect(front()).toEqual({ says: 'Settled 1 chat.', undo: true })
+
+    later(8_000)
+    expect(front()).toEqual({ says: `Settled 1 chat. ${failed}`, undo: false })
+  })
+
+  it('is in front of every failure there was, also where the one in front was closed', async () => {
+    refused = ['a', 'b']
+    await act(() => settleChat(picked[0], copy))
+    await act(() => settleChats(picked.slice(0, 2), copy))
+    expect(front()).toEqual({ says: '2 could not be settled. Try again.', undo: false })
+
+    act(() => dismissNotification($notifications.get()[0].id))
+    expect(front()).toEqual({ says: failed, undo: false })
+
+    await act(() => settleChats([picked[2]], copy))
+    expect(front()).toEqual({ says: 'Settled 1 chat.', undo: true })
+  })
+
+  it.each([
+    {
+      says: '“b” is still running or waiting for you.',
+      settle: async () => void (await settleChat(picked[1], copy)),
+      what: 'one chat, left alone'
+    },
+    {
+      says: '1 still running or waiting for you. 1 pinned, left as is.',
+      settle: async () => void (await settleChats(picked.slice(1), copy)),
+      what: 'several, all left alone'
+    }
+  ])('$what, says so in front of the settle before it, whose Undo is there again for its rest', async refusal => {
+    await act(() => settleChats([picked[0]], copy))
+    publishSessionState('runtime-b', { ...createClientSessionState('b'), busy: true })
+    server.change('c', { pinned: true })
+    later(1_000)
+    await act(refusal.settle)
+    expect(front()).toEqual({ says: refusal.says, undo: false })
+
+    later(5_000)
+    expect(front()).toEqual({ says: 'Settled 1 chat.', undo: true })
+
+    later(2_000)
+    expect(messages()).toEqual([])
   })
 })
 

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { makeSessionInfo } from '@/test/session-info'
+import type { SessionInfo } from '@/types/hermes'
 
 import {
   $inboxSelection,
@@ -47,20 +48,26 @@ const PLAIN = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }
 const CMD = { ...PLAIN, metaKey: true }
 const SHIFT = { ...PLAIN, shiftKey: true }
 
+const listed = <Kind extends ListedChat['kind']>(key: string, kind: Kind, marks: Partial<SessionInfo> = {}) => ({
+  key,
+  kind,
+  row: makeSessionInfo({ id: key, ...marks })
+})
+
 /** The screen: open chats around one that runs (`busy`), then the Settled shelf. */
 const screen: ListedChat[] = [
-  { key: 'a', kind: 'open' },
-  { key: 'b', kind: 'open' },
-  { key: 'busy', kind: null },
-  { key: 'c', kind: 'open' },
-  { key: 'x', kind: 'settled' },
-  { key: 'y', kind: 'settled' },
-  { key: 'z', kind: 'settled' }
+  listed('a', 'open'),
+  listed('b', 'open'),
+  listed('busy', null),
+  listed('c', 'open'),
+  listed('x', 'settled'),
+  listed('y', 'settled'),
+  listed('z', 'settled')
 ]
 
-const click = (key: string, event = CMD, picks = true) =>
-  pickByClick(event, { ...screen.find(listed => listed.key === key)!, picks })
-const picked = () => [...$inboxSelection.get().keys].sort()
+const click = (key: string, event = CMD, picks = true, rows = screen) =>
+  pickByClick(event, { ...rows.find(chat => chat.key === key)!, picks })
+const picked = () => [...$inboxSelection.get().chats.keys()].sort()
 
 describe('picking', () => {
   beforeEach(() => {
@@ -80,7 +87,7 @@ describe('picking', () => {
     expect(picked()).toEqual(['c'])
     expect($inboxSelection.get().kind).toBe('open')
 
-    startInboxPicking({ key: 'x', kind: 'settled' })
+    startInboxPicking(listed('x', 'settled'))
     expect(picked()).toEqual(['x'])
   })
 
@@ -98,7 +105,7 @@ describe('picking', () => {
     ['Cmd+Shift', { ...SHIFT, metaKey: true }],
     ['Ctrl+Shift', { ...SHIFT, ctrlKey: true }]
   ])('%s stays the row’s own click and leaves the picks alone', (_keys, event) => {
-    startInboxPicking({ key: 'a', kind: 'open' })
+    startInboxPicking(listed('a', 'open'))
     expect(click('b', event)).toBe(false)
     expect(picked()).toEqual(['a'])
   })
@@ -123,13 +130,13 @@ describe('picking', () => {
     expect(click('busy', CMD)).toBe(true)
     expect(picked()).toEqual([])
 
-    startInboxPicking({ key: 'a', kind: 'open' })
+    startInboxPicking(listed('a', 'open'))
     expect(click('busy', PLAIN)).toBe(true)
     expect(picked()).toEqual(['a'])
   })
 
   it('letting go of the last chat ends picking by plain click with it', () => {
-    startInboxPicking({ key: 'a', kind: 'open' })
+    startInboxPicking(listed('a', 'open'))
     expect(click('b', PLAIN)).toBe(true)
     expect(click('a', PLAIN)).toBe(true)
     expect(click('b', PLAIN)).toBe(true)
@@ -141,7 +148,7 @@ describe('picking', () => {
   })
 
   it('picking goes on by plain click when it moves to the other side', () => {
-    startInboxPicking({ key: 'a', kind: 'open' })
+    startInboxPicking(listed('a', 'open'))
     expect(click('x', PLAIN)).toBe(true)
     expect(click('y', PLAIN)).toBe(true)
     expect(picked()).toEqual(['x', 'y'])
@@ -153,7 +160,7 @@ describe('picking', () => {
     expect(click('b', SHIFT, false)).toBe(false)
     expect(picked()).toEqual(['a'])
 
-    startInboxPicking({ key: 'a', kind: 'open' })
+    startInboxPicking(listed('a', 'open'))
     expect(click('b', PLAIN, false)).toBe(false)
     expect(picked()).toEqual([])
   })
@@ -163,15 +170,36 @@ describe('picking', () => {
     click('c', SHIFT)
     expect(picked()).toEqual(['a', 'b', 'c'])
 
-    setInboxSelectable([
-      { key: 'b', kind: null },
-      { key: 'c', kind: 'open' },
-      { key: 'a', kind: 'settled' }
-    ])
+    setInboxSelectable([listed('b', null), listed('c', 'open'), listed('a', 'settled')])
     expect(picked()).toEqual(['c'])
 
-    setInboxSelectable(screen.filter(listed => listed.key !== 'c'))
-    expect($inboxSelection.get()).toMatchObject({ anchor: null, keys: new Set(), kind: null, picking: false })
+    setInboxSelectable(screen.filter(chat => chat.key !== 'c'))
+    expect($inboxSelection.get()).toMatchObject({ anchor: null, chats: new Map(), kind: null, picking: false })
+  })
+
+  it('keeps each chat as it was when it was picked, whatever its row says later, until it is picked anew', () => {
+    const at = (last_message_id: number, settle_revision: number) =>
+      (['a', 'b', 'c'] as const).map(key => listed(key, 'open', { last_message_id, settle_revision }))
+    const marks = () =>
+      [...$inboxSelection.get().chats.values()]
+        .sort((one, other) => one.id.localeCompare(other.id))
+        .map(({ id, last_message_id, settle_revision }) => [id, last_message_id, settle_revision])
+
+    const [before, after] = [at(4, 0), at(6, 2)]
+    setInboxSelectable(before)
+    click('a', CMD, true, before)
+    setInboxSelectable(after)
+    // By a range too, which passes over the one that is picked already.
+    click('c', SHIFT, true, after)
+    expect(marks()).toEqual([
+      ['a', 4, 0],
+      ['b', 6, 2],
+      ['c', 6, 2]
+    ])
+
+    click('a', CMD, true, after)
+    click('a', CMD, true, after)
+    expect(marks()[0]).toEqual(['a', 6, 2])
   })
 
   it('keeps its picks when the same chats come in another order', () => {

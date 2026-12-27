@@ -46,11 +46,12 @@ export function sameCronSignature(a: SessionInfo[], b: SessionInfo[]): boolean {
   })
 }
 
-/** For rows that `sameCronSignature` calls the same: whether they also agree on who has read each chat and on whether
- *  its last turn is over. Only the Inbox goes by it. */
+/** For rows that `sameCronSignature` calls the same: whether they also agree on who has read each chat, on whether its
+ *  last turn is over, and on what was said last in it. Only the Inbox goes by it. */
 export const sameTurnsRead = (a: SessionInfo[], b: SessionInfo[]): boolean =>
   a.every(
-    ({ last_read_at, runtime_revision, unread }, i) =>
+    ({ last_message_id, last_read_at, runtime_revision, unread }, i) =>
+      last_message_id === b[i].last_message_id &&
       last_read_at === b[i].last_read_at &&
       runtime_revision === b[i].runtime_revision &&
       Boolean(unread) === Boolean(b[i].unread)

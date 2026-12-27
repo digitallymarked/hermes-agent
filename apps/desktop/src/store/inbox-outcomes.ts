@@ -54,6 +54,8 @@ export interface InboxOutcome {
   at: number
   /** Its label. Null for none: the user stopped it, or the next one has begun. Absent until its end is known. */
   kind?: InboxOutcomeKind | null
+  /** Its last message, where its end was heard here and named one. */
+  message?: number
   read?: boolean
   /** The `runtime_revision` that the chat's row had as the end was noted, null for none. That counts the ends of
    *  turns, so a row that still has it is from before. */
@@ -74,8 +76,8 @@ interface Turn {
   turn?: number
 }
 
-/** `kind` is null when the user stopped the turn. */
-type TurnEnd = Turn & { kind: InboxOutcomeKind | null }
+/** `kind` is null when the user stopped the turn. `message` is the last one that it saved. */
+type TurnEnd = Turn & { kind: InboxOutcomeKind | null; message?: number }
 
 /** The last turn of an idle chat by its gateway's word, and the chat's counters (`runtime_*`) as of that. */
 interface ToldEnd extends TurnEnd {
@@ -218,9 +220,10 @@ function write(place: Place, record: InboxOutcome): void {
 
 /** The chat being read needs no label. It has one if it is marked unread after all. A messaging chat's reply went to
  *  its own app, so nobody is owed one there. */
-const ended = (place: Place, { kind, runtimeId, storedSessionId }: TurnEnd, turn?: number): InboxOutcome => ({
+const ended = (place: Place, { kind, message, runtimeId, storedSessionId }: TurnEnd, turn?: number): InboxOutcome => ({
   at: stamp(),
   kind: isMessagingCompletion(storedSessionId) ? null : kind,
+  message,
   read: readingKey() === place.key,
   revision: place.row?.runtime_revision ?? null,
   session: runtimeId,
@@ -426,12 +429,13 @@ export function labelChats(): void {
   $untoldChats.set(stableArray($untoldChats.get(), untold))
 }
 
-/** How many turns of a chat have been seen here: what its row counts, or the turn heard to end since that was read. */
-export function turnsSeen(row: SessionInfo): number | undefined {
+/** The last message of a chat that was seen here: the one its row tells of, or that of a turn heard to end since the row
+ *  was read. 0 where that is none. */
+export function lastMessageSeen(row: SessionInfo): number {
   const known = newest($inboxOutcomes.get(), rowKeys(row))
-  const heardSince = known?.turn !== undefined && known.revision === (row.runtime_revision ?? null)
+  const heard = known?.revision === (row.runtime_revision ?? null) ? known.message : undefined
 
-  return heardSince ? Math.max(known.turn!, row.runtime_generation ?? 0) : row.runtime_generation
+  return Math.max(heard ?? 0, row.last_message_id ?? 0)
 }
 
 /** What every record of one agent starts with: a key is `sessionOwnerKey`'s `[connection, profile, id]`. */

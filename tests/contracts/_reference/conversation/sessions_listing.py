@@ -306,6 +306,7 @@ class SessionListingMixin:
         if record.settled_at is not None and not is_settled(self._backend, scope, listed_row(self._backend, scope, row["session_id"])):
             record = dataclasses.replace(record, settled_at=None)  # an ended mark says nothing in a list
         last_active = self._last_active(scope, surfaced)
+        transcript = self._transcripts(scope).get(surfaced["session_id"])
         return SessionListEntry(
             session=record,
             preview=self._preview(scope, surfaced["session_id"]) if include_preview else "",
@@ -316,6 +317,7 @@ class SessionListingMixin:
             lineage_ids=tuple(SessionId(sid) for sid in lineage_ids),
             continuation_kind="compression" if root_id else None,
             compact=compact,
+            last_message_id=max((stored.id for stored in transcript.rows), default=None) if transcript is not None else None,
         )
 
     def _chain_matches(self, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: SessionQuery) -> bool:

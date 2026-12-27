@@ -187,20 +187,20 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
 
 def _settle(holder, conn, session_id, settle, *, unpins):
     """The settle or reopen of ``persistence.authority.runtime.Sidebar``: ``(ids written, receipt fields)``."""
-    from ..conversation._store.settled import chat_ids, listed_chat, set_mark
+    from ..conversation._store.settled import chat_ids, listed_chat, said_since, set_mark
     ids, chat = chat_ids(conn, session_id), listed_chat(conn, session_id)
-    counts = conn.execute('SELECT runtime_generation, settle_revision FROM sessions '
-                          'WHERE id IN (SELECT value FROM json_each(?))', (json.dumps(ids),)).fetchall()
     wanted, settled, at, revision = settle['settled'], bool(chat['settled']), chat['settled_at'], chat['settle_revision']
     moves = (wanted is not settled and settle.get('settle_revision', revision) == revision
              and not (len(settle) > 1 and chat['archived']))
     if moves and wanted:
         _require_settleable(holder, conn, ids, chat, unpins)
-        moves = settle.get('seen_generation') in (None, *(row['runtime_generation'] for row in counts))
+        moves = not said_since(conn, ids, settle.get('seen_message_id'))
         # The lists compare the two, and a message can carry a time ahead of this clock.
         at = max(time.time(), chat['last_active'] or 0.0)
     if moves:
-        settled, revision = wanted, max(abs(row['settle_revision']) for row in counts) + 1
+        settled, revision = wanted, 1 + conn.execute(
+            'SELECT MAX(ABS(settle_revision)) FROM sessions WHERE id IN (SELECT value FROM json_each(?))',
+            (json.dumps(ids),)).fetchone()[0]
         set_mark(conn, ids, at if settled else None, revision)
     return set(ids if moves else ()), {'settled': settled, 'settled_at': at if settled else None,
                                        'settle_revision': revision, 'settled_changed': moves}

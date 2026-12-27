@@ -582,8 +582,8 @@ export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: Pr
 export interface SettleEdit {
   /** A pin goes off with the settle, and back on with the reopen that takes it back, in the one write. */
   pinned?: boolean
-  /** Settle only a chat that has run no turn since its row counted this many (`runtime_generation`). */
-  seen_generation?: number
+  /** Settle only a chat in which nothing was said after this message, its row's `last_message_id`; 0 where that has none. */
+  seen_message_id?: number
   /** Only while this is the chat's last settle or reopen, and it has not been used since. */
   settle_revision?: number
   settled: boolean
@@ -606,7 +606,11 @@ export async function setSessionSettledRemote(
   profile: ProfileScope,
   stands: (chat?: SessionMutationSnapshot) => boolean
 ): Promise<SettleReceipt> {
+  let again = false
+
   const receipt = await mutateSessionHttp<Partial<SettleReceipt>>(id, 'PATCH', { ...edit }, profile, (_, chat) => {
+    again = !chat
+
     if (!stands(chat)) {
       throw new Error('stale_generation: the chat is no longer the one that was picked')
     }
@@ -616,7 +620,11 @@ export async function setSessionSettledRemote(
     throw new Error('The gateway did not say what became of the chat')
   }
 
-  return receipt as SettleReceipt
+  // A try whose answer was lost is answered with what it did then. Asked once more, the gateway says if that stands, and
+  // does it anew where someone has taken it back since.
+  const now = again ? await setSessionSettledRemote(id, edit, profile, stands) : undefined
+
+  return now && now.settle_revision !== receipt.settle_revision ? now : (receipt as SettleReceipt)
 }
 
 export function setSessionUnreadRemote(

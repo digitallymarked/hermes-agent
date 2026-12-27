@@ -230,6 +230,10 @@ def _sql_session_last_active_by_id(session_id_expr: str) -> str:
         f"(SELECT started_at FROM sessions _act_s WHERE _act_s.id = {session_id_expr})")
 
 
+#: The newest message of a listed row ``s``, removed ones and all: ids only rise. NULL where it has none.
+LAST_MESSAGE_ID_SQL = "(SELECT MAX(_last_m.id) FROM messages _last_m WHERE _last_m.session_id = s.id) AS last_message_id"
+
+
 #: What follows ``WITH RECURSIVE chain(root_id, cur_id) AS (<seed rows> UNION ALL``: the walk over each seeded row's
 #: forward compression chain, and ``chain_max(root_id, effective_last_active)``, that chain's newest activity. One
 #: text for the listing and its count, so the two cannot come to disagree on what a chat's last activity is.

@@ -15,9 +15,9 @@ import {
   $shownOutcomes,
   $untoldChats,
   forgetRowOutcome,
+  lastMessageSeen,
   recallRowOutcome,
   rowOutcome,
-  turnsSeen,
   watchInboxOutcomes
 } from './inbox-outcomes'
 import {
@@ -914,31 +914,40 @@ describe('a profile that goes away or is renamed', () => {
   })
 })
 
-describe('how many turns of a chat were seen here', () => {
-  const listed = chat('s1', { runtime_generation: 4, runtime_revision: 7 })
+describe('the last message of a chat that was seen here', () => {
+  const listed = chat('s1', { last_message_id: 40, runtime_generation: 4, runtime_revision: 7 })
+  const hear = (row_ids?: number[]) => {
+    start(5)
+    emit('message.complete', 5, {
+      ...(row_ids ? { persisted_turn: { complete: true, row_ids } } : {}),
+      status: 'complete',
+      text: 'Done'
+    })
+  }
 
   beforeEach(() => $sessions.set([listed]))
 
-  it('is what its row counts, and with it the turn heard to end since that row was read', () => {
-    expect(turnsSeen(listed)).toBe(4)
+  it('is the one its row tells of, or the last of a turn heard to end since that row was read', () => {
+    expect(lastMessageSeen(listed)).toBe(40)
 
-    start(5)
-    expect(turnsSeen(listed)).toBe(4)
-
-    end(5)
-    expect(turnsSeen(listed)).toBe(5)
+    hear([41, 43, 42])
+    expect(lastMessageSeen(listed)).toBe(43)
   })
 
-  it('is what its row counts once that was read again, also where the chat was put back meanwhile', () => {
-    start(5)
-    end(5)
+  it('is what its row tells of once that was read again, also where the chat was put back meanwhile', () => {
+    hear([41, 42])
 
-    expect(turnsSeen({ ...listed, runtime_generation: 6, runtime_revision: 10 })).toBe(6)
-    expect(turnsSeen({ ...listed, runtime_generation: 1, runtime_revision: 2 })).toBe(1)
+    expect(lastMessageSeen({ ...listed, last_message_id: 50, runtime_revision: 10 })).toBe(50)
+    expect(lastMessageSeen({ ...listed, last_message_id: 12, runtime_revision: 2 })).toBe(12)
   })
 
-  it('is not known of a gateway that counts none', () => {
-    expect(turnsSeen(chat('s2'))).toBeUndefined()
+  it('is still the one its row tells of where the end of the turn names none', () => {
+    hear()
+    expect(lastMessageSeen(listed)).toBe(40)
+  })
+
+  it('is none for a chat whose row tells of none', () => {
+    expect(lastMessageSeen(chat('s2'))).toBe(0)
   })
 })
 

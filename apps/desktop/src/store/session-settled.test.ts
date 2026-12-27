@@ -16,6 +16,7 @@ import {
   $settledWrites,
   $settlingOwners,
   $shelvedSessions,
+  asSeen,
   forgetSettledSession,
   holdOwners,
   loadMoreSettledSessions,
@@ -179,12 +180,38 @@ it('a settle whose answer was lost offers no way back until it is known, and is 
   beforeWrite = () => {}
   const again = await settleSessions([row('chat')])
   expect(again.moved.map(move => [move.row.id, move.revision])).toEqual([['chat', 1]])
-  expect(writtenIds()).toEqual(['chat'])
+  expect(server.chat('chat')).toMatchObject({ settledAt: NOW, settleRevision: 1 })
+})
+
+describe('another try at a settle that was saved, though its answer was lost', () => {
+  beforeEach(async () => {
+    beforeWrite = () => {
+      throw new Error('socket hang up')
+    }
+    await settleSessions([row('chat')])
+    beforeWrite = () => {}
+  })
+
+  it('settles the chat again where someone has reopened it since', async () => {
+    server.change('chat', { settledAt: null })
+    const { moved } = await settleSessions([row('chat')])
+
+    expect(server.chat('chat')).toMatchObject({ settledAt: NOW, settleRevision: 3 })
+    expect(moved.map(move => move.revision)).toEqual([3])
+  })
+
+  it('leaves it open where something was said in it since, and counts it as changed', async () => {
+    server.change('chat', { said: 1 })
+    const { changed, moved } = await settleSessions([row('chat')])
+
+    expect([ids(changed), moved, server.chat('chat').settledAt]).toEqual([['chat'], [], null])
+  })
 })
 
 describe('a chat that is not what the person saw any more', () => {
   it.each([
-    { inProject: false, row: { runtime_generation: 4 }, since: { generation: 5 }, what: 'has run a turn' },
+    { inProject: false, row: { last_message_id: 4 }, since: { said: 6 }, what: 'has run a turn' },
+    { inProject: false, row: {}, since: { said: 1 }, what: 'got its first message' },
     {
       inProject: true,
       row: { project_id: 'web' },
@@ -204,6 +231,14 @@ describe('a chat that is not what the person saw any more', () => {
   it('is settled wherever it was moved, where it was not picked for its project', async () => {
     server.change('chat', { projectId: 'other' })
     await settleSessions([row('chat', { project_id: 'web' })])
+
+    expect(server.chat('chat').settledAt).toBe(NOW)
+  })
+
+  it('is settled though it was opened or set up anew since: nothing was said in it', async () => {
+    server.change('chat', { said: 4 })
+    server.change('chat', { generation: 2 })
+    await settleSessions([row('chat', { last_message_id: 4, runtime_generation: 1 })])
 
     expect(server.chat('chat').settledAt).toBe(NOW)
   })
@@ -416,10 +451,18 @@ it('reopens a chat by the settle that is on the shelf, where the row it is given
   // As a search has it, which lists a chat as it was found for as long as it stands.
   const hit = row('chat', { settle_revision: 0, settled_at: null })
   await settleSessions([hit])
-  const { changed } = await unsettleSessions([hit])
+  const { changed } = await unsettleSessions(asSeen([hit]))
 
   expect(changed).toEqual([])
   expect(server.chat('chat').settledAt).toBeNull()
+})
+
+it('reopens a chat that is settled without a number to name that by, as an earlier build can have left it', async () => {
+  const settled = { settledAt: NOW - 10, settleRevision: -1 }
+  server.change('chat', settled)
+  const { moved } = await unsettleSessions([row('chat', { settle_revision: -1, settled_at: NOW - 10 })])
+
+  expect([moved.length, server.chat('chat').settledAt]).toEqual([1, null])
 })
 
 /** The gateway names a chat that changed, and every window reads that one again. */
@@ -518,7 +561,7 @@ describe('a chat just written to from a computer whose clock is a minute ahead o
       {
         message: 'a message from anywhere else',
         send: () => {
-          server.change('chat', { generation: 1 })
+          server.change('chat', { said: 1 })
 
           return reread()
         }

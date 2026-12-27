@@ -570,7 +570,7 @@ function useInboxRow(
   const picked = useStoreSelector($inboxSelection, selection =>
     !kind
       ? undefined
-      : selection.kind === kind && selection.keys.has(rowKey)
+      : selection.kind === kind && selection.chats.has(rowKey)
         ? true
         : selection.picking
           ? false
@@ -594,7 +594,7 @@ function useInboxRow(
     picked,
     /** Whether the click was the selection's instead of the row's. */
     pickedByClick: (event: MouseEvent) =>
-      Boolean(selectable) && pickByClick(event, { key: rowKey, kind, picks: settles && !ambiguous }),
+      Boolean(selectable) && pickByClick(event, { key: rowKey, kind, picks: settles && !ambiguous, row }),
     /** A picked row hides its ⋯, one that went to another section is another row there, and a settled one is gone. What
      *  else has the focus by now keeps it. */
     refocus: selectable
@@ -603,12 +603,12 @@ function useInboxRow(
           const held = document.activeElement
           const free = held === document.body || item?.contains(held)
 
-          if (free && (!item || $inboxSelection.get().keys.has(rowKey))) {
+          if (free && (!item || $inboxSelection.get().chats.has(rowKey))) {
             ;(settle?.next.current ?? (() => rowButton(rowKey)?.focus({ preventScroll: true })))()
           }
         }
       : undefined,
-    select: kind ? { label: copy.select, onSelect: () => startInboxPicking({ key: rowKey, kind }) } : undefined,
+    select: kind ? { label: copy.select, onSelect: () => startInboxPicking({ key: rowKey, kind, row }) } : undefined,
     settle,
     settledTag: surface === 'search' && settled ? settleCopy.settled : undefined
   }
@@ -1240,7 +1240,7 @@ function ProvisionalSessionRow({
           data-provisional="true"
           onClick={event => {
             // Never picked, yet a range can end on it, and a click meant to pick must not open it.
-            if (!selectable || !pickByClick(event, { key: sessionRowKey(row), kind: null, picks: true })) {
+            if (!selectable || !pickByClick(event, { key: sessionRowKey(row), kind: null, picks: true, row })) {
               onResumeSession(row.id, row)
             }
           }}

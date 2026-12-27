@@ -5,7 +5,8 @@
  *
  * The backend decides which chats are settled (`settled_at` on their rows) and leaves them out of the pages
  * the Inbox reads. This store holds the shelf and hides a chat at once, before those pages catch up. Each settle
- * and each reopen has a number (`settle_revision`), and what takes one back names it: no time is compared here.
+ * and each reopen has a number (`settle_revision`), and what takes one back names it, as a settle names the last message
+ * that was seen (`last_message_id`): no time is compared here.
  */
 import { atom, computed } from 'nanostores'
 
@@ -19,7 +20,7 @@ import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
 import { $inboxShowing } from './chat-inbox'
 import { $primaryGatewayRoute } from './gateway-primary-route'
-import { turnsSeen } from './inbox-outcomes'
+import { lastMessageSeen } from './inbox-outcomes'
 import { $inboxTurns, isUnderWay } from './inbox-turns'
 import { $pinnedSessionIds, adoptPinnedSession } from './layout'
 import { gatewayOf, movePortalSettledRows, ownerOf, voidPortalProjectReads } from './portal-project-delta'
@@ -489,7 +490,20 @@ export interface SettlePick {
   unpins?: boolean
 }
 
-/** Settle each chat that is idle and not pinned, as far as it still is what the person saw. */
+/** The chats as this window knows them at this moment, for what is done with them, now or later, to be done to that and
+ *  to nothing that has come since. It knows more than their rows where a turn was heard to end after they were read, or
+ *  where the shelf has a later settle, as of a chat that a search lists as it was found. */
+export function asSeen(rows: readonly SessionInfo[]): SessionInfo[] {
+  const shelf = new Map($shelvedSessions.get().map(row => [settledKey(row), row]))
+
+  return rows.map(row => ({
+    ...row,
+    last_message_id: lastMessageSeen(row),
+    settle_revision: laterOf(row, shelf.get(settledKey(row)) ?? row).settle_revision
+  }))
+}
+
+/** Settle each chat that is idle and not pinned, if nothing was said in it after what these rows tell of. */
 export const settleSessions = (
   rows: readonly SessionInfo[],
   held = holdOwners(),
@@ -497,26 +511,23 @@ export const settleSessions = (
 ): Promise<SettleOutcome> =>
   change(
     rows.map(row => ({
-      edit: { ...(unpins ? { pinned: false } : {}), seen_generation: turnsSeen(row), settled: true },
+      edit: { ...(unpins ? { pinned: false } : {}), seen_message_id: row.last_message_id ?? 0, settled: true },
       project: inProject ? (row.project_id ?? null) : undefined,
       row
     })),
     held
   )
 
-/** Reopen each chat, unless it was settled anew since that was read. The shelf can know of a later settle than the row,
- *  which a search leaves as it found it. */
-export function unsettleSessions(rows: readonly SessionInfo[], held = holdOwners()): Promise<SettleOutcome> {
-  const shelf = new Map($shelvedSessions.get().map(row => [settledKey(row), row]))
-
-  return change(
+/** Reopen each chat that is settled as these rows tell. One that has a settle and no number for it, which is none of
+ *  this version's, is reopened whichever that is. */
+export const unsettleSessions = (rows: readonly SessionInfo[], held = holdOwners()): Promise<SettleOutcome> =>
+  change(
     rows.map(row => ({
-      edit: { settle_revision: laterOf(row, shelf.get(settledKey(row)) ?? row).settle_revision, settled: false },
+      edit: { ...(Number(row.settle_revision) > 0 ? { settle_revision: row.settle_revision } : {}), settled: false },
       row
     })),
     held
   )
-}
 
 /** Whether an Undo still has something to take back: a chat that is settled as this action settled it, or still open
  *  where it was reopened. One whose connection has no name is not listed while another is active, so it may be. */

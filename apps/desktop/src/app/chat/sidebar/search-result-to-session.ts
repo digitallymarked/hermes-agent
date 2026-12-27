@@ -46,6 +46,7 @@ export function searchResultToSession(result: SessionSearchResult): SessionInfo 
           _reset_from: result._reset_from,
           cwd: result.cwd ?? null,
           git_repo_root: result.git_repo_root,
+          last_message_id: result.last_message_id,
           parent_session_id: result.parent_session_id,
           pinned: result.pinned,
           project_id: result.project_id,

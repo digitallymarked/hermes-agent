@@ -597,6 +597,8 @@ class SessionListEntry:
     continuation_kind: Optional[str] = None
     compact: bool = False
     first_branch_message: Optional[str] = None
+    #: The newest message of the row's transcript, for a settle to name what its caller saw; ``None`` when it has none.
+    last_message_id: Optional[int] = None
 
     def as_list_row(self) -> dict[str, JsonValue]:
         row = self._head_cells()
@@ -617,6 +619,8 @@ class SessionListEntry:
         }
         if self.first_branch_message:
             row["first_branch_message"] = self.first_branch_message
+        if self.last_message_id is not None:
+            row["last_message_id"] = self.last_message_id
         return row
 
 
@@ -873,7 +877,7 @@ class ReplaceSessionConfig:
 class LiveListingRow:
     """The live listing's columns of one row, with the ``ended_at`` of its local receipt's current target.
 
-    ``last_turn`` is the generation of the ended claim that ran last, which a redirect lets differ from the one admitted last, and ``last_turn_outcome`` its stored outcome, both None before one has ended: a steer handed to a turn and a prompt cancelled while queued are not turns."""
+    ``last_turn`` is the generation of the ended claim that ran last, which a redirect lets differ from the one admitted last (all others run in the order of their admission), and ``last_turn_outcome`` its stored outcome, both None before one has ended: a steer handed to a turn and a prompt cancelled while queued are not turns."""
 
     id: SessionId
     source: str

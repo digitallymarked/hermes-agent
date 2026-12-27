@@ -5,6 +5,7 @@
 import { atom } from 'nanostores'
 
 import type { SessionDotState } from '@/store/session-dot-state'
+import { asSeen } from '@/store/session-settled'
 import type { SessionInfo } from '@/types/hermes'
 
 /** Whether a chat can be settled or reopened at all, be it by its own row, by the shortcut or picked with others.
@@ -45,22 +46,23 @@ export function pickKind({ able, live, pinned, settled }: PickableChat): null | 
 export interface ListedChat {
   key: string
   kind: null | PickKind
+  row: SessionInfo
 }
 
 export interface InboxSelection {
   /** The chat a Shift-click's range starts from: the last one picked or let go. */
   anchor: null | string
+  /** By `sessionRowKey`, each as it was when it was picked: what comes of it later was not meant. */
+  chats: ReadonlyMap<string, SessionInfo>
   /** Another one each time picking starts over, for an action on one selection to leave the next alone. */
   id: number
-  /** By `sessionRowKey`. */
-  keys: ReadonlySet<string>
   /** What the picked chats are, which decides the one action there is for them. Never both. */
   kind: null | PickKind
   /** Started from a row's menu: a plain click then picks instead of opening, for touch and the keyboard. */
   picking: boolean
 }
 
-const NONE: InboxSelection = { anchor: null, id: 0, keys: new Set(), kind: null, picking: false }
+const NONE: InboxSelection = { anchor: null, chats: new Map(), id: 0, kind: null, picking: false }
 
 export const $inboxSelection = atom<InboxSelection>(NONE)
 
@@ -73,14 +75,16 @@ export function clearInboxSelection(): void {
   $inboxSelection.set(NONE)
 }
 
-/** Keep the picked chats to these, in place of the ones picked before. */
-export function setInboxSelected(keys: Iterable<string>): void {
-  const next = new Set(keys)
+/** Let go of the picked chats that this does not answer for. */
+export function keepInboxSelected(stays: (key: string) => boolean): void {
   const selection = $inboxSelection.get()
   const { anchor } = selection
-  const kept = anchor !== null && next.has(anchor) ? anchor : null
+  const chats = new Map([...selection.chats].filter(([key]) => stays(key)))
 
-  $inboxSelection.set(next.size ? { ...selection, anchor: kept, keys: next } : NONE)
+  if (chats.size < selection.chats.size) {
+    const kept = anchor !== null && chats.has(anchor) ? anchor : null
+    $inboxSelection.set(chats.size ? { ...selection, anchor: kept, chats } : NONE)
+  }
 }
 
 const rowsOnScreen = () => [...document.querySelectorAll<HTMLElement>('.portal-inbox [data-session-key]')]
@@ -109,12 +113,9 @@ export function focusNear(order: readonly string[], from: string, gone: Readonly
  *  what the others are, is let go. */
 export function setInboxSelectable(rows: readonly ListedChat[]): void {
   listed = rows
-  const { keys, kind } = $inboxSelection.get()
-  const stay = new Set(rows.flatMap(row => (row.kind === kind && keys.has(row.key) ? [row.key] : [])))
-
-  if (stay.size < keys.size) {
-    setInboxSelected(stay)
-  }
+  const { kind } = $inboxSelection.get()
+  const selectable = new Set(rows.filter(row => row.kind === kind).map(row => row.key))
+  keepInboxSelected(key => selectable.has(key))
 }
 
 /** What a pick of this kind adds to: on the other side the picks before it go, and it starts over there. */
@@ -124,23 +125,28 @@ function picksOf(kind: PickKind): InboxSelection {
   return selection.kind === kind ? selection : { ...NONE, id: ++starts, kind, picking: selection.picking }
 }
 
-function toggle({ key, kind }: ListedChat): void {
-  if (!kind) {
+/** The picked chats and these. One that was picked before stays as it was then. */
+function withPicks({ chats }: InboxSelection, added: readonly ListedChat[]): InboxSelection['chats'] {
+  const seen = asSeen(added.map(chat => chat.row))
+
+  return new Map([...added.map(({ key }, index) => [key, seen[index]] as const), ...chats])
+}
+
+function toggle(chat: ListedChat): void {
+  if (!chat.kind) {
     return
   }
 
-  const selection = picksOf(kind)
-  const keys = new Set(selection.keys)
+  const selection = picksOf(chat.kind)
+  const chats = new Map(selection.chats)
+  const next = chats.delete(chat.key) ? chats : withPicks(selection, [chat])
 
-  if (!keys.delete(key)) {
-    keys.add(key)
-  }
-
-  $inboxSelection.set(keys.size ? { ...selection, anchor: key, keys } : NONE)
+  $inboxSelection.set(next.size ? { ...selection, anchor: chat.key, chats: next } : NONE)
 }
 
 /** The range may end on a chat that cannot be picked; it takes the ones of the selection's own kind. */
-function extendTo({ key, kind }: ListedChat): void {
+function extendTo(chat: ListedChat): void {
+  const { key, kind } = chat
   const selection = kind ? picksOf(kind) : $inboxSelection.get()
 
   if (!selection.kind) {
@@ -150,17 +156,17 @@ function extendTo({ key, kind }: ListedChat): void {
   const anchor = selection.anchor ?? key
   const from = listed.findIndex(row => row.key === anchor)
   const to = listed.findIndex(row => row.key === key)
-  const range = from < 0 || to < 0 ? [{ key, kind }] : listed.slice(Math.min(from, to), Math.max(from, to) + 1)
-  const added = range.filter(row => row.kind === selection.kind).map(row => row.key)
+  const range = from < 0 || to < 0 ? [chat] : listed.slice(Math.min(from, to), Math.max(from, to) + 1)
+  const added = range.filter(row => row.kind === selection.kind)
 
-  $inboxSelection.set({ ...selection, anchor, keys: new Set([...selection.keys, ...added]) })
+  $inboxSelection.set({ ...selection, anchor, chats: withPicks(selection, added) })
 }
 
 /** The row menu's Select: pick this chat, and let plain clicks pick more. */
-export function startInboxPicking({ key, kind }: { key: string; kind: PickKind }): void {
-  const selection = picksOf(kind)
+export function startInboxPicking(chat: ListedChat & { kind: PickKind }): void {
+  const selection = picksOf(chat.kind)
 
-  $inboxSelection.set({ ...selection, anchor: key, keys: new Set([...selection.keys, key]), picking: true })
+  $inboxSelection.set({ ...selection, anchor: chat.key, chats: withPicks(selection, [chat]), picking: true })
 }
 
 /**

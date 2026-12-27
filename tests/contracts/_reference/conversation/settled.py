@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable, Optional, TypeVar
 from persistence import ProfileScope
 
 from .._authority import authority_state
+from .transcript_store import transcripts_of
 
 _T = TypeVar("_T")
 
@@ -37,6 +38,17 @@ def last_active(backend: Any, scope: ProfileScope, row: dict[str, Any]) -> float
 def is_settled(backend: Any, scope: ProfileScope, row: dict[str, Any]) -> bool:
     """Whether the chat of a listed row is settled: the one rule, for the lists, their counts and the writes."""
     return row["settled_at"] is not None and not row["pinned"] and last_active(backend, scope, row) <= row["settled_at"]
+
+
+def said_since(backend: Any, scope: ProfileScope, rows: Iterable[dict[str, Any]], message_id: Optional[int]) -> bool:
+    """Whether anything was said in the chat of these rows after the message with this id; never with none named."""
+    if message_id is None:
+        return False
+    transcripts = transcripts_of(backend, scope)
+    stored = [message for row in rows if row["session_id"] in transcripts for message in transcripts[row["session_id"]].rows]
+    kept = {message.message.message_uid for message in stored if message.id <= message_id}
+    return any(message.id > message_id and not message.message.compressed_summary and message.message.display_kind != "model_switch"
+               and message.message.message_uid not in kept for message in stored)
 
 
 def set_mark(rows: Iterable[dict[str, Any]], settled_at: Optional[float], revision: int) -> None:

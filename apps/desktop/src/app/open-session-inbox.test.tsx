@@ -31,12 +31,13 @@ import {
 } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
+import { makeSessionInfo } from '@/test/session-info'
 
 import { closeActiveTab } from './chat/close-tab'
 import { openNewSessionTab, openNewSessionTabFor, stackNewChat } from './chat/new-session-tab'
 import { stackSessionTilesIntoMain } from './chat/session-tile'
 import { InboxNewChatCommand } from './chat/sidebar/inbox/inbox-new-chat'
-import { $inboxSelection, setInboxSelected } from './chat/sidebar/inbox/inbox-selection'
+import { $inboxSelection, clearInboxSelection, startInboxPicking } from './chat/sidebar/inbox/inbox-selection'
 import { useKeybinds } from './hooks/use-keybinds'
 import { openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
 import { chatsWithoutTab } from './redesign/portal-zone-stripless'
@@ -357,7 +358,7 @@ describe('a new chat', () => {
 
   afterEach(() => {
     release()
-    setInboxSelected([])
+    clearInboxSelection()
     $inboxProject.set(null)
     $defaultProfileRoute.set(null)
     $newChatRoute.set(null)
@@ -383,13 +384,13 @@ describe('a new chat', () => {
     const asked = $freshSessionRequest.get()
     act(() => $defaultProfileRoute.set(studio))
     $inboxProject.set({ owner: studio, projectId: 'p1' })
-    setInboxSelected(['picked'])
+    startInboxPicking({ key: 'picked', kind: 'open', row: makeSessionInfo({ id: 'picked' }) })
 
     act(ask)
     expect(openTile).not.toHaveBeenCalled()
     expect(commands.startFreshSession).not.toHaveBeenCalled()
     expect([$freshSessionRequest.get() - asked, $newChatRoute.get()]).toEqual([1, studio])
-    expect([$inboxProject.get(), $inboxSelection.get().keys.size]).toEqual([null, 0])
+    expect([$inboxProject.get(), $inboxSelection.get().chats.size]).toEqual([null, 0])
   })
 
   describe('that names its agent', () => {

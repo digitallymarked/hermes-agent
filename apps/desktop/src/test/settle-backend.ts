@@ -4,11 +4,13 @@
  */
 interface StoredChat {
   archived: boolean
-  /** How many turns it has run. */
+  /** Counts its turns, and with them each time it was opened or set up anew. */
   generation: number
   pinned: boolean
   projectId: null | string
   revision: number
+  /** Its newest message. */
+  said: number
   settledAt: null | number
   /** Counts its settles and reopens; negative once it was used after the last of them. */
   settleRevision: number
@@ -19,7 +21,7 @@ interface SettleEdit {
   expected_revision?: number
   pinned?: boolean
   request_id?: string
-  seen_generation?: number
+  seen_message_id?: number
   settle_revision?: number
   settled?: boolean
 }
@@ -36,6 +38,7 @@ const UNTOUCHED: StoredChat = {
   pinned: false,
   projectId: null,
   revision: 0,
+  said: 0,
   settledAt: null,
   settleRevision: 0
 }
@@ -47,11 +50,11 @@ export function settleBackend(clock: () => number) {
 
   const chat = (id: string): Readonly<StoredChat> => chats.get(id) ?? UNTOUCHED
 
-  /** What another window, or a turn (`generation`), did to a chat since this window listed it. */
+  /** What another window, or a message (`said`), did to a chat since this window listed it. */
   const change = (id: string, to: Partial<StoredChat>) => {
     const before = chat(id)
     const count = Math.abs(before.settleRevision)
-    const used = 'generation' in to || (to.pinned === true && before.settledAt !== null)
+    const used = 'said' in to || (to.pinned === true && before.settledAt !== null)
 
     chats.set(id, {
       ...before,
@@ -70,10 +73,10 @@ export function settleBackend(clock: () => number) {
         : undefined
 
   /** Whether the chat still is as the edit names it, where it names anything. */
-  const stands = (stored: StoredChat, { seen_generation, settle_revision }: SettleEdit): boolean =>
+  const stands = (stored: StoredChat, { seen_message_id, settle_revision }: SettleEdit): boolean =>
     (settle_revision ?? stored.settleRevision) === stored.settleRevision &&
-    (seen_generation ?? stored.generation) === stored.generation &&
-    !(stored.archived && (seen_generation !== undefined || settle_revision !== undefined))
+    (seen_message_id ?? stored.said) >= stored.said &&
+    !(stored.archived && (seen_message_id !== undefined || settle_revision !== undefined))
 
   return {
     change,
@@ -93,6 +96,7 @@ export function settleBackend(clock: () => number) {
       const pinned = edit.pinned ?? stored.pinned
 
       const refused =
+        ((edit.settle_revision ?? 0) < 0 ? 'invalid_params' : undefined) ??
         conflict(stored, edit) ??
         (moves && edit.settled
           ? (pinned && 'session_pinned') || (stored.archived && 'session_archived') || undefined

@@ -71,3 +71,6 @@ def test_session_listings_search_messages_only_through_the_timestamp_index(tmp_p
     # Preview (m) and last-active (_act_m) both run, and both only through idx_messages_session.
     assert {p.split()[1] for p in message_searches} == {"m", "_act_m"}, plans
     assert all(re.search(r"INDEX idx_messages_session \(", p) for p in message_searches), message_searches
+    # The sidebar's last message (_last_m) is the end of the other one, which has them in the order of their ids.
+    last = [p for p in plans if re.match(r"(SEARCH|SCAN) _last_m\b", p)]
+    assert bool(last) is (reader == "sidebar") and all("INDEX idx_messages_session_id (" in p for p in last), last

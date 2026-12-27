@@ -66,7 +66,7 @@ __all__ = [
 ]
 
 #: ``settled``, and what the caller saw of the chat where the edit is only for that, as ``sidebar`` takes them.
-SETTLE_FIELDS: Mapping[str, type] = {"settled": bool, "settle_revision": int, "seen_generation": int}
+SETTLE_FIELDS: Mapping[str, type] = {"settled": bool, "settle_revision": int, "seen_message_id": int}
 
 #: The sidebar metadata fields and their exact value types.
 METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden": bool, "pinned": bool, "unread": bool, **SETTLE_FIELDS}
@@ -333,7 +333,7 @@ class Sidebar(_Command):
 
     ``settled=True`` puts the chat away: ``session_pinned`` for a pinned one, unless the same command takes the pin off, ``session_archived`` for an archived one, the idle check's refusals over queued or running work; a chat that is settled already keeps its mark. ``settled=False`` brings it back. Each that moves the chat gives it the next ``settle_revision``, and new activity ends the last.
 
-    An edit can name what the caller saw. With ``settle_revision`` it takes back that settle or reopen, and with ``seen_generation`` it settles a chat whose row counted that many turns; where the chat has moved on since, or was archived, none of the command is applied. The receipt has ``settled``, ``settled_at`` and ``settle_revision`` as they are now, and in ``settled_changed`` whether it was this command that moved the chat."""
+    An edit can name what the caller saw. With ``settle_revision`` it takes back that settle or reopen, and with ``seen_message_id`` (the row's ``last_message_id``, 0 for none) it settles a chat in which nothing was said after that message, whichever of its segments either is in; where the chat has moved on since, or was archived, none of the command is applied. The receipt has ``settled``, ``settled_at`` and ``settle_revision`` as they are now, and in ``settled_changed`` whether it was this command that moved the chat."""
 
     title: str | None = None
     archived: bool | None = None
@@ -342,7 +342,7 @@ class Sidebar(_Command):
     unread: bool | None = None
     settled: bool | None = None
     settle_revision: int | None = None
-    seen_generation: int | None = None
+    seen_message_id: int | None = None
     project_membership: ProjectMembership | None = None
     operation: ClassVar[str] = "sidebar"
     _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread", *SETTLE_FIELDS)
@@ -422,11 +422,11 @@ def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationComman
 
 def _settles_consistently(payload: dict[str, Any]) -> bool:
     """False when the payload's ``settled`` contradicts itself: a chat put away and kept in view at once, or what the caller saw without the settle or reopen it is for. That may leave the whole command undone, so no edit but the pin's goes with it."""
-    settled, seen = payload.get("settled"), [payload[key] for key in ("settle_revision", "seen_generation") if key in payload]
+    settled, seen = payload.get("settled"), [payload[key] for key in ("settle_revision", "seen_message_id") if key in payload]
     if settled is True and (payload.get("pinned") is True or payload.get("archived") is True):
         return False
     return not seen or (
-        set(payload) <= {*SETTLE_FIELDS, "pinned"} and settled in ((True,) if "seen_generation" in payload else (True, False))
+        set(payload) <= {*SETTLE_FIELDS, "pinned"} and settled in ((True,) if "seen_message_id" in payload else (True, False))
         and all(isinstance(value, int) and value >= 0 for value in seen))
 
 

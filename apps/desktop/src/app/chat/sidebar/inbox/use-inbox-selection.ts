@@ -18,9 +18,9 @@ import {
   clearInboxSelection,
   focusNear,
   type InboxShortcut,
+  keepInboxSelected,
   pickKind,
-  setInboxSelectable,
-  setInboxSelected
+  setInboxSelectable
 } from './inbox-selection'
 import { reopenPicked, settleChats, undoLastSettle } from './settle-actions'
 import { useSettleCopy } from './settle-copy'
@@ -67,7 +67,7 @@ export function useInboxSelection({
 }: InboxSelectionOptions) {
   const { t } = useI18n()
   const copy = useSettleCopy()
-  const { anchor, id, keys, kind } = useStore($inboxSelection)
+  const { anchor, chats, id, kind } = useStore($inboxSelection)
   const dots = useStore($sessionDotStateById)
   const turns = useStore($inboxTurns)
   const settlingOwners = useStore($settlingOwners)
@@ -93,20 +93,19 @@ export function useInboxSelection({
         live: isUnderWay(row, dots, turns),
         pinned: pinnedIds.has(key),
         settled: settledKeys.has(settledKey(row))
-      })
+      }),
+      row
     }
   })
 
   const order = listed.map(chat => chat.key)
-  const shown = listed.map(chat => `${chat.kind}${chat.key}`).join('\n')
-  const picked = rows.filter((_, index) => listed[index].kind === kind && keys.has(listed[index].key))
+  // As they were when they were picked.
+  const picked = listed.flatMap(chat => (chat.kind === kind && chats.get(chat.key)) || [])
   const active = picked.length > 0
   /** The chat picking had come to, or one of the picked where that has left the list: the focus goes on from it. */
-  const here = [anchor, ...keys].find(key => key !== null && order.includes(key)) ?? ''
+  const here = [anchor, ...chats.keys()].find(key => key !== null && order.includes(key)) ?? ''
 
-  // `shown` is `listed` by value.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => setInboxSelectable(listed), [shown])
+  useEffect(() => setInboxSelectable(listed))
   useEffect(() => clearInboxSelection, [scope])
 
   // The chats acted on left their place, and the control or row that had the focus may have gone with
@@ -132,9 +131,9 @@ export function useInboxSelection({
     focusHere()
   }
 
-  const reopen = async (chats: readonly SessionInfo[]) => {
-    const outcome = await reopenPicked(chats, copy)
-    chats.filter(row => ![...outcome.changed, ...outcome.failed].includes(row)).forEach(onReopened)
+  const reopen = async (settled: readonly SessionInfo[]) => {
+    const outcome = await reopenPicked(settled, copy)
+    settled.filter(row => ![...outcome.changed, ...outcome.failed].includes(row)).forEach(onReopened)
 
     return outcome
   }
@@ -149,15 +148,15 @@ export function useInboxSelection({
     running.current = true
     setBusy(true)
     // A pin just taken off stays on the row until the list is read again.
-    const chats = picked.map(row => ({ ...row, pinned: false }))
+    const acted = picked.map(row => ({ ...row, pinned: false }))
 
     try {
-      const { failed, moved } = await (kind === 'settled' ? reopen(chats) : settleChats(chats, copy, inProject))
-      const done = keysOf(chats.filter(row => !failed.includes(row)))
+      const { failed, moved } = await (kind === 'settled' ? reopen(acted) : settleChats(acted, copy, inProject))
+      const done = keysOf(acted.filter(row => !failed.includes(row)))
       const now = $inboxSelection.get()
 
       if (now.kind === null || now.id === id) {
-        setInboxSelected([...now.keys].filter(key => !done.has(key)))
+        keepInboxSelected(key => !done.has(key))
         refocus(keysOf(moved.map(move => move.row)), here)
       }
     } catch (error) {

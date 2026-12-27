@@ -92,7 +92,13 @@ const shelve = (...rows: ReturnType<typeof chat>[]) => {
   $settledSessions.set(rows)
 }
 
-async function api({ body, method, path }: { body?: { settled?: boolean }; method?: string; path: string }) {
+interface ApiRequest {
+  body?: { seen_message_id?: number; settled?: boolean }
+  method?: string
+  path: string
+}
+
+async function api({ body, method, path }: ApiRequest) {
   const url = new URL(path, 'http://backend')
   const id = url.pathname.split('/')[3] ?? ''
 
@@ -102,6 +108,11 @@ async function api({ body, method, path }: { body?: { settled?: boolean }; metho
 
     if (refused.has(id)) {
       throw new Error(refusal)
+    }
+
+    // The list as it was read last is what the backend has.
+    if (Number(body?.seen_message_id) < Number($sessions.get().find(row => row.id === id)?.last_message_id)) {
+      return { settle_revision: 0, settled_at: null, settled_changed: false }
     }
 
     writes += 1
@@ -905,6 +916,28 @@ it.each([
   }
 )
 
+it('a picked chat in which something was said since stays open, though the list has that by now, and is counted', async () => {
+  mount()
+  click('Plan the trip')
+  click('Write the notes')
+
+  // As over a night asleep: nothing here saw it run, and the list is read again.
+  const since = { last_message_id: 9, message_count: 3, runtime_generation: 1, unread: true }
+  act(() => $sessions.set(chats.map(row => (row.id === 'notes' ? { ...row, ...since } : row))))
+  expect(picked()).toEqual(['Plan the trip', 'Write the notes'])
+
+  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+  expect($notifications.get()[0].message).toBe('Settled 1 chat. 1 changed since, left as is.')
+  expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes', 'Compare engines'])
+  await waitFor(() => expect(picked()).toEqual([]))
+
+  // Picked anew it is meant with that.
+  click('Write the notes')
+  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
+  await waitFor(() => expect(titlesIn(list())).toEqual(['Fix the header', 'Compare engines']))
+})
+
 it('in a search, chats reopened together lose the Settled tag and Undo brings it back', async () => {
   history.default = [found(1, { settled_at: 900 }), found(2, { settled_at: 800 })]
   mount()
@@ -1073,6 +1106,28 @@ it('the chats of a chosen project are picked, settled and reopened like any othe
   fireEvent.click(within(bar()!).getByRole('button', { name: 'Reopen' }))
   await waitFor(() => expect(settledCalls(false)).toEqual(['deep', 'header', 'notes']))
   await waitFor(() => expect(titlesIn(list())).toEqual(theirs))
+})
+
+it('a picked chat that is in the chosen project by its folder alone is let go once it is in another folder', async () => {
+  const inFolder = (cwd: string) => chats.map(row => (row.id === 'trip' ? { ...row, cwd, project_id: null } : row))
+  $portalAgentProjects.set({
+    [defaultKey]: {
+      projects: [{ createdAt: 1, folders: ['/work/site'], id: 'web', name: 'Website' }],
+      sessionProject: {}
+    }
+  })
+  $sessions.set(inFolder('/work/site/docs'))
+  mount()
+  act(() => $inboxProject.set(web))
+  click('Plan the trip')
+  click('Fix the header')
+  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+
+  act(() => $sessions.set(inFolder('/work/elsewhere')))
+  expect(picked()).toEqual(['Fix the header'])
+  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
+  await waitFor(() => expect(bar()).toBeNull())
+  expect(settledCalls(true)).toEqual(['header'])
 })
 
 // ── The strip, in New chat's place ──────────────────────────────────────────────────────────────

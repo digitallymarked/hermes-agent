@@ -355,7 +355,7 @@ class SessionRename(BaseModel):
     unread: Optional[StrictBool] = None
     settled: Optional[StrictBool] = None  # done for now; new activity or a pin makes the chat active again
     settle_revision: Optional[StrictInt] = None  # only while this is its last settle or reopen, and it is unused since (an undo)
-    seen_generation: Optional[StrictInt] = None  # with settled=True: only while it has run no turn since this runtime_generation
+    seen_message_id: Optional[StrictInt] = None  # with settled=True: only while nothing was said since its row's last_message_id
     project_membership: Optional[ProjectMembershipEdit] = None
     profile: Optional[str] = None  # session owned by another profile (opens its state.db)
 

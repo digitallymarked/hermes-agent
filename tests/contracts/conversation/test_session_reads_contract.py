@@ -383,19 +383,19 @@ def test_live_listing_facts_name_the_last_turn_and_how_it_ended(backend, scope_a
 def test_live_listing_facts_name_the_turn_that_ran_last_not_the_one_sent_last(backend, scope_a):
     store_a = backend.open(scope_a)
     require_capability(backend, "durable_admissions")
-    sid, before = SessionId("lt-2"), SessionId("lt-before")
-    for new in ("lt-2", "lt-before"):
+    sid, before, fresh = SessionId("lt-2"), SessionId("lt-before"), SessionId("lt-fresh")
+    for new in (sid, before, fresh):
         store_a.sessions.create(_new(new))
     epoch = backend.begin_epoch(scope_a, "instance-contract")
 
     def admit(request_id, intent="queue", target=sid):
         return store_a.admissions.admit(epoch=epoch, principal_id="p", session_id=target, request_id=request_id, payload={"text": request_id}, intent=intent)[0]
 
-    def run(expected, outcome):
-        claimed = store_a.admissions.claim(epoch=epoch, session_id=sid)
+    def run(expected, outcome, where=sid):
+        claimed = store_a.admissions.claim(epoch=epoch, session_id=where)
         assert claimed.admission_id == expected.admission_id
         store_a.admissions.settle(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, outcome=outcome)
-        row = store_a.sessions.live_listing_facts([sid]).rows[sid]
+        row = store_a.sessions.live_listing_facts([where]).rows[where]
         # CONTRACT: whatever ended just now is the last turn, though a redirect runs before prompts sent earlier.
         assert (row.last_turn, row.last_turn_outcome) == (claimed.generation, outcome)
 
@@ -408,9 +408,11 @@ def test_live_listing_facts_name_the_turn_that_ran_last_not_the_one_sent_last(ba
     run(later, "completed")
     run(admit("redirect-3", "redirect"), "failed")
     run(admit("queued-3"), "completed")
-    # CONTRACT: so it is with a prompt that moved here from another session and keeps its earlier place in the order.
-    store_a.admissions.rehome_queued(epoch=epoch, old_session_id=before, new_session_id=sid, principal_prefix="p")
-    run(moved, "failed")
+    # CONTRACT: a prompt that moves to a fresh session keeps its place, ahead of the ones sent there.
+    newer = admit("queued-4", target=fresh)
+    store_a.admissions.rehome_queued(epoch=epoch, old_session_id=before, new_session_id=fresh, principal_prefix="p")
+    run(moved, "failed", fresh)
+    run(newer, "completed", fresh)
 
 
 # ── store-wide firsts ─────────────────────────────────────────────────────────

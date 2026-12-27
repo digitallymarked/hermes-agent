@@ -60,12 +60,27 @@ def test_a_settle_takes_the_pin_off_and_its_undo_puts_it_back_in_the_same_edit(c
     assert client.get("/api/sessions/done").json()["pinned"] == 1
 
 
-def test_a_settle_names_the_turns_its_row_had_run(client):
-    row = client.get("/api/sessions/done").json()
+def _last_message(client, sid):
+    """The last message that the chat's row tells of, which is one and the same wherever the row is read."""
+    pages = [client.get("/api/profiles/sessions").json(), client.get("/api/profiles/sessions/sidebar").json()["recents"],
+             client.get("/api/sessions", params={"order": "recent"}).json()]
+    rows = [client.get(f"/api/sessions/{sid}").json(), *(row for page in pages for row in page["sessions"] if row["id"] == sid)]
+    [last] = {row["last_message_id"] for row in rows}
+    assert len(rows) == 4
+    return last
 
-    unseen = _edit(client, "done", settled=True, seen_generation=row["runtime_generation"] + 1).json()
+
+def test_a_settle_names_the_last_message_its_row_told_of(client):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages
+
+    seen = _last_message(client, "done")
+    with open_persistence(profile_scope()) as store:
+        seed_messages(store, "done", {"role": "assistant", "content": "one more thing"})
+
+    unseen = _edit(client, "done", settled=True, seen_message_id=seen).json()
     assert (unseen["settled"], unseen["settled_changed"]) == (False, False)
-    assert _edit(client, "done", settled=True, seen_generation=row["runtime_generation"]).json()["settled_changed"] is True
+    assert _edit(client, "done", settled=True, seen_message_id=_last_message(client, "done")).json()["settled_changed"] is True
 
 
 def test_a_settle_over_a_pin_and_one_that_contradicts_itself_are_refused(client):

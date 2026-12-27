@@ -282,6 +282,7 @@ def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = 
         continuation_kind=row.get("continuation_kind"),
         compact=compact,
         first_branch_message=row.get("first_branch_message") or None,
+        last_message_id=row.get("last_message_id"),
     )
 
 
@@ -1136,13 +1137,15 @@ class SQLiteSessionRepository:
                 "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
                 "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
                 "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
-            # Only a claim stamps ``transcript_mark``, so steers and cancelled prompts are skipped. The highest generation
-            # ran last, not the last one sent (a redirect goes first, a prompt that moved here keeps its place), and
-            # ``outcome`` is of the row that has it.
+            # Only a claim stamps ``transcript_mark``, so steers and cancelled prompts are skipped. Turns run in the order
+            # they were sent, but for redirects, which go first: the last one sent, or the last that is no redirect, ran
+            # last. That is the higher generation of the two, and ``outcome`` is of its row. Two lookups for each chat,
+            # as this is polled and a chat can have run thousands.
             ended = {row['target_session_id']: row for row in conn.execute(
-                "SELECT target_session_id, MAX(generation) AS generation, outcome FROM session_admissions "
-                "WHERE target_session_id IN (SELECT value FROM json_each(?)) AND status = 'terminal' "
-                "AND transcript_mark IS NOT NULL GROUP BY target_session_id", (ids,))}
+                "SELECT target_session_id, MAX(generation) AS generation, outcome FROM session_admissions WHERE seq IN ("
+                "SELECT (SELECT seq FROM session_admissions WHERE target_session_id = chat.value AND status = 'terminal' "
+                "AND transcript_mark IS NOT NULL AND (sent.value OR intent != 'redirect') ORDER BY seq DESC LIMIT 1) "
+                "FROM json_each(?) chat, json_each('[0, 1]') sent) GROUP BY target_session_id", (ids,))}
             return rows, pending, ended
 
         with refusals(holder):

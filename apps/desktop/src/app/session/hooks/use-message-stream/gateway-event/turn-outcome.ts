@@ -27,5 +27,11 @@ export function noteTurnEnd(
   interrupted = false
 ): void {
   const { stopped, turn } = turnOf(ctx, runtimeId)
-  noteTurnEnded({ ...turn, kind: stopped || interrupted ? null : kind })
+  const saved = ctx.payload?.persisted_turn?.row_ids
+
+  noteTurnEnded({
+    ...turn,
+    kind: stopped || interrupted ? null : kind,
+    message: saved?.length ? Math.max(...saved) : undefined
+  })
 }

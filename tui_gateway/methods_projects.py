@@ -423,7 +423,8 @@ def _project_tree_row(entry) -> dict:
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
         "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,
         "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root,
-        "project_id": s.project_id, "runtime_revision": s.runtime_revision, "runtime_generation": s.runtime_generation}
+        "project_id": s.project_id, "runtime_revision": s.runtime_revision, "runtime_generation": s.runtime_generation,
+        "last_message_id": entry.last_message_id}
 
 
 def _project_tree_inputs(

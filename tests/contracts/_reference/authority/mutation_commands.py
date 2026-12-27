@@ -50,8 +50,7 @@ def _settle(repo: Any, session_id: str, settle: Mapping[str, Any], unpins: bool)
             if chat[flag] and not (unpins and flag == "pinned"):
                 raise AuthorityRefusal(f"session_{flag}", field="settled")
         guards.require_idle(store, authority, tables, [row["session_id"] for row in segments])
-        turns = {session_runtime(authority, SessionId(row["session_id"]))["generation"] for row in segments}
-        moves = settle.get("seen_generation") in (None, *turns)
+        moves = not settled.said_since(store, store.scope, segments, settle.get("seen_message_id"))
         at = max(time.time(), settled.last_active(store, store.scope, chat))
     if moves:
         now, revision = wanted, max(abs(row["settle_revision"]) for row in segments) + 1

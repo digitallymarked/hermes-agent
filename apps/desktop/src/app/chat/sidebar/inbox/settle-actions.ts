@@ -48,31 +48,26 @@ interface Undo {
   shortcut?: boolean
 }
 
-const cardOf = (id: null | string) => $notifications.get().find(card => card.id === id)
+/** The cards that this has said something on. */
+const said = new Set<string>()
+const ours = () => $notifications.get().filter(card => said.has(card.id))
 
-/** The card of the last notice that goes by itself. */
-let passing: null | string = null
+/** Say something, in front of all that was said here before. The stack keeps in front what was there first, so the new
+ *  words go on that card, where they are read out too. What it said goes on behind them, and is in front again after them,
+ *  if it still holds: that something failed, or an Undo that is on offer yet. Words that are up already come on a card of
+ *  their own, or nothing would seem to have happened. */
+function say(notice: NotificationInput): void {
+  ours()
+    .filter(card => card.message === notice.message)
+    .forEach(card => dismissNotification(card.id))
 
-/** Say something that goes by itself, on that card where it is still up: the stack keeps the card in front that was there
- *  first, and a new one would wait behind it. The words it has already get a new card, or nothing would seem to have
- *  happened. */
-function mention(notice: NotificationInput): string {
-  const card = cardOf(passing)
+  const [last] = ours()
 
-  // The last action's Undo does not go for one that did nothing.
-  if (card?.action && !notice.action) {
-    return notify(notice)
+  if (last?.action || last?.kind === 'warning') {
+    said.add(notify({ ...last, durationMs: 0, id: undefined }))
   }
 
-  const repeated = card?.message === notice.message
-
-  if (card && repeated) {
-    dismissNotification(card.id)
-  }
-
-  passing = notify({ ...notice, id: repeated ? undefined : card?.id })
-
-  return passing
+  said.add(notify({ ...notice, id: last?.id }))
 }
 
 /** Ends the one Undo there is, the last action's. */
@@ -82,14 +77,13 @@ let endUndo: (() => void) | null = null
  *  take back: once, whether by the notice's button or by the shortcut. What could not be done stays said after that. The
  *  Undo is the Inbox's alone, and goes when that does: no other sidebar settles anything. */
 function tell(notice: NotificationInput, { copy, held, moved, shortcut }: Undo): void {
-  const lasting = notice.kind === 'warning'
-  const say = lasting ? notify : mention
-
   if (moved.length === 0 || !$inboxShowing.get()) {
-    say({ ...notice, durationMs: lasting ? 0 : UNDO_MS })
+    say(notice)
 
     return
   }
+
+  const lasting = notice.kind === 'warning'
 
   const take = () => {
     if (endUndo === end) {
@@ -98,7 +92,7 @@ function tell(notice: NotificationInput, { copy, held, moved, shortcut }: Undo):
     }
   }
 
-  const id = say({ ...notice, action: { label: copy.undo, onClick: take }, durationMs: 0 })
+  say({ ...notice, action: { label: copy.undo, onClick: take }, durationMs: 0 })
 
   const end = () => {
     clearTimeout(timer)
@@ -109,10 +103,10 @@ function tell(notice: NotificationInput, { copy, held, moved, shortcut }: Undo):
       $lastSettleUndo.set(null)
     }
 
-    // The card can be the next action's by now.
-    if (cardOf(id)?.action?.onClick === take) {
-      ;(lasting ? retireNotificationAction : dismissNotification)(id)
-    }
+    // On whichever card it has come to be.
+    ours()
+      .filter(card => card.action?.onClick === take)
+      .forEach(card => (lasting ? retireNotificationAction : dismissNotification)(card.id))
   }
 
   const timer = setTimeout(end, UNDO_MS)
@@ -186,10 +180,8 @@ async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: Se
 
   refreshProjectsOf(outcome, held)
 
-  if (failed.length > 0) {
-    notify({ kind: 'error', message })
-  } else if (message) {
-    mention({ message })
+  if (message) {
+    say({ kind: failed.length > 0 ? 'warning' : 'info', message })
   }
 }
 
@@ -233,9 +225,9 @@ export async function settleChat(row: SessionInfo, copy: SettleCopy, pick?: Sett
   const left = live.length > 0 ? copy.refusedOne(title) : sentence(leftAlone(outcome, copy))
 
   if (left) {
-    mention({ message: left })
+    say({ message: left })
   } else if (failed.length > 0) {
-    notify({ kind: 'error', message: copy.leftFailed(1) })
+    say({ kind: 'warning', message: copy.leftFailed(1) })
   }
 
   refreshProjectsOf(outcome, held)
