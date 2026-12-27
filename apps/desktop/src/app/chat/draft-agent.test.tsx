@@ -3,15 +3,17 @@
 import { useStore } from '@nanostores/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useFreshSessionRequest } from '@/app/contrib/wiring-effects'
 import { DeleteProfileDialog } from '@/app/profiles/delete-profile-dialog'
+import { routeSessionId } from '@/app/routes'
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import { prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { disconnectSavedConnection } from '@/app/settings/disconnect-connection'
+import { useOverlayRouting } from '@/app/shell/hooks/use-overlay-routing'
 import type { ClientSessionState } from '@/app/types'
 import { I18nProvider } from '@/i18n'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -47,6 +49,7 @@ import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import {
   $currentCwd,
   $currentReasoningEffort,
+  $freshDraftReady,
   $gatewayState,
   $selectedStoredSessionId,
   _resetSessionOwnerHintsForTests,
@@ -58,6 +61,7 @@ import {
   setCurrentFastMode,
   setCurrentReasoningEffort,
   setCurrentServiceTier,
+  setFreshDraftReady,
   setSelectedStoredSessionId,
   setSessions
 } from '@/store/session'
@@ -162,7 +166,7 @@ const choose = async (agent: typeof HERMES) => {
   await arrived()
 }
 
-const listAgents = (listed: (typeof HERMES)[]) =>
+const listAgents = (listed: (typeof HERMES)[], ...sources: { connectionId: string; error: string }[]) =>
   $fleetRoster.set({
     agents: listed.map(({ connectionId, profile }) => ({
       connectionId,
@@ -172,7 +176,7 @@ const listAgents = (listed: (typeof HERMES)[]) =>
       profileMetadata: { display_name: profile === 'atlas' ? 'Atlas' : 'Hermes' }
     })),
     primaryConnectionId: 'local',
-    sources: []
+    sources
   } as never)
 
 beforeEach(async () => {
@@ -995,6 +999,143 @@ describe('behind another chat, whose agent goes and the chat with it', () => {
     expect(agentChosenFor(null)).toEqual(chosen)
     expect(windowIsWith()).toEqual(left)
     expect($notifications.get().map(({ title }) => title)).toEqual(said)
+  })
+
+  it('is what Escape leads to from the Agents page that was opened over the chat which went', async () => {
+    const ref = <T,>(current: T) => ({ current })
+    const resumeSession = vi.fn(async (chat: string) => {
+      setFreshDraftReady(false)
+      setSelectedStoredSessionId(chat)
+    })
+    let go: ReturnType<typeof useNavigate>
+    let escape: () => void
+    let path = ''
+
+    /** What contrib/wiring puts together of the pages and the chat in main. */
+    function Main() {
+      const { pathname } = useLocation()
+      const selected = useStore($selectedStoredSessionId)
+      const routing = useOverlayRouting()
+      const chat = routeSessionId(pathname)
+      const main = {
+        activeSessionId: null,
+        activeSessionIdRef: ref<string | null>(null),
+        creatingSessionRef: ref(false),
+        routedSessionId: chat,
+        runtimeIdByStoredSessionIdRef: ref(new Map()),
+        selectedStoredSessionId: selected,
+        selectedStoredSessionIdRef: ref(selected)
+      }
+      const { openNewSessionTile, startFreshSessionDraft } = useSessionActions({
+        ...main,
+        busyRef: ref(false),
+        ensureSessionState: vi.fn(),
+        getRouteToken: () => pathname,
+        getRoutedStoredSessionId: () => chat,
+        navigate: useNavigate(),
+        requestGateway,
+        resetViewSync: vi.fn(),
+        sessionStateByRuntimeIdRef: ref(new Map()),
+        syncSessionStateToView: vi.fn(),
+        updateSessionState: vi.fn()
+      })
+
+      go = useNavigate()
+      escape = () => void routing.closeOverlayToPreviousRoute()
+      path = pathname
+      useDraftAgents(openNewSessionTile)
+      useFreshSessionRequest(startFreshSessionDraft)
+      useRouteResume({
+        ...main,
+        currentView: routing.currentView,
+        freshDraftReady: useStore($freshDraftReady),
+        gatewayState: 'open',
+        locationPathname: pathname,
+        resumeExhaustedSessionId: null,
+        resumeFailedSessionId: null,
+        resumeSession,
+        sessionResumeRequest: null,
+        startFreshSessionDraft
+      })
+
+      return null
+    }
+
+    window.hermesDesktop = { ...window.hermesDesktop, api: async () => ({ ok: true }) } as never
+    render(<Main />, { wrapper: MemoryRouter })
+    listAgents([HERMES, ATLAS, STUDIO_HERMES, STUDIO_ATLAS])
+    await choose(ATLAS)
+    stashSessionDraft(freshDraftScope(), 'Map a two-day hike.', [])
+    act(() => void go('/with-studio-atlas'))
+    await act(() => ensureGatewayAgent('studio', 'atlas'))
+    act(() => void go('/profiles'))
+    deleteStudioAtlas()
+    await waitFor(() => expect($selectedStoredSessionId.get()).toBeNull())
+    await arrived()
+    resumeSession.mockClear()
+    act(() => escape())
+
+    expect([path, resumeSession.mock.calls]).toEqual(['/', []])
+    expect(takeSessionDraft(freshDraftScope()).text).toBe('Map a two-day hike.')
+    expect(agentChosenFor(null)).toEqual(ATLAS)
+  })
+
+  const WAYS = {
+    'Quick Entry': (actions: ReturnType<typeof mountActions>) =>
+      act(async () => void (await actions.current.submitTextToNewSession('What is the weather?'))),
+    'the + of the tabs': (actions: ReturnType<typeof mountActions>) =>
+      act(async () => void (await actions.current.openNewSessionTile('center')))
+  }
+
+  /** New chats start with Atlas of the studio, but for the one in main. */
+  async function giveOneAnother() {
+    const actions = mountActions()
+
+    window.hermesDesktop = { ...window.hermesDesktop, api: async () => ({ ok: true }) } as never
+    renderHook(() => useFreshSessionRequest(actions.current.startFreshSessionDraft))
+    listAgents([HERMES, STUDIO_HERMES, STUDIO_ATLAS])
+    act(() => startSimplifiedAgentSession(STUDIO_ATLAS))
+    await arrived()
+    await choose(HERMES)
+
+    return actions
+  }
+
+  it.each(Object.entries(WAYS))(
+    'leaves the next new chat from %s to the default agent there, when it is who they start with',
+    async (_way, start) => {
+      const actions = await giveOneAnother()
+
+      act(() => setSelectedStoredSessionId('with-studio-atlas'))
+      await act(() => ensureGatewayAgent('studio', 'atlas'))
+      deleteStudioAtlas()
+      await waitFor(() => expect($selectedStoredSessionId.get()).toBeNull())
+      await arrived()
+      await start(actions)
+
+      expect(creates()).toMatchObject([STUDIO_HERMES])
+      expect(agentChosenFor(null)).toEqual(HERMES)
+    }
+  )
+
+  it.each([
+    { lists: () => $fleetRoster.set(null), what: 'before the agents are listed' },
+    { lists: () => listAgents([HERMES]), what: 'while none are listed for its machine' },
+    {
+      lists: () => listAgents([HERMES, STUDIO_HERMES], { connectionId: 'studio', error: 'connect-on-demand' }),
+      what: 'while its machine sleeps, and has its default agent in the list for all it has'
+    },
+    {
+      lists: () => listAgents([HERMES, STUDIO_HERMES], { connectionId: 'studio', error: 'fetch failed' }),
+      what: 'while its machine does not answer, and the list is one from before'
+    }
+  ])('is not taken for gone $what', async ({ lists }) => {
+    const actions = await giveOneAnother()
+
+    act(lists)
+    await WAYS['Quick Entry'](actions)
+
+    expect(creates()).toMatchObject([STUDIO_ATLAS])
   })
 })
 

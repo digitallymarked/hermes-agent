@@ -1,10 +1,12 @@
-import { mainChatOccupied } from '@/app/open-session'
+import { mainChatOccupied, opensOneChat } from '@/app/open-session'
+import { prepareNewSessionFor } from '@/app/session/new-session-route'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import { supportsBrowserDraftUrl } from '@/lib/browser-session-url'
+import { $defaultProfileRoute, beginProfilePick } from '@/store/default-profile'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
-import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile, requestFreshSession } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 
@@ -46,6 +48,10 @@ export function startSimplifiedAgentSession(
       profile: agent.profile,
       ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
     })
+  } else if (opensOneChat() && agent.profile === $defaultProfileRoute.get()?.profile) {
+    // The default, on a gateway without a name (`$defaultAgent`): as New session has it, and not where the window is.
+    prepareNewSessionFor({ profile: agent.profile, route: null }, beginProfilePick())
+    requestFreshSession()
   } else {
     newSessionInProfile(agent.profile)
   }

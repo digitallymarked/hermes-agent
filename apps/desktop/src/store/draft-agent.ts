@@ -4,13 +4,19 @@
  * It is held where the owner of the unsent chat always is (`$newChatRoute` and its kin), so that Send, the chat's row and
  * the box itself all read the one thing. Here is only who new chats start with otherwise, for every one but that.
  */
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom, computed, map } from 'nanostores'
 
 import { routeSessionId } from '@/app/routes'
+import { hostHas } from '@/lib/host-capabilities'
 
 import { $freshDraftKey, freshDraftScope, newSessionDraftAnnouncedFor } from './composer'
 import { $connectionsRegistry } from './connection-registry-state'
+import { $defaultProfileRoute } from './default-profile'
+import { $fleetRoster } from './fleet-roster'
+import { $primaryGatewayRoute } from './gateway-primary-route'
 import { notifyError } from './notifications'
+import { machineOrderKey } from './portal-agent-order'
 import { isPortalOwnerRegistered } from './portal-projects'
 import {
   $activeGatewayProfile,
@@ -28,6 +34,7 @@ import {
 } from './profile'
 import { $selectedStoredSessionId } from './session'
 import { noteUserSessionOpen } from './session-open-intent'
+import { windowConnectionOverride } from './windows'
 
 interface NewChatOwner {
   profile: string
@@ -88,14 +95,50 @@ function waitForDraftToEnd(): () => void {
   return () => stops.forEach(stop => stop())
 }
 
-/** Who a new chat starts with while the open one has an agent of its own choosing; null while it has none. Once that
- *  machine was removed, in whichever window, it is the default agent where this one is. */
+/** The saved default agent with its machine. One that was saved without is on the app's own gateway, as New session has it
+ *  (new-session-route.ts), and never where the open chat is. It stays without while that gateway has no name, as with
+ *  HERMES_DESKTOP_REMOTE_URL. */
+export const $defaultAgent = computed(
+  [$defaultProfileRoute, $primaryGatewayRoute, $connectionsRegistry],
+  (saved, { connectionId }, registry) => {
+    // A window that was opened on another machine has that one's gateway for its own, and not the app's. The Webapp's is
+    // always the machine that serves it, whatever the list has.
+    const app = hostHas('servingOriginConnection') ? LOCAL_CONNECTION_ID : (registry?.primary ?? LOCAL_CONNECTION_ID)
+    const own = windowConnectionOverride() ? app : connectionId
+
+    return saved && { ...saved, connectionId: saved.connectionId ?? own }
+  }
+)
+
+/** Whether an agent is not there any more: its machine was removed, or lists others and not this one. */
+export function isGone({ connectionId, profile, targetProfile }: ChosenAgent): boolean {
+  const { agents = [], sources = [] } = $fleetRoster.get() ?? {}
+  const isThere = (item: { connectionId: string }) => item.connectionId === machineOrderKey(connectionId)
+  const listed = agents.filter(isThere).map(agent => agent.targetProfile || agent.profile)
+  // With an error it is an older list, or a stand-in for one while the machine sleeps (rememberSshEnumeration).
+  const isItsOwn = !sources.some(source => source.error && isThere(source))
+
+  return (
+    !isPortalOwnerRegistered({ connectionId, profile }) ||
+    (isItsOwn && listed.length > 0 && !listed.includes(targetProfile || profile))
+  )
+}
+
+/** Who a new chat starts with while the open one has an agent of its own choosing; null while it has none. Once that is
+ *  gone it is its machine's default agent, or the one where this window is once the machine went, in whichever window. */
 export function usualNewChatOwner(): NewChatOwner | null {
   const usual = choiceInForce()?.usual ?? null
 
-  return usual?.route && !isPortalOwnerRegistered(usual.route)
-    ? { profile: 'default', route: resolveActiveSourceOwnerRoute('default') }
-    : usual
+  if (!usual?.route || !isGone(usual.route)) {
+    return usual
+  }
+
+  const route = { connectionId: usual.route.connectionId, profile: 'default' }
+
+  return {
+    profile: 'default',
+    route: isPortalOwnerRegistered(route) ? route : resolveActiveSourceOwnerRoute('default')
+  }
 }
 
 /** Whether an address that names this agent for the open new chat is out of date: it goes on naming the usual one, and

@@ -1,6 +1,7 @@
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
+import { $inboxShowing } from '@/store/chat-inbox'
 import { $defaultProfileRoute, clearProfilePick, profilePickedInWindow } from '@/store/default-profile'
-import { usualNewChatOwner } from '@/store/draft-agent'
+import { $defaultAgent, usualNewChatOwner } from '@/store/draft-agent'
 import { notifyError } from '@/store/notifications'
 import {
   $newChatProfile,
@@ -42,7 +43,9 @@ export function defaultNewSessionTarget(): { profile: string; route: AgentProfil
   // seed here would undo a later device/profile selection. Only an explicit
   // "Open profile in new window" makes the peer's launch route a default.
   const profile = !isPeerInstanceWindow() || isProfilePinnedWindow() ? windowProfileOverride() : null
-  const saved = profile ? { connectionId: windowConnectionOverride(), profile } : $defaultProfileRoute.get()
+  // With the one list of chats it is on the machine that the sidebar's New chat has it on.
+  const $default = $inboxShowing.get() ? $defaultAgent : $defaultProfileRoute
+  const saved = profile ? { connectionId: windowConnectionOverride(), profile } : $default.get()
 
   if (!saved) {
     return usualNewChatOwner()

@@ -1,14 +1,13 @@
 import { useStore } from '@nanostores/react'
 
-import { $defaultProfileRoute } from '@/store/default-profile'
-import { $usualMachine } from '@/store/draft-agent'
+import { $defaultAgent, $usualMachine } from '@/store/draft-agent'
 import { $profiles } from '@/store/profile'
 
 import { useSimplifiedOwner } from '../use-simplified-agents'
 
 /** The agent every new chat starts with: the one saved as default, else the machine's own default. */
 export function useOrchestrator(): { connectionId: null | string; profile: string } {
-  const route = useStore($defaultProfileRoute)
+  const route = useStore($defaultAgent)
   const profiles = useStore($profiles)
   const usualMachine = useStore($usualMachine)
   const ambientOwner = useSimplifiedOwner()

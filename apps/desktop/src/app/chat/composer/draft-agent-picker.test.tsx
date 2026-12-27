@@ -22,7 +22,9 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import {
@@ -233,6 +235,8 @@ afterEach(() => {
   $newChatRoute.set(null)
   $newChatProfile.set(null)
   captureNewChatSource(null)
+  $defaultProfileRoute.set(null)
+  $primaryGatewayRoute.set({ connectionId: null, mode: null })
   $fleetRoster.set(null)
   $gatewayState.set('idle')
   setConnection(null)
@@ -255,6 +259,22 @@ describe('the agent in a new chat’s message box', () => {
     expect(rows().map(row => row.getAttribute('aria-checked'))).toEqual(['true', 'false'])
     expect(groupChat()).toBeTruthy()
   })
+
+  it.each([
+    { machine: 'This device', own: 'local' },
+    { machine: 'Studio', own: 'studio' }
+  ])(
+    'has as Default, where that was saved without its machine, the one on the app’s own: $machine',
+    async ({ machine, own }) => {
+      listAgents([HERMES, ATLAS, STUDIO_ATLAS])
+      $primaryGatewayRoute.set({ connectionId: own, mode: null })
+      $defaultProfileRoute.set({ connectionId: null, profile: 'atlas' })
+      await show()
+      openMenu()
+
+      expect(said().filter(row => row?.includes('Default'))).toEqual([`AtlasDefault · ${machine}`])
+    }
+  )
 
   it('is whoever is chosen, with what is typed as it was and the caret back in the box', async () => {
     await show()

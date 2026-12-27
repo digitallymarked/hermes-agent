@@ -18,9 +18,9 @@ import {
   agentChosenFor,
   chooseDraftAgent,
   type ChosenAgent,
+  isGone,
   tabsGivenAgent
 } from '@/store/draft-agent'
-import { $fleetRoster } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
@@ -29,8 +29,7 @@ import {
   $portalAgentProjects,
   agentPortalProjectsFor,
   armPortalProjectNewChat,
-  clearPendingPortalProjectNewChat,
-  isPortalOwnerRegistered
+  clearPendingPortalProjectNewChat
 } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -61,7 +60,7 @@ import { replaceSessionSlot } from '@/store/session-states/chat-splits'
 import { requestComposerFocus } from './composer/focus'
 import { tileHasUnsentText } from './reuse-draft-tab'
 import { newSessionSplitTarget } from './sidebar/simplified-new-session-model'
-import { agentKey, agentOwner } from './sidebar/use-simplified-agents'
+import { agentOwner } from './sidebar/use-simplified-agents'
 
 /** What main's box offers (models, effort, commands, folders) is from the gateway the window is on, so that goes to the
  *  chosen agent's. */
@@ -127,18 +126,6 @@ export function giveDraftTo(agent: ChosenAgent): void {
   }
 
   goToDraftAgent()
-}
-
-/** Whether an agent is not there any more: its machine was removed, or lists others and not this one. */
-function isGone(agent: ChosenAgent): boolean {
-  const onItsMachine = ($fleetRoster.get()?.agents ?? []).filter(
-    ({ connectionId }) => machineOrderKey(connectionId) === machineOrderKey(agent.connectionId)
-  )
-
-  return (
-    !isPortalOwnerRegistered(agent) ||
-    (onItsMachine.length > 0 && !onItsMachine.some(listed => agentKey(listed) === agentKey(agent)))
-  )
 }
 
 type OpenNewSessionTile = ReturnType<typeof useSessionActions>['openNewSessionTile']
