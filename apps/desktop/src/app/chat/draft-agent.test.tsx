@@ -348,11 +348,10 @@ describe('the new chats after it', () => {
   it('start with the usual agent from Quick Entry, while it is still unsent', async () => {
     const actions = mountActions()
 
-    requestGateway.mockResolvedValue({ info: {}, session_id: 'runtime-q', stored_session_id: 'stored-q' })
     await choose(STUDIO_ATLAS)
     await act(async () => void (await actions.current.submitTextToNewSession('What is the weather?')))
 
-    expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'default' }))
+    expect(creates()).toMatchObject([HERMES])
   })
 
   it('leave the saved default alone', async () => {

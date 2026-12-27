@@ -98,6 +98,26 @@ function rejectedField(params: Record<string, unknown>, error: unknown): Droppab
   return undefined
 }
 
+// The owner each `desktopSessionCreateParams` result was made for.
+const createOwners = new WeakMap<Record<string, unknown>, AgentProfileRoute | null>()
+
+/** The exact owner picked for a caller that named none (Quick Entry), null on the legacy profile path. Throws when the
+ *  window is not with it: activation also resolves when the gateway did not come up, and the window is then still on
+ *  one that can serve another machine's agent of the same name. */
+export function activatedCreateOwner(params: Record<string, unknown>): AgentProfileRoute | null {
+  const owner = createOwners.get(params) ?? null
+
+  if (
+    owner &&
+    (activeGatewayConnectionId() !== owner.connectionId ||
+      normalizeProfileKey($activeGatewayProfile.get()) !== normalizeProfileKey(owner.profile))
+  ) {
+    throw new Error(`Could not activate profile "${owner.profile}" on connection "${owner.connectionId}"`)
+  }
+
+  return owner
+}
+
 /** `session.create` on the captured owner route (or the window's gateway). */
 export async function createGatewaySession(
   route: AgentProfileRoute | null,
@@ -239,7 +259,7 @@ export async function desktopSessionCreateParams(
     await ensureGatewayProfile(profile)
   }
 
-  return {
+  const params = {
     cols: 96,
     source: 'desktop',
     ...(cwd && { cwd }),
@@ -256,4 +276,8 @@ export async function desktopSessionCreateParams(
         }
       : {})
   }
+
+  createOwners.set(params, capturedRoute)
+
+  return params
 }

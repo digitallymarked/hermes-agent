@@ -194,7 +194,7 @@ import {
   resumedViewMessages
 } from './resume-reconcile'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
-import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
+import { activatedCreateOwner, createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
 import { settledRunning, turnSettledSinceAnyView } from './settled-turns'
 import { tileWorkspaceScope } from './tile-workspace-scope'
@@ -717,7 +717,11 @@ export function useSessionActions({
       const startingRouteToken = getRouteToken()
       const startingSelectedStoredId = selectedStoredSessionIdRef.current
       const params = await desktopSessionCreateParams(resolveNewSessionCwd())
-      const created = await createGatewaySession(null, params, requestGateway)
+      // One exact owner for the chat and its prompt, as in createBackendSessionForSend. Without it the
+      // create goes to the gateway of the chat in front, and the prompt to the primary's agent of that name.
+      const capturedRoute = activatedCreateOwner(params)
+      const profile = $activeGatewayProfile.get()
+      const created = await createGatewaySession(capturedRoute, params, requestGateway)
       const stored = created.stored_session_id
 
       if (!stored) {
@@ -739,6 +743,11 @@ export function useSessionActions({
         throw new Error(`Quick Entry destination changed mid-create: ${drift}`)
       }
 
+      // With no exact owner the prompt follows the window's profile, so that must still be the create's.
+      if (!capturedRoute && $activeGatewayProfile.get() !== profile) {
+        throw new Error(`Quick Entry destination changed mid-create: ${profile}->${$activeGatewayProfile.get()}`)
+      }
+
       // The owner is the requesting submit's correlation when the caller knows
       // it (quick entry); otherwise this call owns its own generation.
       const pinOwner = owner ?? `new-session-${created.session_id}`
@@ -748,7 +757,8 @@ export function useSessionActions({
         markSessionCreatedThisRun(stored)
         runtimeIdByStoredSessionIdRef.current.set(stored, created.session_id)
         ensureSessionState(created.session_id, stored)
-        upsertOptimisticSession(created, stored, null, text.trim())
+        holdSessionOwnerUntilForeground(stored, capturedRoute)
+        upsertOptimisticSession(created, stored, null, text.trim(), null, undefined, capturedRoute)
         // The route's warm resume paints this cached state as-is, so the first
         // user message has to be in it, as a composer send seeds it.
         const firstMessageId = `user-${created.session_id}`
