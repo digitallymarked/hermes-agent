@@ -39,8 +39,12 @@ import type { SettleCopy } from './settle-copy'
 
 const UNDO_MS = 8_000
 
-/** The chats that an action moved, for its Undo to take back, and no other. */
+/** Counts the actions as they are begun: a gateway can be slower to answer one than the next. */
+let begun = 0
+
+/** An action, and the chats that it moved, for its Undo to take back, and no other. */
 interface Undo {
+  action: number
   copy: SettleCopy
   held: HeldOwners
   moved: readonly SettleMove[]
@@ -48,15 +52,15 @@ interface Undo {
   shortcut?: boolean
 }
 
-/** The cards that this has said something on. */
-const said = new Set<string>()
+/** The cards that this has said something on, and of which action. */
+const said = new Map<string, number>()
 const ours = () => $notifications.get().filter(card => said.has(card.id))
 
 /** Say something, in front of all that was said here before. The stack keeps in front what was there first, so the new
  *  words go on that card, where they are read out too. What it said goes on behind them, and is in front again after them,
  *  if it still holds: that something failed, or an Undo that is on offer yet. Words that are up already come on a card of
  *  their own, or nothing would seem to have happened. */
-function say(notice: NotificationInput): void {
+function say(notice: NotificationInput, action: number): void {
   ours()
     .filter(card => card.message === notice.message)
     .forEach(card => dismissNotification(card.id))
@@ -64,21 +68,51 @@ function say(notice: NotificationInput): void {
   const [last] = ours()
 
   if (last?.action || last?.kind === 'warning') {
-    said.add(notify({ ...last, durationMs: 0, id: undefined }))
+    said.set(notify({ ...last, durationMs: 0, id: undefined }), said.get(last.id)!)
   }
 
-  said.add(notify({ ...notice, id: last?.id }))
+  said.set(notify({ ...notice, id: last?.id }), action)
 }
+
+/** What was answered late, that of the newest action first. */
+const late: [NotificationInput, Undo][] = []
+
+/** Whether a newer action has a notice up that goes by itself: an Undo on offer, or that its chats were left alone. */
+const isLate = ({ action }: Undo) =>
+  ours().some(card => (card.action || card.kind !== 'warning') && said.get(card.id)! > action)
+
+// Once that has gone, and not as it goes: a card whose button was pressed is closed only after what the button did.
+$notifications.listen(() =>
+  queueMicrotask(() => {
+    if (late.length > 0 && !isLate(late[0][1])) {
+      const [notice, undo] = late.shift()!
+
+      if (undo.held.current()) {
+        tell(notice, undo)
+      }
+    }
+  })
+)
 
 /** Ends the one Undo there is, the last action's. */
 let endUndo: (() => void) | null = null
 
-/** Say what came of an action, with an Undo of it for eight seconds, or until the next action or until nothing is left to
- *  take back: once, whether by the notice's button or by the shortcut. What could not be done stays said after that. The
- *  Undo is the Inbox's alone, and goes when that does: no other sidebar settles anything. */
-function tell(notice: NotificationInput, { copy, held, moved, shortcut }: Undo): void {
+/** Say what came of an action, in front at once or right after the notice of a newer one that goes by itself. An Undo of
+ *  it is there for eight seconds, or until the next action or until nothing is left to take back: once, whether by the
+ *  notice's button or by the shortcut. What could not be done stays said after that. The Undo is the Inbox's alone, and
+ *  goes when that does: no other sidebar settles anything. */
+function tell(notice: NotificationInput, undo: Undo): void {
+  const { action, copy, held, moved, shortcut } = undo
+
+  if (isLate(undo)) {
+    late.push([notice, undo])
+    late.sort(([, a], [, b]) => b.action - a.action)
+
+    return
+  }
+
   if (moved.length === 0 || !$inboxShowing.get()) {
-    say(notice)
+    say(notice, action)
 
     return
   }
@@ -92,7 +126,7 @@ function tell(notice: NotificationInput, { copy, held, moved, shortcut }: Undo):
     }
   }
 
-  say({ ...notice, action: { label: copy.undo, onClick: take }, durationMs: 0 })
+  say({ ...notice, action: { label: copy.undo, onClick: take }, durationMs: 0 }, action)
 
   const end = () => {
     clearTimeout(timer)
@@ -173,6 +207,7 @@ const leftAlone = ({ changed, live, pinned }: SettleOutcome, copy: SettleCopy) =
 
 /** Undo a settle or a reopen. It says only what it had to leave as it is. */
 async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: SettleCopy): Promise<void> {
+  const action = ++begun
   const outcome = await undoMoves(moves, held)
   const { failed } = outcome
   const unsaved = moves.some(move => move.settled) ? copy.reopenFailed : copy.leftFailed
@@ -181,7 +216,7 @@ async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: Se
   refreshProjectsOf(outcome, held)
 
   if (message) {
-    say({ kind: failed.length > 0 ? 'warning' : 'info', message })
+    tell({ kind: failed.length > 0 ? 'warning' : 'info', message }, { action, copy, held, moved: [] })
   }
 }
 
@@ -206,11 +241,12 @@ function report(
 
 /** Reopen the chats the user picked together, or one from its own row. */
 export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SettleOutcome> {
+  const action = ++begun
   const held = holdOwners()
   const outcome = await unsettleSessions(rows, held)
 
   refreshProjectsOf(outcome, held)
-  report(outcome, { copy, held, moved: outcome.moved }, copy.reopenedChats, copy.reopenFailed)
+  report(outcome, { action, copy, held, moved: outcome.moved }, copy.reopenedChats, copy.reopenFailed)
 
   return outcome
 }
@@ -218,22 +254,22 @@ export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCop
 /** Settle one chat the user picked. A pinned one loses its pin with that, where `unpins` says so, and has it back with
  *  the Undo. */
 export async function settleChat(row: SessionInfo, copy: SettleCopy, pick?: SettlePick): Promise<void> {
+  const action = ++begun
   const held = holdOwners()
   const title = sessionTitle(row)
   const outcome = await settleSessions([row], held, pick)
   const { failed, live, moved } = outcome
   const left = live.length > 0 ? copy.refusedOne(title) : sentence(leftAlone(outcome, copy))
-
-  if (left) {
-    say({ message: left })
-  } else if (failed.length > 0) {
-    say({ kind: 'warning', message: copy.leftFailed(1) })
-  }
+  const undo = { action, copy, held, moved, shortcut: true }
 
   refreshProjectsOf(outcome, held)
 
-  if (moved.length > 0) {
-    tell({ kind: 'success', message: copy.settledOne(title) }, { copy, held, moved, shortcut: true })
+  if (left) {
+    tell({ message: left }, undo)
+  } else if (failed.length > 0) {
+    tell({ kind: 'warning', message: copy.leftFailed(1) }, undo)
+  } else if (moved.length > 0) {
+    tell({ kind: 'success', message: copy.settledOne(title) }, undo)
   }
 }
 
@@ -244,11 +280,12 @@ export async function settleChats(
   copy: SettleCopy,
   inProject = false
 ): Promise<SettleOutcome> {
+  const action = ++begun
   const held = holdOwners()
   const outcome = await settleSessions(rows, held, { inProject })
 
   refreshProjectsOf(outcome, held)
-  report(outcome, { copy, held, moved: outcome.moved, shortcut: true }, copy.settledChats, copy.leftFailed)
+  report(outcome, { action, copy, held, moved: outcome.moved, shortcut: true }, copy.settledChats, copy.leftFailed)
 
   return outcome
 }

@@ -333,7 +333,7 @@ class Sidebar(_Command):
 
     ``settled=True`` puts the chat away: ``session_pinned`` for a pinned one, unless the same command takes the pin off, ``session_archived`` for an archived one, the idle check's refusals over queued or running work; a chat that is settled already keeps its mark. ``settled=False`` brings it back. Each that moves the chat gives it the next ``settle_revision``, and new activity ends the last.
 
-    An edit can name what the caller saw. With ``settle_revision`` it takes back that settle or reopen, and with ``seen_message_id`` (the row's ``last_message_id``, 0 for none) it settles a chat in which nothing was said after that message, whichever of its segments either is in; where the chat has moved on since, or was archived, none of the command is applied. The receipt has ``settled``, ``settled_at`` and ``settle_revision`` as they are now, and in ``settled_changed`` whether it was this command that moved the chat."""
+    An edit can name what the caller saw. With ``settle_revision`` it takes back that settle or reopen, and with ``seen_message_id`` (the row's ``last_message_id``, 0 for none) it settles a chat in which nothing was said after that message, in its segment or a later one; where the chat has moved on since, or was archived, none of the command is applied. The receipt has ``settled``, ``settled_at`` and ``settle_revision`` as they are now, and in ``settled_changed`` whether it was this command that moved the chat."""
 
     title: str | None = None
     archived: bool | None = None

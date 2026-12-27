@@ -17,6 +17,8 @@ from persistence.sqlite.conversation._store.local import owned_lineage_ids
 from persistence.sqlite.conversation._store.portability import missing_session_columns
 from persistence.sqlite.conversation._store.rules import EPOCH_MIN
 from persistence.sqlite.conversation._store.sql_common import _CHAIN_MAX_SQL, _sql_in_window, _sql_session_last_active
+from persistence.sqlite.conversation._store.uid_projection import UID_INDEX, has_uid_index
+from session_rules.turns import TODO_INJECTION_HEADER
 
 _T = TypeVar("_T")
 
@@ -76,17 +78,24 @@ def listed_chat(conn, session_id: str):
 
 
 def said_since(conn, ids: Iterable[str], message_id: Optional[int]) -> bool:
-    """Whether anything was said in the chat of these rows after the message with this id; never with none named. What a
-    compaction writes is not: its summary, and the messages it keeps, which are there twice from then on. Nor is the
-    note that tells the model of a change of model."""
-    return bool(conn.execute("""
+    """Whether anything was said in the chat of these rows after the message with this id; never with none named. The
+    segments before that message's own are not asked: an import can give them the higher ids. What a compaction writes is
+    not said: its summary, the task list it carries on, and the messages it keeps, which are there twice from then on,
+    and not always in the order they were said. Nor is the note that tells the model of a change of model."""
+    from_index = f"INDEXED BY {UID_INDEX}" if has_uid_index(conn) else ""  # and not from the messages, bodies and all
+    return bool(conn.execute(f"""
+        WITH RECURSIVE chat(id) AS (SELECT value FROM json_each(:ids)),
+        before(id) AS (
+            SELECT s.parent_session_id FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id = :seen
+            UNION SELECT s.parent_session_id FROM before JOIN sessions s ON s.id = before.id)
         SELECT EXISTS (
-            SELECT 1 FROM messages m WHERE m.session_id IN (SELECT value FROM json_each(:ids)) AND m.id > :seen
+            SELECT 1 FROM messages m WHERE m.session_id IN (SELECT id FROM chat EXCEPT SELECT id FROM before) AND m.id > :seen
             AND m._compressed_summary = 0 AND COALESCE(m.display_kind, '') != 'model_switch'
-            AND NOT EXISTS (
-                SELECT 1 FROM messages kept WHERE kept.session_id IN (SELECT value FROM json_each(:ids))
-                AND kept.message_uid = m.message_uid AND kept.id <= :seen))
-        """, {"ids": json.dumps(list(ids)), "seen": message_id}).fetchone()[0])
+            AND NOT (m.role = 'user' AND COALESCE(m.content, '') LIKE :tasks)
+            AND COALESCE(m.message_uid, '') NOT IN (
+                SELECT message_uid FROM messages {from_index}
+                WHERE session_id IN (SELECT id FROM chat) AND id <= :seen AND message_uid IS NOT NULL))
+        """, {"ids": json.dumps(list(ids)), "seen": message_id, "tasks": f"{TODO_INJECTION_HEADER}\n%"}).fetchone()[0])
 
 
 def set_mark(conn, ids: Iterable[str], settled_at: Optional[float], revision: int) -> None:

@@ -17,6 +17,7 @@ import { $projectTree } from '@/store/projects'
 type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
 import { $cronSessions, $messagingSessions, $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
+import { $settledSessions, $shelvedSessions } from '@/store/session-settled'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 const getSessionMock = vi.fn()
@@ -552,6 +553,30 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     }
 
     $inboxSidebarChoice.set(null)
+  })
+
+  // A settle marks every segment of a chat, so the notice of it names each of them.
+  it.each(['listed', 'on the shelf'])('keeps a chat that was started over and is %s as the one row it is', async where => {
+    const chat = makeSession({ _lineage_ids: ['local-first', 'later'], id: 'later', last_message_id: 50 })
+    setSessions(where === 'listed' ? [chat] : [])
+    $settledSessions.set(where === 'listed' ? [] : [{ ...chat, settle_revision: 1, settled_at: 1200 }])
+
+    const segments: Record<string, unknown> = {
+      later: makeSession({ id: 'later', last_message_id: 50, parent_session_id: 'local-first', settle_revision: 1, settled_at: 1200 }),
+      'local-first': {
+        ...makeSession({ id: 'local-first', last_message_id: 30, settle_revision: 1, settled_at: 1200 }),
+        end_reason: 'session_reset'
+      }
+    }
+    getSessionMock.mockImplementation(async (id: string) => segments[id])
+
+    await applySessionsChangeDelta(
+      [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['later', 'local-first']), treeChanged: false }],
+      'local'
+    )
+
+    expect($shelvedSessions.get().map(row => [row.id, row.last_message_id])).toEqual([['later', 50]])
+    $settledSessions.set([])
   })
 
   it('promotes a project member outside the preview window into previewSessions and updates lastActive on unhydrated trees', async () => {

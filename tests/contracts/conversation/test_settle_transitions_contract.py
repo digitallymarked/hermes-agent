@@ -15,9 +15,11 @@ from persistence.authority import runtime as rt
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession, SessionOrder, SessionQuery
+from session_rules.turns import TODO_INJECTION_HEADER
 from tests.contracts.conversation.test_local_lineage_contract import _compress, _local, _reset
 
 HOUR = 3600.0
+TASKS = f"{TODO_INJECTION_HEADER}\n- [ ] one thing is left to do"
 
 
 def _message(text):
@@ -34,15 +36,24 @@ def _chat(store, sid, **fields):
 
 
 def _shortened(store, sid):
-    """What a compaction leaves of a chat: a summary, and its last message as it was."""
-    [kept] = store.messages.read_conversation(SessionId(sid), ConversationRequest(include_row_ids=True))[-1:]
-    return [NewMessage(role="user", content="summary", compressed_summary=True), NewMessage.from_live(kept.as_openai_message())]
+    """What a compaction leaves of a chat: a summary, its last message as it was, and the tasks that were open."""
+    rows = store.messages.read_conversation(SessionId(sid), ConversationRequest(include_row_ids=True))
+    kept = [row for row in rows if row.content != TASKS][-1]
+    return [NewMessage(role="user", content="summary", compressed_summary=True), NewMessage.from_live(kept.as_openai_message()),
+            _message(TASKS)]
 
 
 def _publish(store, parent, child):
     store.lineage.publish_compression_child(
         SessionId(parent), CompressionChild(session_id=SessionId(child), source="desktop"), _shortened(store, parent),
         require_compression_lease=False)
+
+
+def _restore(store, exports):
+    """Import what was exported, its segments in the order they are given in."""
+    result = store.maintenance.import_sessions(
+        [{**export.session.as_dict(), "messages": [message.as_wire_row() for message in export.messages]} for export in exports])
+    assert (result.imported, result.detached) == (len(exports), 0)
 
 
 def _shelf(store):
@@ -426,6 +437,28 @@ def test_what_says_nothing_in_a_chat_leaves_it_to_be_settled_as_it_was_seen(stor
     _publish(store, tip, "next")
 
     assert edit("next", settled=True, seen_message_id=seen)["settled_changed"] is True
+    # CONTRACT: what is said in the segment that came of it is news all the same.
+    edit("next", settled=False)
+    _say(store, "next")
+    assert edit("next", settled=True, seen_message_id=seen)["settled_changed"] is False
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["oldest first", "newest first"])
+def test_an_imported_chat_is_settled_as_it_was_seen_whichever_of_its_segments_came_first(store, backend, scope_b, order):
+    # An export has the newest segment first, and an import numbers the messages as they come.
+    _chat(store, "root")
+    _say(store, "root")
+    _publish(store, "root", "tip")
+    segments = store.maintenance.export_session_lineage(SessionId("tip")).segments
+    copy = backend.open(scope_b)
+    _restore(copy, [segments[place] for place in order])
+    edit, seen = Editor(copy), _look(copy)
+
+    assert edit("tip", settled=True, seen_message_id=seen)["settled_changed"] is True
+
+    edit("tip", settled=False)
+    _say(copy, "tip")
+    assert edit("tip", settled=True, seen_message_id=seen)["settled_changed"] is False
 
 
 def test_a_chat_with_no_message_is_settled_as_long_as_it_has_none(store, edit):
@@ -458,9 +491,9 @@ def test_an_edit_that_contradicts_itself_is_refused_whole(store, edit, flags):
 
 
 class SettleMachine(RuleBasedStateMachine):
-    """One chat under any order of settles, reopens, undos, messages, turns, pins, archives, compressions, resets, changes
-    of its settings and clock jumps, against what a person saw happen. ``backend_factory`` and ``patch`` are set by the
-    test."""
+    """One chat under any order of settles, reopens, undos, messages, turns, pins, archives, compressions, resets, restores,
+    changes of its settings and clock jumps, against what a person saw happen. ``backend_factory`` and ``patch`` are set
+    by the test."""
 
     backend_factory = None
     patch = None
@@ -468,26 +501,30 @@ class SettleMachine(RuleBasedStateMachine):
 
     def __init__(self) -> None:
         super().__init__()
-        self.assembly = self.backend_factory()
-        backend = self.assembly.__enter__()
         self.now = 1_900_000_000.0
         self.patch.setattr("time.time", self._tick)
-        self.store = backend.open(self.scope)
-        self.edit = Editor(self.store)
+        self._open_a_store()
+        #: Of a chat that was made here, until it is restored: a copy is no local chat.
         owner, self.binding = _local(self.store, self.edit.epoch, "req")
         self.segments = [str(owner)]
         self.settled = self.pinned = self.archived = False
-        self.said = self.turns = 0
+        self.said = self.turns = self.resets = 0
         #: The receipts of every settle and reopen, whose undo can come at any time after; and which still stands.
         self.receipts: list[tuple[int, bool]] = []
         self.stands: int | None = None
         #: Each time the person saw the chat's row: what it told of, and how much had been said by then.
         self.looks: list[tuple[int, int]] = []
         self.speak()
+        self.run_a_turn()
 
     def _tick(self) -> float:
         self.now += 0.001
         return self.now
+
+    def _open_a_store(self) -> None:
+        self.assembly = self.backend_factory()
+        self.store = self.assembly.__enter__().open(self.scope)
+        self.edit = Editor(self.store)
 
     def teardown(self) -> None:
         self.assembly.__exit__(None, None, None)
@@ -537,6 +574,7 @@ class SettleMachine(RuleBasedStateMachine):
         else:
             assert self.store.sessions.get(SessionId(self.tip)) == before
 
+    @precondition(lambda self: self.binding)
     @rule(model=st.sampled_from(["m1", "m2"]))
     def open_after_its_settings_changed(self, model: str) -> None:
         owner = SessionId(self.segments[0])
@@ -593,26 +631,47 @@ class SettleMachine(RuleBasedStateMachine):
         self.edit(self.tip, unread=False)
 
     @precondition(lambda self: not self.archived)
-    @rule(rotates=st.booleans())
-    def compress(self, rotates: bool) -> None:
-        if not rotates:
+    @rule(rotates=st.booleans(), settles=st.booleans())
+    def compress(self, rotates: bool, settles: bool) -> None:
+        if rotates:
+            owner, child = SessionId(self.segments[0]), f"chat-{len(self.segments)}"
+            _publish(self.store, self.tip, child)
+            if self.binding:
+                self.store.bindings.adopt_untracked_compression(
+                    epoch=self.edit.epoch, session_id=owner, expected=self.store.bindings.receipt(owner))
+            self.segments.append(child)
+        else:
             self.store.messages.compact(SessionId(self.tip), _shortened(self.store, self.tip))
-            return
-        owner, child = SessionId(self.segments[0]), f"chat-{len(self.segments)}"
-        _publish(self.store, self.tip, child)
-        self.store.bindings.adopt_untracked_compression(
-            epoch=self.edit.epoch, session_id=owner, expected=self.store.bindings.receipt(owner))
-        self.segments.append(child)
+        if settles:
+            self.settle_as_seen(back=1)
 
-    @precondition(lambda self: not self.archived)
+    @precondition(lambda self: self.binding and not self.archived)
     @rule()
     def start_over(self) -> None:
         """The lists show a chat again once something is said in it after its reset."""
         child = f"chat-{len(self.segments)}"
         _reset(self.store, self.edit.epoch, self.tip, child, self.binding)
         self.segments.append(child)
+        self.resets += 1
         self.pinned = self.store.sessions.get(SessionId(child)).pinned
         self.speak()
+
+    @precondition(lambda self: not self.archived and not self.resets)
+    @rule(data=st.data(), settles=st.booleans())
+    def restore(self, data: st.DataObject, settles: bool) -> None:
+        """Its export, imported in another store with its segments in any order. After a reset it would be two chats there."""
+        if len(self.segments) == 1:
+            self.compress(rotates=True, settles=False)
+        exports = self.store.maintenance.export_session_lineage(SessionId(self.tip), include_inactive=True).segments
+        self.teardown()
+        self._open_a_store()
+        _restore(self.store, [exports[place] for place in data.draw(st.permutations(range(len(exports))))])
+        self.binding, self.looks = None, []
+        # A copy says what the chat is, and no longer what may be taken back of it.
+        self.stands = self.stands if self.settled else None
+        self.look()
+        if settles:
+            self.settle_as_seen(back=1)
 
     @invariant()
     def the_chat_is_where_it_was_last_put(self) -> None:

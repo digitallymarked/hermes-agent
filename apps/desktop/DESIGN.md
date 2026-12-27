@@ -436,16 +436,18 @@ There are no checkboxes: a picked chat takes the pressed fill inside a 1.5px rul
 (`--portal-sidebar-row-picked-rule`), and the open one keeps its own fill, inside a brand rule. A picked
 row hides its ⋯ and ✓ but not its age, so nothing in it moves under the pointer; on touch every row hides
 them while chats are picked, so a tap can only pick. A chat that Settle would leave alone (pinned, never sent, or one
-whose row says that it runs or waits) cannot be picked, and picks are of one side of Settled, so the strip for them is a
-count, one verb and ×. It stands in the place of New chat, or of the search field, at their height
-(`--portal-row-panel`), and nothing under it moves. In the narrowest sidebars the verb drops its icon and
+whose row says that it runs or waits) cannot be picked. Nor can one whose gateway has not told of it yet, as in the list
+that is painted at launch: what was said in it last is not known then, and its row has no Settle either. Picks are of
+one side of Settled, so the strip for them is a count, one verb and ×. It stands in the place of New chat, or of the
+search field, at their height (`--portal-row-panel`), and nothing under it moves. In the narrowest sidebars the verb drops its icon and
 the count's words, never its number, end in an ellipsis. Settle and Reopen take a chat as it was when it was picked, or
 as its own row had it: one in which something was said since, or that was archived, or left the project the list is
 narrowed to, stays as it is, and the notice counts it. A change of its settings, or opening it, says nothing in it.
 Undo takes back that one settle or reopen, and nothing that came after it. There is one Undo at a time, the last
-action's, and its notice is in front of all that Settle and Reopen have said: it takes their card in place, as the stack
-would keep that in front. What failed goes on behind it until it is closed, without its Undo. A notice that a chat was
-left alone comes in front of an Undo still on offer in the same way, and that is there again after it.
+action's. What an action says comes in front at once, or, if a newer one has a notice up that goes by itself (an Undo, or
+that chats were left alone), right after that: a slow gateway can answer one after the next. It takes the card in front in
+place, as the stack would keep that one there. What failed goes on behind it until it is closed, without its Undo, and an
+Undo still on offer is there again for its rest.
 
 That list narrows to one project at a time. The Filters menu gives it one line, the first, which ends in the
 project's name or All, so the menu is as tall and as wide with 240 projects as with one; the projects are in

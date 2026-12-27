@@ -10,11 +10,17 @@ import type { SessionInfo } from '@/types/hermes'
 
 /** Whether a chat can be settled or reopened at all, be it by its own row, by the shortcut or picked with others.
  *  `ambiguous`: two owners list one under its id, so no action can name it. `settles`: its gateway can. `state`: by its
- *  dot, a draft was never sent, and no gateway has it yet, whatever row it has here. */
+ *  dot, a draft was never sent, and no gateway has it yet, whatever row it has here. A row painted at launch, or made up
+ *  here for a new chat or a branch, has neither of the two marks: what was said last is not known before its gateway's. */
 export const canSettle = (
-  row: Pick<SessionInfo, 'archived' | 'provisional'>,
+  row: Pick<SessionInfo, 'archived' | 'last_message_id' | 'settled_at'>,
   { ambiguous, settles, state }: { ambiguous: boolean; settles: boolean; state?: SessionDotState }
-): boolean => settles && !ambiguous && state !== 'draft' && !row.archived && !row.provisional
+): boolean =>
+  settles &&
+  !ambiguous &&
+  state !== 'draft' &&
+  !row.archived &&
+  (row.last_message_id !== undefined || row.settled_at !== undefined)
 
 /** What a chat is picked for: an open one to settle, a settled one to reopen. */
 export type PickKind = 'open' | 'settled'

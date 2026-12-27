@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { upsertOptimisticSession } from '@/app/session/hooks/use-session-actions/utils'
+import { $sessions } from '@/store/session'
+import { decodeSidebarSnapshot, SIDEBAR_SNAPSHOT_VERSION } from '@/store/sidebar-snapshot'
 import { makeSessionInfo } from '@/test/session-info'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -16,15 +19,29 @@ import {
   startInboxPicking
 } from './inbox-selection'
 
-it('settles or reopens a chat unless it is unsent, archived, one of two with its id, or on a gateway that cannot', () => {
-  const can = { ambiguous: false, settles: true }
+const can = { ambiguous: false, settles: true }
 
-  expect(canSettle(makeSessionInfo(), can)).toBe(true)
-  expect(canSettle(makeSessionInfo({ provisional: true }), can)).toBe(false)
-  expect(canSettle(makeSessionInfo(), { ...can, state: 'draft' })).toBe(false)
-  expect(canSettle(makeSessionInfo({ archived: true }), can)).toBe(false)
-  expect(canSettle(makeSessionInfo(), { ...can, ambiguous: true })).toBe(false)
-  expect(canSettle(makeSessionInfo(), { ...can, settles: false })).toBe(false)
+it('settles or reopens a chat unless it is unsent, archived, one of two with its id, or on a gateway that cannot', () => {
+  const row = makeSessionInfo({ last_message_id: 3 })
+
+  expect(canSettle(row, can)).toBe(true)
+  expect(canSettle(row, { ...can, state: 'draft' })).toBe(false)
+  expect(canSettle({ ...row, archived: true }, can)).toBe(false)
+  expect(canSettle(row, { ...can, ambiguous: true })).toBe(false)
+  expect(canSettle(row, { ...can, settles: false })).toBe(false)
+})
+
+it('settles no chat before its gateway has told of it, and so of what was said in it last', () => {
+  const stored = { rows: [makeSessionInfo({ message_count: 3 })], savedAt: 1, v: SIDEBAR_SNAPSHOT_VERSION }
+  const [painted] = decodeSidebarSnapshot(JSON.stringify(stored))!
+  upsertOptimisticSession({ message_count: 3, session_id: 'runtime' }, 'branch', 'A new branch', null, 'session')
+
+  for (const row of [painted, $sessions.get()[0], makeSessionInfo({ provisional: true })]) {
+    expect(canSettle(row, can)).toBe(false)
+    expect(canSettle({ ...row, last_message_id: 40 }, can)).toBe(true)
+    // One that was only spoken in has no message.
+    expect(canSettle({ ...row, settled_at: null }, can)).toBe(true)
+  }
 })
 
 describe('pickKind', () => {

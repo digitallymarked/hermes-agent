@@ -8,6 +8,7 @@ import functools
 from typing import Any, Callable, Iterable, Optional, TypeVar
 
 from persistence import ProfileScope
+from session_rules.turns import TODO_INJECTION_HEADER
 
 from .._authority import authority_state
 from .transcript_store import transcripts_of
@@ -41,14 +42,22 @@ def is_settled(backend: Any, scope: ProfileScope, row: dict[str, Any]) -> bool:
 
 
 def said_since(backend: Any, scope: ProfileScope, rows: Iterable[dict[str, Any]], message_id: Optional[int]) -> bool:
-    """Whether anything was said in the chat of these rows after the message with this id; never with none named."""
+    """Whether anything was said in the chat of these rows after the message with this id; never with none named, and not in the segments before that message's own."""
     if message_id is None:
         return False
-    transcripts = transcripts_of(backend, scope)
-    stored = [message for row in rows if row["session_id"] in transcripts for message in transcripts[row["session_id"]].rows]
-    kept = {message.message.message_uid for message in stored if message.id <= message_id}
-    return any(message.id > message_id and not message.message.compressed_summary and message.message.display_kind != "model_switch"
-               and message.message.message_uid not in kept for message in stored)
+    parents, transcripts = {row["session_id"]: row["parent_session_id"] for row in rows}, transcripts_of(backend, scope)
+    said = {sid: transcripts[sid].rows for sid in parents if sid in transcripts}
+    known = {message.message.message_uid for stored in said.values() for message in stored if message.id <= message_id}
+    segment = next((sid for sid, stored in said.items() if any(message.id == message_id for message in stored)), None)
+    while (segment := parents.get(segment)) is not None:
+        said.pop(segment, None)
+    return any(message.id > message_id and message.message.message_uid not in known and not _of_a_compaction(message.message)
+               and message.message.display_kind != "model_switch" for stored in said.values() for message in stored)
+
+
+def _of_a_compaction(message: Any) -> bool:
+    """Its summary, or the task list it carries on."""
+    return message.compressed_summary or (message.role == "user" and str(message.content).startswith(f"{TODO_INJECTION_HEADER}\n"))
 
 
 def set_mark(rows: Iterable[dict[str, Any]], settled_at: Optional[float], revision: int) -> None:

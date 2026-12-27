@@ -38,7 +38,7 @@ import {
   tombstoneLifecycleChanged,
   tombstoneRowIds
 } from '@/store/session-removal'
-import { isSettledRow } from '@/store/session-settled'
+import { $settledSessions, isSettledRow } from '@/store/session-settled'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
@@ -239,7 +239,7 @@ function findExistingRow(
   owner: { connectionId: null | string; profile: string },
   sessionId: string
 ): SessionInfo | undefined {
-  for (const slice of [$sessions.get(), $messagingSessions.get(), $cronSessions.get()]) {
+  for (const slice of [$sessions.get(), $messagingSessions.get(), $cronSessions.get(), $settledSessions.get()]) {
     const found = slice.find(row => sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner))
 
     if (found) {
@@ -684,6 +684,11 @@ async function applySingleSessionDelta(
       (fetched.parent_session_id && !existing && !isNonSidebarSource && !subagentVisibleInSidebar)
     ) {
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
+    }
+
+    // An earlier segment of a chat that was started over: the row is its last one's, which has a notice of its own.
+    if (existing && existing.id !== fetched.id) {
+      return emptyDeltaPatchResult()
     }
 
     const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)
