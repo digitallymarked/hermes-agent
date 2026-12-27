@@ -6,7 +6,7 @@ import { makeSessionInfo } from '@/test/session-info'
 
 import { sessionOwnerKey } from '../simplified-session-identity'
 
-import { arrangeInbox as arrange, trackTurns } from './inbox-model'
+import { arrangeInbox as arrange } from './inbox-model'
 
 const chat = (id: string, last_active: number) => makeSessionInfo({ id, last_active, started_at: 1, title: id })
 const ids = (rows: { id: string }[]) => rows.map(row => row.id)
@@ -60,16 +60,6 @@ describe('arrangeInbox', () => {
     expect(ids(archived.rest)).toEqual(ids(chats))
   })
 
-  it('takes a chat out of Finished as its next turn begins, but not for work that goes on behind a reply', () => {
-    const chats = [chat('again', 2), chat('behind', 1)]
-    const inbox = arrangeInbox(
-      { dots: { again: 'working', behind: 'background' }, pinned: [], rows: chats, turns: new Map() },
-      { outcomes: ended({ again: 'failed', behind: 'finished' }) }
-    )
-
-    expect([ids(inbox.finished), ids(inbox.rest)]).toEqual([['behind'], ['again']])
-  })
-
   it('a chat the list leaves out is in neither Finished nor Threads, and is still there once it asks or runs', () => {
     const listed = () => false
     const outcomes = ended({ new: 'finished' })
@@ -88,35 +78,5 @@ describe('arrangeInbox', () => {
     ])
 
     expect(ids(arrangeInbox({ dots: running, pinned: [], rows, turns }).working)).toEqual(['old', 'runs', 'new'])
-  })
-
-  it('keeps a turn that only just started in its place', () => {
-    const inbox = arrangeInbox({ dots, pinned: [], rows, turns: new Map() })
-
-    expect(inbox.working).toEqual([])
-    expect(ids(inbox.rest)).toEqual(['new', 'runs', 'old'])
-  })
-})
-
-describe('trackTurns', () => {
-  const working = { a: 'working' } as const
-
-  it('docks a turn once it has run for a while, and at once when it was already running on load', () => {
-    const first = trackTurns(null, working, {}, 1_000)
-    expect(first.docked.has('a')).toBe(true)
-
-    const started = trackTurns(trackTurns(null, {}, {}, 1_000), working, {}, 2_000)
-    expect(started.docked.has('a')).toBe(false)
-    expect(started.nextCheckAt).toBeGreaterThan(2_000)
-    expect(trackTurns(started, working, {}, started.nextCheckAt!).docked.has('a')).toBe(true)
-  })
-
-  it('keeps the first known start for the whole turn and forgets it when the turn ends', () => {
-    const first = trackTurns(null, working, { a: 500 }, 1_000)
-    const later = trackTurns(first, { a: 'delegating' }, { a: 900 }, 3_000)
-    expect(later.docked.get('a')).toBe(500)
-
-    const ended = trackTurns(later, { a: 'unread' }, {}, 4_000)
-    expect(ended.docked.size).toBe(0)
   })
 })

@@ -357,12 +357,12 @@ it('the redesign names the bots the authority will not seat instead of claiming 
   const b = botsText()
   // Settles once the authority's seatable roster is in.
   await waitFor(() =>
-    expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`Alpha — ${b.group.unseatableHere}`)
+    expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`alpha — ${b.group.unseatableHere}`)
   )
   const note = screen.getByTestId('group-picker-unseated')
   expect(note.textContent).toContain(b.group.noSeatableBots)
-  expect(note.textContent).toContain(`Beta — ${b.group.unseatableHere}`)
-  expect(note.textContent).toContain(`Faraway — ${b.crossGateway.peerRouteMissing}`)
+  expect(note.textContent).toContain(`beta — ${b.group.unseatableHere}`)
+  expect(note.textContent).toContain(`faraway — ${b.crossGateway.peerRouteMissing}`)
   expect(screen.queryByText(b.group.createBotFirst)).toBeNull()
 })
 
@@ -382,16 +382,47 @@ it('the redesign names the agents it leaves out beside the ones it offers, and a
   expect(screen.getAllByRole('checkbox')).toHaveLength(1)
   // The picked row is there before the first pick, so picking never grows the dialog.
   expect(screen.getByText(b.group.nonePicked)).toBeTruthy()
-  expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`Ops — ${b.group.unseatableHere}`)
-  expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`Research — ${b.group.unseatableHere}`)
+  expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`ops — ${b.group.unseatableHere}`)
+  expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`research — ${b.group.unseatableHere}`)
 
   // Searching for an agent the sidebar lists explains it rather than "No agents match".
   fireEvent.change(screen.getByRole('textbox', { name: b.group.searchToAdd }), { target: { value: 'res' } })
   await waitFor(() =>
-    expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`Research — ${b.group.unseatableHere}`)
+    expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`research — ${b.group.unseatableHere}`)
   )
-  expect(screen.getByTestId('group-picker-unseated').textContent).not.toContain('Ops')
+  expect(screen.getByTestId('group-picker-unseated').textContent).not.toContain('ops')
   expect(screen.queryByText(b.group.noBotsMatch('res'))).toBeNull()
+})
+
+const offered = () => screen.getAllByRole('checkbox').map(box => box.closest('label')!.textContent)
+const groupName = () => screen.getByRole<HTMLInputElement>('textbox', { name: botsText().group.nameLabel })
+
+it('dialog: the bots stay where they are while it is open, though the roster goes by who was active last', async () => {
+  answer({ driver: true, persistent_process: true })
+  const bots: RosterRow[] = ['scout', 'default', 'atlas'].map(name => ({ name, connectionId: 'local' }))
+  const dialog = (roster: RosterRow[]) => <CreateGroupChatDialog onClose={vi.fn()} open roster={roster} />
+  const { rerender } = render(dialog(bots))
+  await waitFor(() => expect(offered()).toHaveLength(3))
+  screen.getAllByRole('checkbox').forEach(box => fireEvent.click(box))
+  const before = [offered(), groupName().placeholder]
+
+  fireEvent.change(groupName(), { target: { value: 'Team' } })
+  rerender(dialog(bots.toReversed()))
+  expect([offered(), groupName().placeholder]).toEqual(before)
+})
+
+it('the redesign calls an agent without a name by its id, as its sidebar and chat headers do', async () => {
+  $botsPaneHosted.set(false)
+  answer({ driver: true, persistent_process: true })
+  const agents = [
+    { name: 'web-ops', connectionId: 'local' },
+    { name: 'atlas', connectionId: 'local', display_name: 'Atlas One' }
+  ]
+  render(<CreateGroupChatDialog onClose={vi.fn()} open roster={agents} />)
+  await waitFor(() => expect(offered()).toEqual(['web-ops@web-ops', 'Atlas One@atlas']))
+  screen.getAllByRole('checkbox').forEach(box => fireEvent.click(box))
+  expect(screen.getByRole('button', { name: 'web-ops' })).toBeTruthy()
+  expect(groupName().placeholder).toBe('web-ops, Atlas One')
 })
 
 it('classic keeps its one empty line when no bot can be seated', async () => {

@@ -54,6 +54,7 @@ import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
 import { ChatHeader } from './chat-header'
+import { ChatOnScreen } from './chat-on-screen'
 import {
   composerAcceptsDrops,
   composerShowsEmpty,
@@ -510,9 +511,12 @@ function ClassicComposerHeartField() {
 // useCallback at the call sites) memo() lets the whole chat shell skip those.
 export const ChatView = memo(function ChatView(props: ChatViewProps) {
   const composerSurfaceId = useId()
+  const { pathname } = useLocation()
+  const view = useSessionView()
 
   return (
     <ComposerSurfaceProvider value={composerSurfaceId}>
+      <ChatOnScreen pathname={view.kind === 'primary' ? pathname : undefined} view={view} />
       <ChatViewContent {...props} />
     </ComposerSurfaceProvider>
   )

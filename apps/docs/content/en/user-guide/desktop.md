@@ -65,6 +65,8 @@ The chat sidebar starts as one list of every agent's chats, labelled with their 
 chats that need your input, unread ones whose last turn finished or failed, the others by recent activity,
 running ones, then what you settled and your agents. A turn that ran while the app was closed counts too, as
 long as its gateway still tells how it ended; other unread chats, and messaging ones, stay among the others.
+A chat is read once you see it: one that finishes behind a page, or while another app is in front, waits with the
+unread ones until you are back at it.
 A finished chat you read in another app leaves by itself only if the gateway has recorded that, which it does for
 chats that were marked read or unread before. Any other stays until you open it here.
 One chat is open at a time: one you open from the list, the command palette, a notification or a link takes

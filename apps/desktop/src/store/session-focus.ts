@@ -1,18 +1,9 @@
-import { atom, computed } from 'nanostores'
+import { atom, computed, map } from 'nanostores'
 
+import { NO_PANE_GROUP } from '@/components/pane-shell/pane-visibility'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import {
-  $activeTreeGroup,
-  $hiddenTreePanes,
-  $layoutTree,
-  $narrowViewport,
-  noteActiveTreeGroup,
-  revealTreePane,
-  shownPanesInGroup
-} from '@/components/pane-shell/tree/store'
-import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { $activeTreeGroup, $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
-import { $registryVersion } from '@/contrib/registry'
 
 import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
 import { $portalShell } from './shell-variant'
@@ -119,33 +110,29 @@ export const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedSt
   active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
 )
 
-/** The stored id of the chat on screen in the zone the user works in: null for a new chat, undefined while a group
- *  chat, a plugin's page or a preview is in front there. `$focusedStoredSessionId` goes on naming the chat under
- *  that, for the tools that follow it. */
-export const $shownStoredSessionId = computed(
-  [
-    $focusedTreePaneId,
-    $selectedStoredSessionId,
-    $layoutTree,
-    // What `shownPanesInGroup` reads.
-    $hiddenTreePanes,
-    $narrowViewport,
-    $registryVersion,
-    $routeCollapsedPanes
-  ],
-  (focused, selected, tree) => {
-    const chat = focused?.startsWith(TILE_PANE_PREFIX) ? focused : 'workspace'
-    const zone = tree ? findGroupOfPane(tree, chat) : null
-    // The active pane can be one that nothing draws: a saved layout names the group chat of the last run.
-    const front = zone && shownPanesInGroup(zone).includes(zone.active) ? zone.active : chat
+/** A chat that is on screen. */
+export interface ShownChat {
+  /** Null for a new one. */
+  id: null | string
+  /** Its transcript has come, and no sheet is over it. */
+  readable: boolean
+}
 
-    if (front === 'workspace') {
-      return selected
-    }
+const $shownChats = map<Record<string, ShownChat | undefined>>({})
 
-    return front.startsWith(TILE_PANE_PREFIX) ? front.slice(TILE_PANE_PREFIX.length) : undefined
-  }
-)
+/** What the chat view that is on screen in a zone shows there. Only the view knows (`ChatOnScreen`). */
+export const showChat = (zone: string, chat?: ShownChat): void => $shownChats.setKey(zone, chat)
+
+/** The chat on screen in the zone the user works in. None while something else is in front there: a page, a group chat,
+ *  a preview. `$focusedStoredSessionId` goes on naming the chat under that, for the tools that follow it. */
+export const $shownChat = computed([$focusedTreePaneId, $layoutTree, $shownChats], (focused, tree, chats) => {
+  const zone = tree && findGroupOfPane(tree, focused?.startsWith(TILE_PANE_PREFIX) ? focused : 'workspace')
+
+  // The HUD's one chat is in no zone, though that window has a tree too.
+  return chats[NO_PANE_GROUP] ?? (zone ? chats[zone.id] : undefined)
+})
+
+export const $shownStoredSessionId = computed($shownChat, chat => chat?.id)
 
 /** Front the workspace pane when `storedSessionId` names the chat MAIN already
  *  holds (through any compression-lineage alias). False when main holds

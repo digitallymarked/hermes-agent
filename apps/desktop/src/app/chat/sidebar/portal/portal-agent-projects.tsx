@@ -983,6 +983,15 @@ export function PortalProjectDialogs({
   const { t } = useI18n()
   const p = t.sidebar.projects
 
+  // It names the agents that have the project as it is asked, and a yes is for those, whoever this window reads of
+  // while it is open.
+  const question = { body: deleteSharedBody, name: project.name, onDelete, onRemove, removable }
+  const [asked, setAsked] = useState({ ...question, open: false })
+
+  if (asked.open !== sharedDeleteOpen) {
+    setAsked({ ...(sharedDeleteOpen ? question : asked), open: sharedDeleteOpen })
+  }
+
   return (
     <>
       <ShareAgentsDialog
@@ -1002,15 +1011,20 @@ export function PortalProjectDialogs({
       <Dialog onOpenChange={next => !next && setSharedDeleteOpen(false)} open={sharedDeleteOpen}>
         <DialogContent className="sm:max-w-md" data-slot="portal-shared-delete-dialog" onCloseAutoFocus={onClosed}>
           <DialogHeader>
-            <DialogTitle>{p.deleteSharedTitle(project.name)}</DialogTitle>
-            <DialogDescription>{deleteSharedBody}</DialogDescription>
+            <DialogTitle>{p.deleteSharedTitle(asked.name)}</DialogTitle>
+            <DialogDescription>{asked.body}</DialogDescription>
           </DialogHeader>
-          <DialogFooter className={removable.length > 1 ? 'sm:flex-wrap' : undefined}>
+          <DialogFooter className={asked.removable.length > 1 ? 'sm:flex-wrap' : undefined}>
             <Button onClick={() => setSharedDeleteOpen(false)} type="button" variant="outline">
               {t.common.cancel}
             </Button>
-            {removable.map(from => (
-              <Button key={agentSidebarKey(from.owner)} onClick={() => onRemove(from)} type="button" variant="outline">
+            {asked.removable.map(from => (
+              <Button
+                key={agentSidebarKey(from.owner)}
+                onClick={() => asked.onRemove(from)}
+                type="button"
+                variant="outline"
+              >
                 <Codicon aria-hidden name="debug-disconnect" size="0.875rem" />
                 {p.removeFromAgent(from.label)}
               </Button>
@@ -1018,7 +1032,7 @@ export function PortalProjectDialogs({
             <Button
               onClick={() => {
                 setSharedDeleteOpen(false)
-                onDelete()
+                asked.onDelete()
               }}
               type="button"
               variant="destructive"

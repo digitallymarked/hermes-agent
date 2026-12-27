@@ -103,6 +103,9 @@ function words(report: Report): string {
 const said = new Map<string, Report>()
 const ours = () => $notifications.get().filter(card => said.has(card.id))
 
+/** The last action that anything was said of. */
+let lastSaid = 0
+
 /** Leave on a card what could not be done, as far as that is still so, or else take it away. */
 function leaveFailure({ id }: { id: string }): void {
   const report = said.get(id)!
@@ -130,6 +133,7 @@ function say(notice: NotificationInput, report: Report): void {
   }
 
   said.set(notify({ ...notice, id: last?.id }), report)
+  lastSaid = Math.max(lastSaid, report.action)
 }
 
 /** What older actions left undone, for when no notice of a newer one is up any more that goes by itself. */
@@ -137,6 +141,10 @@ const late: Report[] = []
 
 /** The cards that go by themselves: an Undo on offer, or that chats were left alone. */
 const passing = () => ours().filter(card => card.action || card.kind !== 'warning')
+
+$notifications.listen(cards =>
+  [...said.keys()].filter(id => !cards.some(card => card.id === id)).forEach(id => said.delete(id))
+)
 
 // Once they have gone, and not as they go: a card whose button was pressed is closed only after what the button did.
 $notifications.listen(() =>
@@ -188,7 +196,7 @@ function tell(report: Report): void {
     }
   }
 
-  say({ action: { label: copy.undo, onClick: take }, durationMs: 0, kind, message }, report)
+  say({ action: { key: `${report.action}`, label: copy.undo, onClick: take }, durationMs: 0, kind, message }, report)
 
   const end = () => {
     clearTimeout(timer)
@@ -221,7 +229,7 @@ function tell(report: Report): void {
  *  left the list. What was said of those chats before is over. */
 function answered(report: Report): void {
   const { action, held, outcome, undoes } = report
-  const overtaken = [...said.values()].some(other => other.action > action)
+  const overtaken = lastSaid > action
   const moved = held.named(outcome.moved.map(move => move.row))
 
   moved.forEach(row => movedBy.set(settledKey(row), action))

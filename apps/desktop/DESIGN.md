@@ -408,13 +408,18 @@ label back; a list saved at the last quit says neither. The gateway records a re
 unread, and it never does of one that was not marked read or unread before: a chat read elsewhere without that keeps its
 label until it is opened here. Opening a chat moves nothing under the pointer: while it is open it keeps its label and
 its place in Finished, and it goes to its place among the others once the reader goes on. Only the chat on screen is
-highlighted, and it alone is being read: one that a group chat, an agent's own chat or another tab came in front of has
-been left, and is labelled when a turn ends in it. A row that leaves its place by its own Settle hands the keyboard to
-the chat after it, whichever section that is in, to the one before where it was the last, and to the list itself where no
-chat is left. A chat that changes section by itself, because its turn starts, ends or asks something, keeps the focus
-that the keyboard put on it; what a click left there is let go. With a menu open on its row it waits in its section until
-that has closed. The question for its new name stands over the list instead of in the row, so the chat goes on while one
-is typed. "No chats yet" is said only where there is none: not over settled chats, nor for those of hidden agents.
+highlighted, and it alone is being read, once its transcript has come and while the window has the focus. Its own view
+says so (`ChatOnScreen`). A chat that a page, a splash, a group chat, an agent's own chat or another tab is over, or
+whose pane is folded, has been left: it is labelled when a turn ends in it, and read by coming back to it. The open chat
+keeps its highlight behind a sheet of a narrow window, which can be the list itself, and is read as the sheet closes. A
+chat goes to Working as its turn begins, however short that turns out to be. A row that leaves its place by its own
+Settle hands the keyboard to the chat after it, whichever section that is in, to the one before where it was the last,
+and to the list itself where no chat is left; one that its gateway refused to settle keeps it. A chat that changes
+section by itself, because its turn starts, ends or asks something, keeps the focus that the keyboard put on it; what a
+click left there is let go. With a menu open on its row it waits in its section until that has closed. Where the menu has
+to go with the row, as the chat is pinned, settled or deleted elsewhere, the focus goes to the chat's new row, else to
+the list. The question for its new name stands over the list instead of in the row, so the chat goes on while one is
+typed. "No chats yet" is said only where there is none: not over settled chats, nor for those of hidden agents.
 
 With that list one chat is open at a time. One opened from the command palette, a notification or a link takes the
 place of the open one as a click in the list does: the open one's turn goes on, and Back returns to it. So does a new
@@ -447,9 +452,10 @@ Undo takes back that one settle or reopen, and nothing that came after it. There
 action's, and no older one comes after it. A slow gateway can answer an action when the next one has had its say: that it
 went through is not said then, as its chats have left the list, and what it could not do or left alone is said at once,
 or right after the newer notice if that goes by itself (an Undo, or that chats were left alone). New words take the card
-in front in place, as the stack would keep that one there. What failed goes on behind them until it is closed, without its
-Undo, and an Undo still on offer is there again for its rest. That a chat was left as it was is not said any more once it
-was settled or reopened since.
+in front in place, as the stack would keep that one there, but bring an Undo button of their own: a press that began on
+the one before does nothing. What failed goes on behind them until it is closed, without its Undo, and an Undo still on
+offer is there again for its rest. That a chat was left as it was is not said any more once it was settled or reopened
+since.
 
 That list narrows to one project at a time. The Filters menu gives it one line, the first, which ends in the
 project's name or All, so the menu is as tall and as wide with 240 projects as with one; the projects are in
@@ -474,11 +480,11 @@ name, color, icon, folders and agents are one record at their gateway, so a chan
 default agent, or where that does not have the project by the one it was chosen by; New chat starts with that
 one too. What is one agent's alone says whose: Remove from has a button for each, and Set active is there only
 where the window's own agent has the project. What asks about its agents, to share it or to delete it, goes by their
-gateway's word on who has it. A yes to delete it is for those: where others have it by then the gateway changes
-nothing, and the question is asked again. Remove from takes it from that agent alone, whoever else has it by then, and
-not from the last one, where it asks to delete it. A deleted project gives way to all chats and hands the focus to the
-list, and an answer from before that does not bring it back; it is said to be deleted once the gateway has done it.
-Where that refuses, this is said once, and the list is back on the project.
+gateway's word on who has it. The question to delete it keeps the names it came up with, and a yes is for those: where
+others have it by then the gateway changes nothing, and the question is asked again. Remove from takes it from that
+agent alone, whoever else has it by then, and not from the last one, where it asks to delete it. A deleted project gives
+way to all chats and hands the focus to the list, and an answer from before that does not bring it back; it is said to
+be deleted once the gateway has done it. Where that refuses, this is said once, and the list is back on the project.
 
 That list has no group chats, so while it is the sidebar the Agents page has them, under a heading of their own
 between the agents and what all agents share (`agent-settings/directory-group-chats.tsx`); with the sidebar by

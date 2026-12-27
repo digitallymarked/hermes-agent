@@ -1561,7 +1561,7 @@ function GroupPickerUnseated({
       <ul className="grid gap-0.5">
         {bots.map(bot => (
           <li key={botRosterKey(bot)}>
-            <span className="text-(--ui-text-secondary)">{displayName(bot, botRosterMeta(bot, allMeta))}</span>
+            <span className="text-(--ui-text-secondary)">{displayName(bot, botRosterMeta(bot, allMeta), true)}</span>
             {' — '}
             {botOnConnection(bot, connectionId) ? b.group.unseatableHere : b.crossGateway.peerRouteMissing}
           </li>
@@ -1634,7 +1634,7 @@ function GroupPickedRow({
         >
           <Tip label={b.group.removeFromSelection}>
             <RowButton onClick={() => onRemove(bot)}>
-              {displayName(bot, botRosterMeta(bot, allMeta))}
+              {displayName(bot, botRosterMeta(bot, allMeta), portal)}
               <Codicon className="text-[0.6rem]" name="close" />
             </RowButton>
           </Tip>
@@ -1660,14 +1660,31 @@ function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId
   return { machines, machineName, scope, inScope }
 }
 
+/** The bots in the order that the open dialog found them in: the roster goes by who was active last, anew every few
+ *  seconds, and its rows would trade places under the pointer. */
+function useSteadyRoster(roster: RosterRow[], open: boolean): RosterRow[] {
+  const [order, setOrder] = useState<string[]>([])
+  const place = (bot: RosterRow) => order.indexOf(botRosterKey(bot))
+  const added = open ? roster.filter(bot => place(bot) < 0) : []
+
+  if (added.length) {
+    setOrder([...order, ...added.map(botRosterKey)])
+  } else if (!open && order.length) {
+    setOrder([])
+  }
+
+  return [...roster].sort((a, b) => place(a) - place(b))
+}
+
 /** Discord-style group chat creation: pick 2+ routable bots via checkboxes
  *  (with search), name the group, create. Every group chat is created on and run
  *  by this connection's gateway, which keeps it running with Desktop closed; bots
  *  on other computers are seated through their own gateways. When that is not
  *  possible the dialog says what is missing on which computer and offers Retry. */
-export function CreateGroupChatDialog({ open, roster, onClose, onCreate, onCreated, seed }: CreateGroupChatDialogProps) {
+export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCreate, onCreated, seed }: CreateGroupChatDialogProps) {
   const { t } = useI18n()
   const b = useBots()
+  const roster = useSteadyRoster(activeFirst, open)
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const [peerCheck, setPeerCheck] = useState(0)
   const { capability, connectionId, mode, observedRoute, seatable, source } = useGroupCapability(open, peerCheck)
@@ -1711,6 +1728,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreate, onCreat
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
+  const nameOf = (bot: RosterRow) => displayName(bot, botRosterMeta(bot, allMeta), portal)
   // An outage placeholder or a bot the authority will not seat is never offered.
   const selectableRoster = seatableGroupBots(roster, { connectionId, mode, seatable })
 
@@ -1728,9 +1746,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreate, onCreat
   const unseated = unseatedGroupBots(roster, selectableRoster, allMeta, query).filter(inScope)
   const atCap = selected.length >= GROUP_CHAT_MAX_MEMBERS
 
-  const placeholder = selected.length
-    ? selected.map(bot => displayName(bot, botRosterMeta(bot, allMeta))).join(', ')
-    : b.group.nameLabel
+  const placeholder = selected.map(nameOf).join(', ') || b.group.nameLabel
 
   const canCreate = selected.length >= 2 && Boolean(name.trim() || selected.length) &&
     ['gateway', 'gateway-peer'].includes(engine)
@@ -1899,7 +1915,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreate, onCreat
                       size={24}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs text-foreground">{displayName(bot, meta)}</div>
+                      <div className="truncate text-xs text-foreground">{nameOf(bot)}</div>
                       <div className="truncate text-[0.625rem] text-(--ui-text-quaternary)">
                         {currentGroups.length
                           ? `@${botHandle(bot.name, bot)} · ${b.group.memberGroups(currentGroups.map(group => `“${group}”`).join(', '))}`

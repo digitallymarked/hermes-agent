@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useState } from 'react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { type ComponentProps, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
 import {
   $activeSessionId,
@@ -19,6 +21,7 @@ import {
   $selectedStoredSessionId,
   $sessions
 } from '@/store/session'
+import { $shownChat } from '@/store/session-focus'
 
 const threadRenderCount = vi.hoisted(() => ({ current: 0 }))
 
@@ -160,5 +163,25 @@ describe('ChatView render isolation', () => {
     // memo(ChatView) with stable props must absorb the parent's idle tick —
     // the transcript (Thread) must not re-render. This is PR #38470's contract.
     expect(threadRenderCount.current).toBe(1)
+  })
+
+  it('says which chat is on screen with its transcript, for as long as it is', () => {
+    // It is in no pane of the tree, which is there all the same: the HUD.
+    $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'main' }))
+    const { unmount } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/stored-1']}>
+          <ChatView {...({ gateway: null } as ComponentProps<typeof ChatView>)} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    expect($shownChat.get()).toEqual({ id: 'stored-1', readable: true })
+    // Between a click on this one and its transcript, the one before it is still there.
+    act(() => $selectedStoredSessionId.set('stored-0'))
+    expect($shownChat.get()).toEqual({ id: 'stored-1', readable: false })
+
+    unmount()
+    expect($shownChat.get()).toBeUndefined()
+    $layoutTree.set(null)
   })
 })

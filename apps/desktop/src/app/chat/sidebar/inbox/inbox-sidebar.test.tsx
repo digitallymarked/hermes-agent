@@ -268,16 +268,13 @@ it('lists every chat once by activity, naming a project or another agent only wh
   expect(scout.querySelector('[data-slot="inbox-detail"]')?.textContent?.toLowerCase()).toContain('scout')
 })
 
-it('raises a chat that needs the user, docks a running one, and labels a finished one', () => {
-  vi.useFakeTimers()
+it('raises a chat that needs the user, docks a running one, both at once, and labels a finished one', () => {
   mount()
 
   run('notes', { needsInput: true })
   expect(titlesIn(region('Needs input')!)).toEqual(['Write the notes'])
 
   run('header', { busy: true })
-  expect(region('Working')).toBeNull()
-  act(() => void vi.advanceTimersByTime(2_100))
   expect(titlesIn(region('Working')!)).toEqual(['Fix the header'])
   expect(titlesIn(list())).not.toContain('Fix the header')
 
@@ -292,10 +289,8 @@ it('raises a chat that needs the user, docks a running one, and labels a finishe
 })
 
 it('a chat whose turn ended with work still in the background stays in Working until that is over', () => {
-  vi.useFakeTimers()
   mount()
   run('header', { busy: true })
-  act(() => void vi.advanceTimersByTime(2_100))
 
   const child = { goal: 'Look it up', status: 'running', subagent_id: 'child', task_index: 0 }
   act(() => upsertSubagent('rt-header', child, true, 'subagent.start'))
@@ -378,12 +373,10 @@ it('the second click of a double click does not settle the chat that moved up', 
 })
 
 it('Pinned leads the list, says how a pinned chat is doing, and keeps every pin when one project is shown', () => {
-  vi.useFakeTimers()
   $pinnedSessionIds.set(['notes', 'trip'])
   mount()
   run('header', { needsInput: true })
   run('notes', { busy: true })
-  act(() => void vi.advanceTimersByTime(2_100))
   finish('trip')
 
   const sections = [...document.querySelectorAll('.portal-inbox-scroll > section')].map(el =>
@@ -1009,6 +1002,39 @@ it('on screen the next settle or reopen says so in the place of the last one, wi
   await waitFor(() => expect(settledCalls(false)).toContain('research'))
 })
 
+it('a press that began on one Undo does not run the next one, which takes its place in the notice meanwhile', async () => {
+  stubResizeObserver()
+  shelveTwo()
+  mount()
+  render(<NotificationStack />)
+  click('Old fix')
+  fireEvent.click(inStrip('Reopen'))
+  const notice = (await screen.findByText('Reopened 1 chat.')).closest<HTMLElement>('[role="status"]')!
+  const undo = () => within(notice).getByRole('button', { name: 'Undo' })
+
+  let save = () => {}
+  const saved = new Promise<void>(resolve => (save = resolve))
+  saving = () => saved
+  click('Plan the trip')
+  click('Fix the header')
+  fireEvent.click(inStrip('Settle'))
+  const pressed = undo()
+  fireEvent.pointerDown(pressed)
+  fireEvent.mouseDown(pressed)
+  save()
+  await waitFor(() => expect(notice.textContent).toContain('Settled 2 chats.'))
+  fireEvent.pointerUp(pressed)
+  fireEvent.mouseUp(pressed)
+  fireEvent.click(pressed)
+  await nextFrame()
+  expect(settledCalls(false)).toEqual(['old'])
+  // The live region is the same one, and its new Undo works.
+  expect(notice.isConnected).toBe(true)
+  saving = async () => {}
+  fireEvent.click(undo())
+  await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'old', 'trip']))
+})
+
 it('a picked chat that starts running, is pinned, or is folded away is let go; a new order lets go of none', () => {
   shelveTwo()
   mount()
@@ -1613,7 +1639,6 @@ it('a chat whose twin is on the shelf is not settled, reopened or picked: its id
 })
 
 it('the turn of one agent is not another agent’s chat of the same id running', () => {
-  vi.useFakeTimers()
   $sessions.set([
     chat('twin', 'Twin here', 90),
     chat('twin', 'Twin at studio', 80, { connection_id: 'studio', profile: 'scout' })
@@ -1621,7 +1646,6 @@ it('the turn of one agent is not another agent’s chat of the same id running',
   mount()
   act(() => recordSessionEventScope({ connectionId: 'studio', profile: 'scout', session_id: 'rt-twin' }))
   run('twin', { busy: true })
-  act(() => void vi.advanceTimersByTime(2_100))
 
   expect(titlesIn(region('Working')!)).toEqual(['Twin at studio'])
   expect(titlesIn(list())).toEqual(['Twin here'])
@@ -1633,7 +1657,6 @@ it('a chat that a lost connection holds in Working is neither settled nor picked
   vi.useFakeTimers()
   mount()
   run('trip', { busy: true })
-  act(() => void vi.advanceTimersByTime(2_100))
   act(() => reconcileBusyStatesOnReconnect())
   expect(titlesIn(region('Working')!)).toEqual(['Plan the trip'])
 
@@ -1810,14 +1833,12 @@ it('a color picked for one chat wins over its project’s, and clearing it bring
 })
 
 it('a chat that waits or runs keeps its status mark, and has its project’s color as soon as that rests', () => {
-  vi.useFakeTimers()
   colorProjects()
   const sent = { message_count: 2, project_id: 'web' }
   $sessions.set([chat('asks', 'Pick a font', 300, sent), chat('runs', 'Build the page', 200, sent)])
   mount()
   run('asks', { needsInput: true })
   run('runs', { busy: true })
-  act(() => void vi.advanceTimersByTime(2_100))
   expect(titlesIn(region('Needs input')!)).toEqual(['Pick a font'])
   expect(titlesIn(region('Working')!)).toEqual(['Build the page'])
   expect([dotColor('Pick a font'), dotColor('Build the page')]).toEqual([null, null])

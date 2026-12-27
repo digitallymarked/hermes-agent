@@ -191,12 +191,10 @@ afterEach(() => {
   $fleetRoster.set(null)
   $inboxAgentsOpen.set(false)
   $inboxSidebarChoice.set(null)
-  vi.useRealTimers()
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
 
 it.each(['lan', 'lan-ssh'])('lists each chat once in every section, its turns told of by %s', via => {
-  vi.useFakeTimers()
   $sessions.set(
     twice(
       chat('keep', 'Keep in view', 350, { pinned: true }),
@@ -213,7 +211,6 @@ it.each(['lan', 'lan-ssh'])('lists each chat once in every section, its turns to
   run('done', via, { busy: true })
   run('done', via, { busy: false })
   act(() => noteTurnEnded({ kind: 'finished', runtimeId: 'rt-done', storedSessionId: 'done' }))
-  act(() => void vi.advanceTimersByTime(2_100))
 
   expect(sections()).toEqual({
     Finished: ['Fix the header'],

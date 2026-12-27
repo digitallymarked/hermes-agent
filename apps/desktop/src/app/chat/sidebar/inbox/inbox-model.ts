@@ -1,56 +1,11 @@
 import type { SessionInfo } from '@/hermes'
 import { type InboxOutcomes, rowOutcome } from '@/store/inbox-outcomes'
-import { hasLiveTurn, rowDotState, type SessionDotState } from '@/store/session-dot-state'
+import { rowDotState, type SessionDotState } from '@/store/session-dot-state'
 import { liveStateIsOf } from '@/store/session-live-source'
 
 import { sessionRowKey } from '../simplified-session-identity'
 
 type DotStates = Readonly<Record<string, SessionDotState>>
-
-/** A reply shorter than this finishes in its place instead of jumping down to Working and back. */
-export const DOCK_AFTER_MS = 2_000
-
-export interface TurnTracker {
-  /** Running chats that belong in Working, with the start that orders them (epoch ms). */
-  docked: ReadonlyMap<string, number>
-  /** When a turn still in its place is due to dock. */
-  nextCheckAt: null | number
-  turns: ReadonlyMap<string, { seenAt: number; startedAt: number }>
-}
-
-/** Follow each running turn from the first moment it is seen, through a wait for the user. Its start is fixed
- *  then, so Working keeps its order however busy a chat gets. Turns already running on load (`previous` null)
- *  dock at once. `unconfirmed` chats lost their connection mid-turn: until the backend answers they stay put. */
-export function trackTurns(
-  previous: null | TurnTracker,
-  dots: DotStates,
-  startedAt: Readonly<Record<string, null | number | undefined>>,
-  now: number,
-  unconfirmed: readonly string[] = []
-): TurnTracker {
-  const turns = new Map<string, { seenAt: number; startedAt: number }>()
-  const docked = new Map<string, number>()
-  let nextCheckAt: null | number = null
-
-  const live = Object.keys(dots).filter(id => hasLiveTurn(dots[id]))
-
-  for (const id of new Set([...live, ...unconfirmed.filter(held => previous?.turns.has(held))])) {
-    const turn = previous?.turns.get(id) ?? {
-      seenAt: previous ? now : now - DOCK_AFTER_MS,
-      startedAt: startedAt[id] ?? now
-    }
-    const dueAt = turn.seenAt + DOCK_AFTER_MS
-    turns.set(id, turn)
-
-    if (dueAt <= now) {
-      docked.set(id, turn.startedAt)
-    } else {
-      nextCheckAt = Math.min(nextCheckAt ?? dueAt, dueAt)
-    }
-  }
-
-  return { docked, nextCheckAt, turns }
-}
 
 export interface InboxSections {
   /** Ended, well or not, and not read since. */
@@ -68,9 +23,30 @@ interface ChatStates {
   turns: ReadonlyMap<string, number>
 }
 
-/** A chat, by `sessionRowKey`, that stays in the section it was in by these. */
-export interface HeldChat extends ChatStates {
+interface ChatPlace {
+  section: Exclude<keyof InboxSections, 'pinned'>
+  /** When its turn started, which orders Working. */
+  start?: number
+}
+
+/** A chat, by `sessionRowKey`, that stays where it was. */
+export interface HeldChat extends ChatPlace {
   key: string
+}
+
+/** Where an unpinned chat's state puts it. */
+export function placeOf(row: SessionInfo, { dots, outcomes, turns }: ChatStates): ChatPlace {
+  const start = turns.get(row.id)
+
+  if (rowDotState(row, dots) === 'needs-input') {
+    return { section: 'needsYou' }
+  }
+
+  if (start !== undefined && liveStateIsOf(row)) {
+    return { section: 'working', start }
+  }
+
+  return { section: rowOutcome(outcomes, row) ? 'finished' : 'rest' }
 }
 
 /** Each chat lands in one section. A pin holds a chat in Pinned, where its row says how it is doing;
@@ -81,7 +57,7 @@ export function arrangeInbox({
   listed,
   pinned,
   rows,
-  ...current
+  ...states
 }: ChatStates & {
   /** The Archived view, which has no Finished. */
   archived: boolean
@@ -103,19 +79,11 @@ export function arrangeInbox({
       continue
     }
 
-    const { dots, outcomes, turns } = held?.key === key ? held : current
-    const start = turns.get(row.id)
-    const dot = rowDotState(row, dots)
+    const { section, start = 0 } = held?.key === key ? held : placeOf(row, states)
 
-    if (dot === 'needs-input') {
-      sections.needsYou.push(row)
-    } else if (start !== undefined && liveStateIsOf(row)) {
+    if (section === 'needsYou' || section === 'working' || listed(row)) {
       startedAt.set(row, start)
-      sections.working.push(row)
-    } else if (listed(row)) {
-      // The next turn can have begun before the gateway tells of it. Work that goes on behind a reply is no turn.
-      const runs = dot === 'working' || dot === 'stalled'
-      sections[!archived && !runs && rowOutcome(outcomes, row) ? 'finished' : 'rest'].push(row)
+      sections[archived && section === 'finished' ? 'rest' : section].push(row)
     }
   }
 

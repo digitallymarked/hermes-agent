@@ -4,7 +4,7 @@
  */
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useEffect, useLayoutEffect } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect } from 'react'
 
 import type { SessionInfo } from '@/hermes'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -16,21 +16,21 @@ import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { RenameSessionDialog } from '../session-actions-menu'
 import { sessionRowKey } from '../simplified-session-identity'
 
-import type { HeldChat } from './inbox-model'
+import { type HeldChat, placeOf } from './inbox-model'
 
 /** The chat with an open menu, which belongs to its row. */
 export const $heldChat = atom<HeldChat | null>(null)
 
 /** Part of a chat's menu: for as long as that is on screen, the chat stays in its section. */
-export function HoldPlace({ chat }: { chat: string }) {
-  useLayoutEffect(() => {
-    const held = {
-      dots: $sessionDotStateById.get(),
-      key: chat,
-      outcomes: $shownOutcomes.get(),
-      turns: $inboxTurns.get()
-    }
+export function HoldPlace({ row }: { row: SessionInfo }) {
+  const key = sessionRowKey(row)
 
+  const place = useEffectEvent(() =>
+    placeOf(row, { dots: $sessionDotStateById.get(), outcomes: $shownOutcomes.get(), turns: $inboxTurns.get() })
+  )
+
+  useLayoutEffect(() => {
+    const held = { key, ...place() }
     $heldChat.set(held)
 
     return () => {
@@ -38,7 +38,7 @@ export function HoldPlace({ chat }: { chat: string }) {
         $heldChat.set(null)
       }
     }
-  }, [chat])
+  }, [key])
 
   return null
 }

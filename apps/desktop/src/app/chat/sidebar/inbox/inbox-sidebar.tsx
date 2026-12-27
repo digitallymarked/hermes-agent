@@ -4,7 +4,7 @@ import './inbox-sidebar.css'
 
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ComponentProps, type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentProps, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import { RowButton } from '@/components/ui/row-button'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
@@ -191,7 +191,8 @@ export function InboxSidebar(props: ComponentProps<typeof ChatSidebar>) {
   useSidebarMessagingViewMetric()
   useSyncPortalBackendProjects(gatewayState, agents.agents, agents.sessionsByAgent, activeConnection, activeProfile)
 
-  useEffect(() => watchInboxTurns(), [])
+  // Before the first paint, or the chats that run would show among the others.
+  useLayoutEffect(() => watchInboxTurns(), [])
   // The settle shortcuts are offered by a store that cannot read the chats (store/keybinds.ts).
   useEffect(() => $inboxCanSettle.set(settlingPossible), [settlingPossible])
   useProjectSwitch(listRef)

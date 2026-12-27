@@ -29,6 +29,7 @@ import { connectionsAlike } from './fleet-roster'
 import { $activeGatewayProfile } from './profile'
 import {
   $lastReadAtBySessionId,
+  $markAllReadVersion,
   $sessions,
   $unreadFinishedSessionIds,
   lineageAliases,
@@ -36,9 +37,8 @@ import {
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
-import { $focusedStoredSessionId, $shownStoredSessionId } from './session-focus'
+import { $shownChat, $shownStoredSessionId } from './session-focus'
 import { listedTurns, liveStateIsOf } from './session-live-source'
-import { $userSessionOpenRevision } from './session-open-intent'
 import type { SessionOwnerScope } from './session-request-router'
 import { $workingSessionIds, knownOwnerForSession, runtimeSessionOwner } from './session-states'
 import { isMessagingCompletion } from './session-unread'
@@ -188,14 +188,18 @@ function locate(id: string, owner: SessionOwnerScope, asked?: SessionOwnerScope)
 }
 
 /** The chat on screen, whether or not anyone is looking at this window. */
-function openKey(): null | string {
+function openPlace(): null | Place {
   const open = $shownStoredSessionId.get()
 
-  return open ? locate(open, knownOwnerForSession(open)).key : null
+  return open ? locate(open, knownOwnerForSession(open)) : null
 }
 
-/** The chat being read: on screen in a window that has focus. */
-const readingKey = (): null | string => (document.hasFocus() ? openKey() : null)
+const openKey = (): null | string => openPlace()?.key ?? null
+
+/** Whether that one is being read: its transcript is there, in a window that has focus. */
+const isReading = (): boolean => Boolean($shownChat.get()?.readable) && document.hasFocus()
+
+const readingKey = (): null | string => (isReading() ? openKey() : null)
 
 const placeOf = ({ owner, runtimeId, storedSessionId }: Turn): Place =>
   locate(storedSessionId, runtimeSessionOwner(runtimeId) ?? owner, owner)
@@ -461,27 +465,17 @@ export function rekeyInboxOutcomes(from: AgentSidebarOwner, to?: AgentSidebarOwn
   }
 }
 
-// The label taken in this very moment. `openSession` and the menu's Mark as read both take the chat's unread mark
-// away first, and with it the label, and only then say which of the two it is.
-let justTaken: null | RecordName = null
-
-/** Reading takes a chat's label. */
-function take(place: Place): void {
+/** Reading takes a chat's label. Answers the record that had it. */
+function take(place: Place): InboxOutcome | undefined {
   const known = latest(place)
 
-  if (known && isLabel(known)) {
-    write(place, { ...known, read: true })
-    justTaken = { at: known.at, key: place.key }
-    queueMicrotask(() => (justTaken = null))
+  if (!known || !isLabel(known)) {
+    return undefined
   }
-}
 
-function read(id: string): void {
-  // The watch runs with the Inbox off too, so that labels left from when it was on are not waiting when
-  // it comes back. With none to take away, a focus change must not cost a search of every chat.
-  if (Object.values($inboxOutcomes.get()).some(isLabel)) {
-    take(locate(id, knownOwnerForSession(id)))
-  }
+  write(place, { ...known, read: true })
+
+  return known
 }
 
 /** The user marked this chat unread, and it has the label back that reading took, if that is of its last turn. Returns
@@ -510,8 +504,7 @@ export function recallRowOutcome(row: SessionInfo): () => void {
 export function forgetRowOutcome(row: SessionInfo): () => void {
   const place = placeOfRow(row)
   const seenAt = () => $lastReadAtBySessionId.get()[row.id]
-  take(place)
-  const taken = justTaken?.key === place.key ? justTaken : null
+  const taken = take(place)
   const seen = seenAt()
 
   return () => {
@@ -525,17 +518,17 @@ export function forgetRowOutcome(row: SessionInfo): () => void {
 }
 
 function readOpenChat(): void {
-  const open = document.hasFocus() ? $shownStoredSessionId.get() : null
+  // The watch runs with the Inbox off too, so that labels left from when it was on are not waiting when
+  // it comes back. With none to take away, a focus change must not cost a search of every chat.
+  const open = isReading() && Object.values($inboxOutcomes.get()).some(isLabel) ? openPlace() : null
 
   if (open) {
-    read(open)
+    take(open)
   }
 }
 
 /** A label goes when its chat is read or marked read. Returns the stop. */
 export function watchInboxOutcomes(): () => void {
-  let unread: readonly string[] = $unreadFinishedSessionIds.get()
-
   // Another window (a chat popped out) reads and labels chats too. The stored record, not the event's:
   // events queue, and an older one must not undo what was written here since.
   const adopt = (event: StorageEvent) => {
@@ -562,7 +555,7 @@ export function watchInboxOutcomes(): () => void {
   }
 
   const stops = [
-    $shownStoredSessionId.subscribe(() => {
+    $shownChat.subscribe(() => {
       if ($kept.get() && $kept.get()?.key !== openKey()) {
         $kept.set(null)
       }
@@ -571,21 +564,12 @@ export function watchInboxOutcomes(): () => void {
       // One that was marked unread while it was open has its label from now on.
       labelChats()
     }),
-    $unreadFinishedSessionIds.listen(next => {
-      const rows = $sessions.get()
-      const gone = unread.filter(id => !lineageAliases(id, rows).some(alias => next.includes(alias)))
-      const shared = ambiguousSessionIds(rows.filter(row => gone.includes(row.id)))
-      unread = next
-      gone
-        // Coming on screen drops the unread mark even in a window nobody is looking at.
-        .filter(id => !shared.has(id) && (document.hasFocus() || id !== $focusedStoredSessionId.get()))
-        .forEach(read)
-      onListed()
-    }),
+    $unreadFinishedSessionIds.listen(onListed),
     $sessions.listen(onListed),
     $inboxShowing.listen(labelChats),
-    // The user opened the chat, which comes on screen a few frames later.
-    $userSessionOpenRevision.listen(() => justTaken && $kept.set(justTaken)),
+    $markAllReadVersion.listen(() =>
+      batch(() => Object.keys($inboxOutcomes.get()).forEach(key => take({ key, keys: [key] })))
+    ),
     () => $kept.set(null),
     () => $untoldChats.set([]),
     () => told.clear()

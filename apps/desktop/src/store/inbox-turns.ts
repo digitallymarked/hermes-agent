@@ -1,6 +1,5 @@
 import { atom } from 'nanostores'
 
-import { trackTurns, type TurnTracker } from '@/app/chat/sidebar/inbox/inbox-model'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $parkedReconnectsAnsweredTick } from './reconnect-scope'
@@ -21,33 +20,31 @@ export const isUnderWay = (
   turns: ReadonlyMap<string, number>
 ): boolean => hasLiveTurn(rowDotState(row, dots) ?? 'idle') || (turns.has(row.id) && liveStateIsOf(row))
 
+/** Follows each running turn from the moment it is seen, through a wait for the user. Its start is fixed then, so
+ *  Working keeps its order however busy a chat gets. */
 export function watchInboxTurns(): () => void {
-  let tracker: null | TurnTracker = null
-  let timer: ReturnType<typeof setTimeout> | undefined
-
   const check = () => {
     // A reconnect retires each busy claim a moment before it parks the chat: look once it is through.
     if ($deferringReconcileUnread.get()) {
       return
     }
 
-    clearTimeout(timer)
     const startedAt = Object.fromEntries(
       Object.values($sessionStates.get()).map(state => [state.storedSessionId, state.turnStartedAt])
     )
-    const unconfirmed = [...parkedReconnects].flatMap(([id, parked]) =>
-      wasLetGo(parked) ? [] : lineageAliases(id, $sessions.get())
-    )
-    tracker = trackTurns(tracker, $sessionDotStateById.get(), startedAt, Date.now(), unconfirmed)
-    const { docked, nextCheckAt } = tracker
+    const dots = $sessionDotStateById.get()
     const current = $inboxTurns.get()
+    const live = Object.keys(dots).filter(id => hasLiveTurn(dots[id]))
+    // These lost their connection mid-turn: until the backend answers they stay put.
+    const unconfirmed = [...parkedReconnects]
+      .flatMap(([id, parked]) => (wasLetGo(parked) ? [] : lineageAliases(id, $sessions.get())))
+      .filter(id => current.has(id))
+    const turns = new Map(
+      [...live, ...unconfirmed].map(id => [id, current.get(id) ?? startedAt[id] ?? Date.now()] as const)
+    )
 
-    if (docked.size !== current.size || [...docked].some(([id, at]) => current.get(id) !== at)) {
-      $inboxTurns.set(docked)
-    }
-
-    if (nextCheckAt !== null) {
-      timer = setTimeout(check, Math.max(0, nextCheckAt - Date.now()))
+    if (turns.size !== current.size || [...turns].some(([id, at]) => current.get(id) !== at)) {
+      $inboxTurns.set(turns)
     }
   }
 
@@ -57,8 +54,5 @@ export function watchInboxTurns(): () => void {
     $parkedReconnectsAnsweredTick.listen(check)
   ]
 
-  return () => {
-    stops.forEach(stop => stop())
-    clearTimeout(timer)
-  }
+  return () => stops.forEach(stop => stop())
 }

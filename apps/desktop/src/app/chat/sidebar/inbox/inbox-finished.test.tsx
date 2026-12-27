@@ -30,6 +30,7 @@ import { $unreadFinishedMarkers } from '@/store/session-unread'
 import { $unreadWriteGuard } from '@/store/session-unread-remote'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { makeSessionInfo } from '@/test/session-info'
+import { showSelectedChat } from '@/test/shown-chat'
 
 import { clearInboxSelection, runInboxShortcut } from './inbox-selection'
 import { InboxSidebar } from './inbox-sidebar'
@@ -158,6 +159,7 @@ const openMore = (title: string) => {
 }
 
 let stop: () => void
+let leave: () => void
 
 beforeEach(() => {
   setInboxSidebar(true)
@@ -184,12 +186,14 @@ beforeEach(() => {
   $inboxOutcomes.set({})
   setSelectedStoredSessionId(null)
   setSidebarOrdering('updated')
+  leave = showSelectedChat()
   stop = watchInboxOutcomes()
 })
 
 afterEach(() => {
   cleanup()
   stop()
+  leave()
   clearInboxSelection()
   setSidebarShowArchived(false)
   setSidebarAgentHidden({ connectionId: 'local', profile: 'scout' }, false)
@@ -200,7 +204,6 @@ afterEach(() => {
 })
 
 it('Finished stands between what needs the user and the other chats, the latest first, each chat with how it ended', () => {
-  vi.useFakeTimers()
   $pinnedSessionIds.set(['f-invoice'])
   $settledSessions.set([{ ...chat('f-old', 'Old fix', 60), settled_at: 900 }])
   $settledShelfOpen.set(true)
@@ -210,7 +213,6 @@ it('Finished stands between what needs the user and the other chats, the latest 
 
   run('f-asks', { needsInput: true })
   run('f-runs', { busy: true })
-  act(() => void vi.advanceTimersByTime(2_100))
   finish('f-notes', 'failed')
   finish('f-header')
   finish('f-invoice')
@@ -273,12 +275,13 @@ it('opening a finished chat moves nothing, before and after it comes on screen; 
   expect(labelOf('Write the notes')).toBe('Failed')
 
   fireEvent.click(openButton('Compare engines'))
+  expect(sections()).toEqual(before)
+  arrive('f-engines')
   expect(sections()).toEqual({
     Finished: ['Compare engines'],
     Threads: ['Plan the trip', 'Fix the header', 'Write the notes', 'Send the invoice']
   })
   expect(labelOf('Write the notes')).toBeUndefined()
-  arrive('f-engines')
 
   // New chat: nothing is open.
   arrive(null)
@@ -309,6 +312,19 @@ it('Mark as read takes a chat to its place at once, but not the one that is open
 
   arrive('f-header')
   expect(names()).toEqual(['Threads'])
+})
+
+it('Mark as read is offered for the label alone, and saves nothing where the gateway does not have the chat unread', async () => {
+  // It was the open one, which gets no unread mark, and it was left before anyone looked.
+  finishOpenChat()
+  mount()
+  arrive('f-header')
+  expect(sections().Finished).toEqual(['Plan the trip'])
+  saving = () => Promise.reject(new Error('400'))
+
+  await chooseInMenu('Plan the trip', 'Mark as read')
+  await waitFor(() => expect(names()).toEqual(['Threads']))
+  expect($notifications.get()).toEqual([])
 })
 
 it.each([
@@ -356,16 +372,14 @@ it('Mark as unread puts a chat that was read back in Finished with its label at 
   expect(sections().Finished).toEqual(['Write the notes'])
 })
 
-it('another turn in the open chat takes it out of Finished, and back among the others once it has ended in view', () => {
-  vi.useFakeTimers()
+it('another turn in the open chat takes it from Finished to Working at once, and back among the others once it has ended in view', () => {
   finish('f-notes', 'failed')
   arrive('f-notes')
   mount()
   expect(sections().Finished).toEqual(['Write the notes'])
 
   run('f-notes', { busy: true })
-  expect(names()).toEqual(['Threads'])
-  act(() => void vi.advanceTimersByTime(2_100))
+  expect(names()).toEqual(['Threads', 'Working'])
   expect(sections().Working).toEqual(['Write the notes'])
 
   run('f-notes', { busy: false })
@@ -477,7 +491,6 @@ it.each([
     }
   }
 ])('a chat that $by put the focus on goes from section to section with it: $kept', ({ kept, use }) => {
-  vi.useFakeTimers()
   focusIsVisible()
   mount()
   use()
@@ -487,13 +500,7 @@ it.each([
 
   const moves = [
     { section: 'Needs input', turn: () => run('f-header', { needsInput: true }) },
-    {
-      section: 'Working',
-      turn: () => {
-        run('f-header', { busy: true, needsInput: false })
-        act(() => void vi.advanceTimersByTime(2_100))
-      }
-    },
+    { section: 'Working', turn: () => run('f-header', { busy: true, needsInput: false }) },
     { section: 'Finished', turn: () => finish('f-header') },
     { section: 'Threads', turn: () => act(() => $inboxOutcomes.set({})) }
   ]
@@ -563,6 +570,27 @@ it.each(Object.keys(settleWays))(
     expect(focusedTitle()).toBe('Plan the trip')
   }
 )
+
+it.each([
+  {
+    event: 'Select is chosen next',
+    happens: async () => {
+      openMore('Plan the trip')
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }))
+    }
+  },
+  { event: 'the turn that it was refused for is heard of', happens: () => run('f-trip', { busy: true }) }
+])('a refused Settle does not take the focus off its chat when $event', async ({ happens }) => {
+  saving = () => Promise.reject(new Error('409: {"detail":"session_busy"}'))
+  focusIsVisible()
+  fireEvent.keyDown(document.body, { key: 'Tab' })
+  mount()
+  await settleWays['the menu']('Plan the trip')
+  await waitFor(() => expect($notifications.get()).toHaveLength(1))
+
+  await happens()
+  await waitFor(() => expect(focusedTitle()).toBe('Plan the trip'))
+})
 
 it('a chat marked read from its menu by the keyboard takes the focus along to its new place', async () => {
   $sessions.set(chats.map(row => ({ ...row, unread: true })))
@@ -679,6 +707,60 @@ it('such a menu offers what the chat can do now, and does it to that chat', asyn
   await waitFor(() => expect(names()).toEqual(['Threads']))
   expect(settled.mock.calls).toEqual([['f-notes', true]])
   await waitFor(() => expect(focusedTitle()).toBe('Send the invoice'))
+})
+
+/** A chat's ⋯ menu, opened with the keyboard and with the focus in it. */
+async function lookThroughMenu(title: string) {
+  focusIsVisible()
+  fireEvent.keyDown(document.body, { key: 'Tab' })
+  openMore(title)
+  const item = await screen.findByRole('menuitem', { name: 'Pin' })
+  act(() => item.focus())
+
+  return item
+}
+
+it('such a menu stays as well when the next turn of its chat begins, and is counted in its row', async () => {
+  const count = (runtime_generation: number) =>
+    act(() => $sessions.set(chats.map(row => ({ ...row, runtime_generation, unread: true }))))
+  count(3)
+  mount()
+  const told = { id: 'f-notes', session_key: 'f-notes', status: 'idle' as const, turn: 3 }
+  act(() => rehydrateLiveSessionStatuses({ sessions: [{ ...told, turn_outcome: 'completed' }] }))
+  const item = await lookThroughMenu('Write the notes')
+
+  run('f-notes', { busy: true })
+  count(4)
+  expect(document.activeElement).toBe(item)
+  expect(sections().Finished).toEqual(['Write the notes'])
+
+  fireEvent.keyDown(item, { key: 'Escape' })
+  await waitFor(() => expect(sections().Working).toEqual(['Write the notes']))
+  await waitFor(() => expect(focusedTitle()).toBe('Write the notes'))
+})
+
+it.each([
+  {
+    away: () => act(() => $pinnedSessionIds.set(['f-notes'])),
+    kept: () => openButton('Write the notes'),
+    what: 'was pinned, on its row there'
+  },
+  {
+    away: () => act(() => $settledSessions.set([{ ...chats[2], settled_at: 900 }])),
+    kept: () => document.querySelector('.portal-inbox-scroll'),
+    what: 'was settled, on the list'
+  },
+  {
+    away: () => act(() => $sessions.set(chats.filter(row => row.id !== 'f-notes'))),
+    kept: () => document.querySelector('.portal-inbox-scroll'),
+    what: 'was deleted, on the list'
+  }
+])('a menu that has to go with its row leaves the focus where the chat $what', async ({ away, kept }) => {
+  mount()
+  await lookThroughMenu('Write the notes')
+  away()
+  expect(menus()).toEqual([])
+  await waitFor(() => expect(document.activeElement).toBe(kept()))
 })
 
 it('a chat that left the list with its menu open is where it belongs when it is back', async () => {

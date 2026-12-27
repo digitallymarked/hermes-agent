@@ -18,6 +18,7 @@ import {
   isSettledRow,
   settledKey
 } from '@/store/session-settled'
+import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 
 import type { ChatSidebar } from '../index'
 import { sessionRowKey } from '../simplified-session-identity'
@@ -126,8 +127,10 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, shown
     }
 
     const restoreOutcome = value ? recallRowOutcome(row) : forgetRowOutcome(row)
+    // Where the label alone had it unread, its gateway has nothing to change.
+    const saves = value || guardedUnread(row, $unreadWriteGuard.get().get(row.id))
 
-    if (!(await shared.onUpdate(row, field, value))) {
+    if (saves && !(await shared.onUpdate(row, field, value))) {
       restoreOutcome()
     }
   }

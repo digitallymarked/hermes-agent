@@ -1237,6 +1237,12 @@ async function settleParkedTurns(
   const stateAtRequest = $sessionStates.get()
   const askedFor = new Set(parkedReconnects.values())
   const answer = await readLiveList(requestForSessionProfile(owner, requestGateway, 'session.active_list'))
+
+  // Asked for the Inbox alone, which was turned off meanwhile.
+  if (chats && !$inboxShowing.get()) {
+    return null
+  }
+
   const said = answer !== null && (!answer.refused || refusalSettlesParked())
 
   if (answer && said) {

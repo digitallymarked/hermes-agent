@@ -36,7 +36,6 @@ beforeEach(() => {
   // 'late' is published first, so nothing but its start can put it after 'early'.
   publish('late', { busy: true, turnStartedAt: 2_000 })
   publish('early', { busy: true, turnStartedAt: 1_000 })
-  vi.advanceTimersByTime(3_000)
 })
 
 afterEach(() => {
@@ -48,6 +47,16 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('a turn is in Working from its first moment to its last, by the start that was known first', () => {
+  publish('next', { busy: true, turnStartedAt: 3_000 })
+  expect(working()).toEqual(['early', 'late', 'next'])
+
+  publish('early', { busy: true, turnStartedAt: 9_000 })
+  expect(working()).toEqual(['early', 'late', 'next'])
+  publish('early', { turnStartedAt: 9_000 })
+  expect(working()).toEqual(['late', 'next'])
+})
+
 it('a turn still running across a reconnect never leaves Working, and keeps its place', () => {
   const seen: string[][] = []
   const unsubscribe = $inboxTurns.listen(() => seen.push(working()))
@@ -56,7 +65,6 @@ it('a turn still running across a reconnect never leaves Working, and keeps its 
   expect(working()).toEqual(['early', 'late'])
 
   snapshot({ early: 'working', late: 'working' })
-  vi.advanceTimersByTime(3_000)
   expect(working()).toEqual(['early', 'late'])
   expect(seen).toEqual([])
   unsubscribe()
@@ -104,7 +112,6 @@ it('a turn still running across a second gateway’s reconnect never leaves Work
   expect($unreadFinishedSessionIds.get()).toEqual([])
 
   homelabAnswers('working')
-  vi.advanceTimersByTime(3_000)
   expect(working()).toEqual(['early', 'late'])
   expect(seen).toEqual([])
   unsubscribe()

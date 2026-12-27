@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
+
 import { act, cleanup, render, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -433,6 +436,31 @@ describe('what is picked, by the time it is acted on', () => {
     expect(settledNow()).toEqual(['b'])
     expect(messages()).toEqual(['Reopened 2 chats. 1 changed since, left as is.'])
   })
+})
+
+it('nothing is kept of an action whose notice has gone', async () => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+  // These words are in no store: only what is kept of the action has them.
+  const spoken: WeakRef<object>[] = []
+  const settle = (row: Chat) => {
+    const words = { ...copy }
+    spoken.push(new WeakRef(words))
+
+    return settleChat(row, words)
+  }
+
+  await settle(desktopChat)
+  await settle(telegramChat)
+  clearNotifications()
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    gc()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+
+  // The last one can still be taken back by the shortcut.
+  expect(spoken.map(ref => ref.deref() !== undefined)).toEqual([false, true])
 })
 
 describe('an Undo with nothing left to take back', () => {

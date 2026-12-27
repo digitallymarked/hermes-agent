@@ -93,6 +93,7 @@ import { $portalShell, usePortalShell } from '@/store/shell-variant'
 import { $provisionalTileMessages, clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
 
+import { ChatOnScreen } from './chat-on-screen'
 import type { SessionDragPayload } from './composer/inline-refs'
 import { type ComposerScope, ComposerScopeProvider } from './composer/scope'
 import { transcribeVoiceClip } from './composer/transcribe-voice-clip'
@@ -926,6 +927,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   if (content.kind === 'error') {
     return (
       <div className="grid h-full place-items-center p-4">
+        <ChatOnScreen failed view={view} />
         <div className="max-w-[24rem] space-y-2 text-center font-mono text-[11px]">
           {/* Classic keeps its fixed English; the redesign speaks the app's language. */}
           <div className="text-(--ui-danger,#f87171)">

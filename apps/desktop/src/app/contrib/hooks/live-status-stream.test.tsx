@@ -35,7 +35,6 @@ vi.mock('@/store/gateway', async importOriginal => {
   }
 })
 
-import { DOCK_AFTER_MS } from '@/app/chat/sidebar/inbox/inbox-model'
 import { SimplifiedSessionList } from '@/app/chat/sidebar/simplified-session-list'
 import { useMessageStream } from '@/app/session/hooks/use-message-stream'
 import { stoppedTurnState } from '@/app/session/hooks/use-prompt-actions/stop-turn'
@@ -213,7 +212,7 @@ async function mountBackgroundSync(
 let timersFaked = false
 let stopDock = () => {}
 
-/** Fake every timer, for a test that waits out the app's own (a silent turn's check, the Working dock). */
+/** Fake every timer, for a test that waits out the app's own (a silent turn's check). */
 function fakeTimers() {
   vi.useFakeTimers()
   timersFaked = true
@@ -950,7 +949,6 @@ it('lets go of a running turn whose gateway stops answering for it, and takes it
   homelab.away = false
   await pollAgain()
   check('its gateway answered', 'working')
-  await wait(DOCK_AFTER_MS)
   expect(inWorking()).toBe(true)
 })
 
@@ -1058,7 +1056,6 @@ describe.each(kindsOfWork)('a chat whose turn is over with %s left running', wor
     act(() => setInboxSidebar(true))
     const { mark, reach } = await leaveWorkRunning(work, 'homelab')
     const inWorking = dockWorking()
-    await wait(DOCK_AFTER_MS)
     expect(inWorking()).toBe(true)
 
     // The roster asks a gateway with no open socket once a minute: the first miss is within the patience.
@@ -1084,7 +1081,6 @@ describe.each(kindsOfWork)('a chat whose turn is over with %s left running', wor
     act(() => setInboxSidebar(true))
     const { reach } = await leaveWorkRunning(work, 'its own')
     const inWorking = dockWorking()
-    await wait(DOCK_AFTER_MS)
     expect(inWorking()).toBe(true)
 
     reach.away = true
@@ -1096,7 +1092,7 @@ describe.each(kindsOfWork)('a chat whose turn is over with %s left running', wor
 
     reach.away = false
     act(() => $gatewayState.set('open'))
-    await wait(DOCK_AFTER_MS + 1_000)
+    await wait(3_000)
     expect(inWorking()).toBe(true)
   })
 

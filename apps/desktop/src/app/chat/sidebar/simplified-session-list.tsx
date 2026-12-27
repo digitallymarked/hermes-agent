@@ -47,7 +47,7 @@ import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
-import { $shownOutcomes, type InboxOutcomeKind, rowOutcome } from '@/store/inbox-outcomes'
+import { $inboxOutcomes, $shownOutcomes, type InboxOutcomeKind, rowOutcome } from '@/store/inbox-outcomes'
 import { $inboxTurns, isUnderWay } from '@/store/inbox-turns'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
@@ -59,7 +59,7 @@ import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
-import { $settlingOwners, settledKey, settlesFor } from '@/store/session-settled'
+import { $settledSessionKeys, $settlingOwners, settledKey, settlesFor } from '@/store/session-settled'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
@@ -72,11 +72,11 @@ import { askForName, HoldPlace } from './inbox/inbox-row-questions'
 import {
   $inboxSelection,
   canSettle,
+  focusChat,
   focusNear,
   keysOnScreen,
   pickByClick,
   pickKind,
-  rowButton,
   startInboxPicking
 } from './inbox/inbox-selection'
 import { useSettleCopy } from './inbox/settle-copy'
@@ -500,28 +500,48 @@ function useRowSettle(
   { able, live, settled }: { able: boolean; live: boolean; settled: boolean }
 ) {
   const copy = useSettleCopy()
-  const next = useRef<() => void>(undefined)
+  const from = useRef<{ order: string[]; settled: boolean }>(undefined)
 
   if (!onSettle || !able) {
     return undefined
   }
 
   const blocked = settled || !live ? undefined : dotState === 'needs-input' ? copy.needsAnswer : copy.stillRunning
+  const isSettled = () => $settledSessionKeys.get().has(settledKey(row))
 
   return {
     blocked,
+    /** Settling takes the row away: a keyboard user goes on from its place, not from the page's top. False where the chat
+     *  was not settled, nor reopened, by this row: a gateway can refuse to. */
+    goOn: () => {
+      const [key, left] = [sessionRowKey(row), from.current]
+      const moved = left !== undefined && left.settled !== isSettled()
+
+      if (moved) {
+        focusNear(left.order, key, new Set([key]))
+      }
+
+      return moved
+    },
     label: settled ? copy.reopen : copy.settle,
-    /** Settling takes the row away: a keyboard user goes on from its place, not from the page's top. */
-    next,
     onSelect: () => {
       if (!blocked) {
-        const [key, order] = [sessionRowKey(row), keysOnScreen()]
-        next.current = () => focusNear(order, key, new Set([key]))
+        from.current = { order: keysOnScreen(), settled: isSettled() }
         onSettle(row, !settled)
       }
     },
     settled
   }
+}
+
+/** Whether the chat is unread by its list, or in the Inbox (`owned`) by the label that its last turn has. */
+function useRowUnread(row: SessionInfo, owned: boolean | undefined): boolean {
+  return useStoresSelector(
+    owned ? [$unreadWriteGuard, $inboxOutcomes] : [$unreadWriteGuard],
+    () =>
+      guardedUnread(row, $unreadWriteGuard.get().get(row.id)) ||
+      Boolean(owned && rowOutcome($inboxOutcomes.get(), row))
+  )
 }
 
 /** The row's dot. The Inbox (`owned`) lists every agent's chats together, so its rows tell a chat's own turn from
@@ -587,7 +607,7 @@ function useInboxRow(
       outcome: settled ? undefined : outcome,
       selected: picked ? '' : undefined
     },
-    menuItems: selectable ? () => <HoldPlace chat={rowKey} /> : undefined,
+    menuItems: selectable ? () => <HoldPlace row={row} /> : undefined,
     onRename: selectable ? () => askForName(row) : undefined,
     outcome,
     outcomeLabel: outcome && copy[outcome],
@@ -595,16 +615,16 @@ function useInboxRow(
     /** Whether the click was the selection's instead of the row's. */
     pickedByClick: (event: MouseEvent) =>
       Boolean(selectable) && pickByClick(event, { key: rowKey, kind, picks: settles && !ambiguous, row }),
-    /** A picked row hides its ⋯, one that went to another section is another row there, and a settled one is gone. What
-     *  else has the focus by now keeps it. */
+    /** A picked row hides its ⋯, one that went to another section is another row there, and one that left the list is
+     *  gone. What else has the focus by now keeps it. */
     refocus: selectable
       ? () => {
           const item = rowRef.current?.closest('.portal-session-item')
           const held = document.activeElement
           const free = held === document.body || item?.contains(held)
 
-          if (free && (!item || $inboxSelection.get().chats.has(rowKey))) {
-            ;(settle?.next.current ?? (() => rowButton(rowKey)?.focus({ preventScroll: true })))()
+          if (free && (!item || $inboxSelection.get().chats.has(rowKey)) && !settle?.goOn()) {
+            focusChat(rowKey)
           }
         }
       : undefined,
@@ -624,9 +644,9 @@ function RowSettleButton({ settle, title }: { settle: ReturnType<typeof useRowSe
 }
 
 function RowSettleControl({ settle, title }: { settle: NonNullable<ReturnType<typeof useRowSettle>>; title: string }) {
-  const { blocked, label, next, onSelect, settled } = settle
+  const { blocked, label, onSelect, settled } = settle
   const ref = useRef<HTMLButtonElement>(null)
-  const goOn = useEffectEvent(() => next.current?.())
+  const goOn = useEffectEvent(settle.goOn)
 
   useLayoutEffect(() => {
     const row = ref.current?.closest('.portal-session-item')
@@ -920,7 +940,7 @@ function StoredSessionRow({
     ? branchDisplayTitle(liveBranchMessage ? { ...row, first_branch_message: liveBranchMessage } : row, branchParent)
     : sessionTitle(row)
   // Search and project rows may not be in the loaded slices that feed the global dots.
-  const unread = useStoreSelector($unreadWriteGuard, guard => guardedUnread(row, guard.get(row.id)))
+  const unread = useRowUnread(row, props.selectable)
   const dotState = useRowDotState(row, unread, props.selectable)
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)

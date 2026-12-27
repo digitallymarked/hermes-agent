@@ -101,6 +101,11 @@ export const rowButton = (key: string): HTMLElement | null | undefined =>
     .find(row => row.dataset.sessionKey === key)
     ?.querySelector<HTMLElement>('.portal-session-open')
 
+const listOnScreen = () => document.querySelector<HTMLElement>('.portal-inbox-scroll')
+
+/** Puts the focus on a chat, or on the list where that has left it. */
+export const focusChat = (key: string): void => (rowButton(key) ?? listOnScreen())?.focus({ preventScroll: true })
+
 /** The chats that have a row, as the screen has them. */
 export const keysOnScreen = (): string[] => rowsOnScreen().flatMap(row => row.dataset.sessionKey ?? [])
 
@@ -110,9 +115,8 @@ export function focusNear(order: readonly string[], from: string, gone: Readonly
   const at = Math.max(0, order.indexOf(from))
   const near = [...order.slice(at), ...order.slice(0, at).reverse()]
   const next = near.find(key => !gone.has(key) && rowButton(key))
-  const list = document.querySelector<HTMLElement>('.portal-inbox-scroll')
 
-  ;((next && rowButton(next)) || list)?.focus()
+  ;((next && rowButton(next)) || listOnScreen())?.focus()
 }
 
 /** Tell the selection which chats the list shows. One that left the list, or can no longer be picked for

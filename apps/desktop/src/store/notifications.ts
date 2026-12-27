@@ -22,6 +22,9 @@ import {
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 
 export interface NotificationAction {
+  /** Which action it is, where the notice of another can take its place: its button then goes with it, and a press
+   *  that began on the one does not run the other. */
+  key?: string
   label: string
   onClick: () => void
 }

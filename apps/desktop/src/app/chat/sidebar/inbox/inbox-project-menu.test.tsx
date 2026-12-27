@@ -772,6 +772,21 @@ describe.each([{ was: false }, { was: true }])('at a gateway from before this ($
     }
   )
 
+  it('a yes is for the agents that the question named, though this window has read of another one meanwhile', async () => {
+    await mount()
+    const question = await askToDelete()
+    const asked = question.textContent
+    expect(asked).toContain('Shared with Hermes, Scout')
+    shareElsewhere('web', ['default', 'ops', 'scout'])
+    await readAgain()
+    expect(Object.keys(copies())).toEqual(['default', 'scout', 'ops'])
+    expect(question.textContent).toBe(asked)
+
+    click('Delete for all agents')
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Shared with Hermes, Ops, Scout'))
+    expect([having('web'), shown(), notices()]).toEqual([['default', 'ops', 'scout'], 'Website', []])
+  })
+
   it('an agent that is the last to have a project keeps it, still shown, until a yes deletes it', async () => {
     await mount()
     await askToDelete()

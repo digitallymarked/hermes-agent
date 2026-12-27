@@ -8,6 +8,7 @@ import { renderMessageStream } from '@/app/session/hooks/use-message-stream/test
 import type { ClientSessionState } from '@/app/types'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { makeSessionInfo } from '@/test/session-info'
+import { showSelectedChat } from '@/test/shown-chat'
 
 import { $inboxSidebarChoice, setInboxSidebar } from './chat-inbox'
 import {
@@ -24,10 +25,9 @@ import {
   $selectedStoredSessionId,
   $sessions,
   $unreadFinishedSessionIds,
-  markSessionRead,
+  markAllSessionsRead,
   setSelectedStoredSessionId
 } from './session'
-import { noteUserSessionOpen } from './session-open-intent'
 import {
   $workingSessionIds,
   clearAllSessionStates,
@@ -45,6 +45,7 @@ const chat = (id: string, extra = {}) =>
 const label = (row = chat('s1')) => rowOutcome($inboxOutcomes.get(), row)
 
 let stop: () => void
+let leave: () => void
 let emit: (type: string, turn: number, payload?: object, session?: string) => void
 
 /** A window's event stream, writing through to the store as the app's does. */
@@ -121,6 +122,7 @@ beforeEach(() => {
   $unreadFinishedMarkers.set({})
   $unreadFinishedSessionIds.set([])
   vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+  leave = showSelectedChat()
   stop = watchInboxOutcomes()
   mountStream()
 })
@@ -128,6 +130,7 @@ beforeEach(() => {
 afterEach(() => {
   $inboxSidebarChoice.set(null)
   stop()
+  leave()
   cleanup()
   $sessions.set([])
   vi.restoreAllMocks()
@@ -595,10 +598,12 @@ describe('reading', () => {
     expect(label()).toBe('finished')
   })
 
-  it('marking a chat read clears it', () => {
+  it('Mark all as read clears it, and nothing else that takes the unread cue away', () => {
     start(5)
     end(5)
     $unreadFinishedSessionIds.set([])
+    expect(label()).toBe('finished')
+    markAllSessionsRead()
     expect(label()).toBeUndefined()
   })
 
@@ -647,7 +652,6 @@ describe('a Mark as read that could not be saved', () => {
 describe('the chat on screen', () => {
   /** What the row says in this window, where `label` is what every window reads. */
   const shown = (row = chat('s1')) => rowOutcome($shownOutcomes.get(), row)
-  const markRead = () => markSessionRead('s1')
 
   /** Another window's word on a chat: what it keeps is all this one hears of it. */
   const elsewhere = (outcomes: object) => {
@@ -684,7 +688,7 @@ describe('the chat on screen', () => {
     expect(shown()).toBeUndefined()
   })
 
-  it('keeps it from the click that opens it, before the chat has come on screen', () => {
+  it('is not read by the click that opens it, before it has come on screen', () => {
     setSelectedStoredSessionId('s2')
     start(5)
     end(5)
@@ -692,17 +696,17 @@ describe('the chat on screen', () => {
 
     openSession('s1', () => {}, 'sidebar')
     expect($selectedStoredSessionId.get()).toBe('s2')
-    expect([label(), shown()]).toEqual([undefined, 'finished'])
+    expect([label(), shown()]).toEqual(['finished', 'finished'])
 
     setSelectedStoredSessionId('s1')
-    expect(shown()).toBe('finished')
+    expect([label(), shown()]).toEqual([undefined, 'finished'])
     openSession('s1', () => {}, 'sidebar')
     expect(shown()).toBe('finished')
     setSelectedStoredSessionId('s2')
     expect(shown()).toBeUndefined()
   })
 
-  it('keeps it when it is marked read, where any other chat loses it at once and for good', async () => {
+  it('keeps it when it is marked read, where any other chat loses it at once', () => {
     failUnseen()
     forgetRowOutcome(chat('s1'))
     expect([label(), shown()]).toEqual([undefined, 'failed'])
@@ -710,13 +714,8 @@ describe('the chat on screen', () => {
     setSelectedStoredSessionId('s2')
     start(6)
     end(6)
-    markRead()
+    forgetRowOutcome(chat('s1'))
     expect([label(), shown()]).toEqual([undefined, undefined])
-
-    // What the user opens or starts next has nothing to do with it.
-    await Promise.resolve()
-    noteUserSessionOpen()
-    expect(shown()).toBeUndefined()
   })
 
   it('keeps it when another window reads the chat, which goes to its place in a window where it is not open', () => {

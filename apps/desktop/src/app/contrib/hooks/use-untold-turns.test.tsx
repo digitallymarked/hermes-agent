@@ -3,6 +3,7 @@ import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { NO_PANE_GROUP } from '@/components/pane-shell/pane-visibility'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
@@ -11,6 +12,7 @@ import { isUnderWay } from '@/store/inbox-turns'
 import { $sessionsChangeTick, notifySessionsChanged } from '@/store/live-sync'
 import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { $sessionDotStateById, rowDotState } from '@/store/session-dot-state'
+import { showChat } from '@/store/session-focus'
 import {
   $sessionStates,
   clearAllSessionStates,
@@ -175,8 +177,8 @@ describe('its gateway is asked once', () => {
 
     // Read here, it has nothing to ask about until its next turn.
     vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
-    act(() => $selectedStoredSessionId.set('busy'))
-    act(() => $selectedStoredSessionId.set(null))
+    act(() => showChat(NO_PANE_GROUP, { id: 'busy', readable: true }))
+    act(() => showChat(NO_PANE_GROUP))
     await list(chat('busy', { runtime_revision: 10 }))
     expect([label('busy'), asked.length]).toEqual([undefined, 2])
 
@@ -321,6 +323,35 @@ describe('a gateway that cannot tell yet how the turn of an unread chat ended', 
     expect([says(), label('late')]).toEqual(['unread', 'finished'])
     await list(chat('late', { ...read, last_read_at: 300, runtime_revision: 12 }))
     expect(label('late')).toBeUndefined()
+  })
+
+  it('stops saying so also where this window had heard an earlier turn of that chat', async () => {
+    const says = () => rowDotState(chat('late'), $sessionDotStateById.get())
+    recordSessionEventScope({ connectionId: 'local', profile: 'work', session_id: 'late' })
+    publishSessionState('late', createClientSessionState('late'))
+    answers.work = () => [runs('late', 'waiting')]
+    await mount()
+    await list(chat('late', { last_read_at: 100 }))
+    await list(chat('late', { last_read_at: 200, runtime_revision: 10, unread: false }))
+    expect(says()).toBe('needs-input')
+
+    answers.work = () => [ended('late', 'completed', 5, 11)]
+    news('work')
+    await settle()
+    expect([says(), label('late')]).toEqual(['unread', 'finished'])
+  })
+
+  it('tells nothing that comes once the Inbox is off', async () => {
+    let answer = () => {}
+    answers.work = () => new Promise(resolve => (answer = () => resolve([runs('late', 'waiting')])))
+    await mount()
+    await list(chat('late'))
+    expect(asked).toEqual(['work'])
+
+    act(() => setInboxSidebar(false))
+    answer()
+    await settle()
+    expect($sessionStates.get().late).toBeUndefined()
   })
 
   it('stops saying that a chat waits where its gateway, started anew, has no such turn any more', async () => {

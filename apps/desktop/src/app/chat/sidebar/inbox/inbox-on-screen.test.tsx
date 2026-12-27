@@ -1,18 +1,35 @@
 /** The chat on screen is the one the list highlights, and the only one that is being read. Something else can be in
- *  front of the chat that was opened last: a group chat, another tab. */
+ *  front of the chat that was opened last: a page, a group chat, another tab. */
 import { useStore } from '@nanostores/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { useEffect } from 'react'
-import { HashRouter, type NavigateFunction, useLocation, useNavigate } from 'react-router'
+import { atom } from 'nanostores'
+import { useEffect, useState } from 'react'
+import { HashRouter, type NavigateFunction, Route, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
+import { ChatOnScreen } from '@/app/chat/chat-on-screen'
 import { paneMirror } from '@/app/chat/pane-mirror'
+import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
+import { KeptChatRoutes, LayoutTreeCover } from '@/app/contrib/route-cover'
 import { openSession } from '@/app/open-session'
-import { appViewForPath, PROFILES_ROUTE, routeSessionId, sessionRoute, syncWorkspaceRoute } from '@/app/routes'
+import { $widthClass } from '@/app/redesign/breakpoints'
+import {
+  APP_ROUTES,
+  appViewForPath,
+  ARTIFACTS_ROUTE,
+  PROFILES_ROUTE,
+  ROUTES_AREA,
+  routeSessionId,
+  sessionRoute,
+  SETTINGS_ROUTE,
+  syncWorkspaceRoute
+} from '@/app/routes'
 import { useSessionHistoryReplay } from '@/app/shell/session-history'
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroupOfPane, group } from '@/components/pane-shell/tree/model'
+import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import * as tree from '@/components/pane-shell/tree/store'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -29,7 +46,9 @@ import {
   $sessions,
   $sessionsLoading,
   $unreadFinishedSessionIds,
+  markAllSessionsRead,
   setFreshDraftReady,
+  setMessages,
   setSelectedStoredSessionId
 } from '@/store/session'
 import { $settledSessions } from '@/store/session-settled'
@@ -42,6 +61,7 @@ import {
   saveTiles
 } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
+import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { PortalSidebar } from '../portal/portal-sidebar'
@@ -55,6 +75,7 @@ vi.mock('@/plugins/hermes-bots/i18n', async original =>
 const { document } = window
 const noop = () => {}
 const CREW = 'hermes-bots:group:crew'
+const PLUGIN_ROUTE = '/kanban'
 const bot = {
   ownerRoute: { connectionId: 'studio', profile: 'default' },
   workspaceMode: 'bots',
@@ -68,6 +89,7 @@ const chats = [
   chat('o-header', 'Fix the header', 200),
   chat('o-notes', 'Write the notes', 100)
 ]
+const TRANSCRIPT = [{ id: 'm1', parts: [{ text: 'Hello', type: 'text' as const }], role: 'user' as const }]
 
 let router: NavigateFunction
 
@@ -86,6 +108,40 @@ function Router() {
   }, [pathname])
 
   return null
+}
+
+/** Of a chat's view nothing but what it says to have on screen matters here (chat/index.tsx). */
+function MainChat() {
+  return <ChatOnScreen pathname={useLocation().pathname} view={PRIMARY_SESSION_VIEW} />
+}
+
+function TileChat({ id }: { id: string }) {
+  const [view] = useState(() => ({
+    ...PRIMARY_SESSION_VIEW,
+    $messagesEmpty: atom(false),
+    $storedId: atom(id),
+    kind: 'tile' as const
+  }))
+
+  return <ChatOnScreen view={view} />
+}
+
+const $splash = atom(false)
+
+/** Main's pane, which keeps its chat under a page or a splash (contrib/surfaces.tsx). */
+function MainPane() {
+  return (
+    <KeptChatRoutes
+      chat={
+        <>
+          <Route element={<MainChat />} index />
+          <Route element={<MainChat />} path=":sessionId" />
+        </>
+      }
+      cover={useStore($splash) && <p>Welcome</p>}
+      pages={<Route element={<p>A page</p>} path="*" />}
+    />
+  )
 }
 
 /** The redesigned window's sidebar (contrib/surfaces.tsx). */
@@ -161,7 +217,7 @@ beforeAll(() => {
     area: 'panes',
     data: { placement: 'main', uncloseable: true },
     id: 'workspace',
-    render: () => null,
+    render: () => <MainPane />,
     title: 'Chat'
   })
   tree.watchContributedPanes()
@@ -171,7 +227,7 @@ beforeAll(() => {
     key: tile => tile.storedSessionId,
     minWidth: '20rem',
     prefix: 'session-tile',
-    render: () => null,
+    render: id => <TileChat id={id} />,
     source: $sessionTiles,
     title: id => id
   })()
@@ -180,6 +236,8 @@ beforeAll(() => {
 let stop: () => void
 
 beforeEach(async () => {
+  stubResizeObserver()
+  stubMenuDomApis()
   setPortalPreferred(true)
   setInboxSidebar(true)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -193,6 +251,8 @@ beforeEach(async () => {
   $pinnedSessionIds.set([])
   $inboxOutcomes.set({})
   $unreadFinishedSessionIds.set([])
+  setMessages(TRANSCRIPT)
+  closers.push(registry.register({ area: ROUTES_AREA, data: { path: PLUGIN_ROUTE }, id: 'kanban', render: () => null }))
   tree.declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'main' }))
   window.history.replaceState(null, '', '/#/')
   stop = watchInboxOutcomes()
@@ -205,6 +265,9 @@ beforeEach(async () => {
             <SidebarProvider>
               <WindowSidebar />
             </SidebarProvider>
+            <LayoutTreeCover>
+              <LayoutTreeRoot titlebar />
+            </LayoutTreeCover>
           </RootTooltipProvider>
         </StableNavigateProvider>
       </HashRouter>
@@ -223,6 +286,10 @@ afterEach(() => {
   clearAllSessionStates()
   setSelectedStoredSessionId(null)
   setFreshDraftReady(false)
+  setMessages([])
+  $splash.set(false)
+  $widthClass.set('wide')
+  $narrowOverlayPaneIds.set(new Set())
   tree.$hiddenTreePanes.set(new Set())
   tree.$layoutTree.set(null)
   tree.$activeTreeGroup.set(null)
@@ -387,4 +454,120 @@ it('a finished chat with a tab from before the list stays in place too, wherever
   act(() => openSession('o-notes', router, 'stack'))
   expect([inFront(), highlighted()]).toEqual(['session-tile:o-notes', ['Write the notes']])
   expect(finishedTitles()).toEqual(['Write the notes'])
+})
+
+/** The chats with a turn that ended and was not read since, as every window has them. */
+const unread = () =>
+  Object.entries($inboxOutcomes.get()).flatMap(([key, { kind, read }]) =>
+    kind && !read ? [(JSON.parse(key) as string[])[2]] : []
+  )
+const visit = (path: string) => act(() => void router(path))
+const PAGES = [...APP_ROUTES.filter(({ view }) => view !== 'chat').map(({ path }) => path), PLUGIN_ROUTE]
+
+/** Somebody comes to the window, or goes to another app. */
+const look = (here: boolean) => {
+  vi.mocked(document.hasFocus).mockReturnValue(here)
+  act(() => void window.dispatchEvent(new Event(here ? 'focus' : 'blur')))
+}
+
+it.each([
+  ...PAGES.map(path => ({ cover: () => visit(path), uncover: () => visit(sessionRoute('o-trip')), what: path })),
+  {
+    cover: () => act(() => $splash.set(true)),
+    uncover: () => act(() => $splash.set(false)),
+    what: 'a splash'
+  }
+])('a chat that finishes under $what is unread until it is back on screen, and is read then', async step => {
+  step.cover()
+  expect(highlighted()).toEqual([])
+  finish('o-trip')
+  expect([finishedTitles(), unread()]).toEqual([['Plan the trip'], ['o-trip']])
+
+  step.uncover()
+  expect([highlighted(), unread()]).toEqual([['Plan the trip'], []])
+  // It keeps its place until the reader goes on, as one that was opened by a click does.
+  expect(finishedTitles()).toEqual(['Plan the trip'])
+  await open('Fix the header')
+  expect(finishedTitles()).toEqual([])
+})
+
+it.each([
+  { shown: ['Fix the header'], to: sessionRoute('o-header'), where: 'another chat' },
+  { shown: ['Untitled session'], to: '/', where: 'a new chat' }
+])('a chat that finished under a page is still unread where the page gives way to $where', async ({ shown, to }) => {
+  visit(SETTINGS_ROUTE)
+  finish('o-trip')
+  visit(to)
+  await waitFor(() => expect(highlighted()).toEqual(shown))
+  expect([finishedTitles(), unread()]).toEqual([['Plan the trip'], ['o-trip']])
+})
+
+it('coming back to the window reads a chat only where that is what one comes back to', () => {
+  look(false)
+  finish('o-trip')
+  visit(SETTINGS_ROUTE)
+  look(true)
+  expect(unread()).toEqual(['o-trip'])
+
+  visit(sessionRoute('o-trip'))
+  expect(unread()).toEqual([])
+})
+
+it('a chat that finishes behind the list of a narrow window is the open one still, and is read as the list closes', () => {
+  act(() => $widthClass.set('medium'))
+  act(() => $narrowOverlayPaneIds.set(new Set(['sessions'])))
+  finish('o-trip')
+  expect([highlighted(), unread()]).toEqual([['Plan the trip'], ['o-trip']])
+
+  act(() => $narrowOverlayPaneIds.set(new Set()))
+  expect([highlighted(), unread()]).toEqual([['Plan the trip'], []])
+
+  // It is where it was as the list comes up again.
+  act(() => $narrowOverlayPaneIds.set(new Set(['sessions'])))
+  expect(finishedTitles()).toEqual(['Plan the trip'])
+})
+
+it('a page over main leaves the chat of the other pane to read, and that one alone', () => {
+  act(() => openSessionTile('o-header', 'right', 'workspace'))
+  visit(ARTIFACTS_ROUTE)
+  finish('o-trip')
+  finish('o-header')
+  expect([highlighted(), unread()]).toEqual([[], ['o-trip', 'o-header']])
+
+  focusZone('session-tile:o-header')
+  expect([highlighted(), unread()]).toEqual([['Fix the header'], ['o-trip']])
+})
+
+it('a chat that finishes in a folded pane is unread until that is open again', () => {
+  act(() => openSessionTile('o-header', 'right', 'workspace'))
+  focusZone('session-tile:o-header')
+  const { id } = zoneOf('session-tile:o-header')
+  act(() => tree.setTreeGroupMinimized(id, true))
+  finish('o-header')
+  expect([highlighted(), unread()]).toEqual([[], ['o-header']])
+
+  act(() => tree.setTreeGroupMinimized(id, false))
+  expect([highlighted(), unread()]).toEqual([['Fix the header'], []])
+})
+
+it('a finished chat is highlighted as it is opened, and read once its transcript has come', async () => {
+  finish('o-header')
+  act(() => setMessages([]))
+  await open('Fix the header')
+  expect([finishedTitles(), unread()]).toEqual([['Fix the header'], ['o-header']])
+
+  act(() => setMessages(TRANSCRIPT))
+  expect([finishedTitles(), unread()]).toEqual([['Fix the header'], []])
+})
+
+it('only Mark all as read reads chats that were not on screen, and it leaves the open one in its place', () => {
+  look(false)
+  finish('o-trip')
+  finish('o-notes')
+  // As the choice of another gateway in Settings does, for one.
+  act(() => $unreadFinishedSessionIds.set([]))
+  expect(unread()).toEqual(['o-trip', 'o-notes'])
+
+  act(markAllSessionsRead)
+  expect([finishedTitles(), unread()]).toEqual([['Plan the trip'], []])
 })
