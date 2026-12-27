@@ -8,14 +8,15 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
+import { agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
+import { $inboxProject } from '@/store/chat-inbox'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $sessionsChangeTick } from '@/store/live-sync'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalAgentProjects } from '@/store/portal-projects'
 import { $profiles } from '@/store/profile'
 import { $gatewayState, $sessions, $sessionsLoading } from '@/store/session'
-import { $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
+import { $settledHasMore, $settledSessions, $settledShelfOpen, resetSettledSessions } from '@/store/session-settled'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 import { settleBackend } from '@/test/settle-backend'
@@ -61,9 +62,10 @@ async function api({ body = {}, method, path }: ApiRequest) {
   if (url.searchParams.get('settled') === 'only') {
     shelfReads += 1
     const sessions = chats.flatMap(row => {
-      const { settledAt, settleRevision } = server.chat(row.id)
+      const { projectId, settledAt, settleRevision } = server.chat(row.id)
+      const listed = { ...row, project_id: projectId, settle_revision: settleRevision, settled_at: settledAt }
 
-      return settledAt ? [{ ...row, settle_revision: settleRevision, settled_at: settledAt }] : []
+      return settledAt ? [listed] : []
     })
 
     return { limit: 500, offset: 0, sessions, total: sessions.length }
@@ -116,13 +118,14 @@ beforeEach(() => {
   $sessions.set(chats)
   $sessionsLoading.set(false)
   $gatewayState.set('open')
-  $settledSessions.set([])
+  resetSettledSessions()
   $settledShelfOpen.set(true)
   $portalAgentProjects.set({})
 })
 
 afterEach(() => {
   cleanup()
+  $inboxProject.set(null)
   setSidebarAgentHidden({ connectionId: 'local', profile: 'default' }, false)
   vi.useRealTimers()
   Reflect.deleteProperty(window, 'hermesDesktop')
@@ -302,6 +305,17 @@ describe('a pinned chat', () => {
     ])
   })
 
+  it('stays unpinned after the Undo where someone else had taken the pin off before it was settled', async () => {
+    server.change('one', { pinned: false })
+    settlePinned()
+    await waitFor(() => expect($notifications.get()).toHaveLength(1))
+    undo()
+
+    await waitFor(() => expect(server.chat('one').settledAt).toBeNull())
+    await waitFor(() => expect($pinnedSessionIds.get()).toEqual(['zero', 'two', 'three']))
+    expect(server.chat('one').pinned).toBe(false)
+  })
+
   it.each([
     { by: ['three', 'zero', 'two'], what: 'were put in another order', where: ['three', 'zero', 'one', 'two'] },
     { by: ['two', 'three'], what: 'lost the one before it', where: ['one', 'two', 'three'] },
@@ -364,6 +378,30 @@ it('opening a settled chat reads it without reopening it; Reopen is its own acti
 
   fireEvent.click(shelf().getByRole('button', { name: 'Reopen: Fix the header' }))
   await waitFor(() => expect(open().getByText('Fix the header')).toBeTruthy())
+})
+
+it.each([
+  { by: 'its row', reopen: () => fireEvent.click(shelf().getByRole('button', { name: 'Reopen: Fix the header' })) },
+  {
+    by: 'the strip',
+    reopen: () => {
+      fireEvent.click(shelf().getByRole('button', { name: 'Fix the header' }), { metaKey: true })
+      fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Reopen' }))
+    }
+  }
+])('Reopen by $by among the chats of a project leaves one that was moved out of it since', async ({ reopen }) => {
+  const owner = { connectionId: 'local', profile: 'default' }
+  const projects = [{ createdAt: 1, id: 'web', name: 'Website' }]
+  $portalAgentProjects.set({ [agentSidebarKey(owner)]: { projects, sessionProject: {} } })
+  server.change('one', { projectId: 'web', settledAt: 200 })
+  mount()
+  await waitFor(() => expect(shelf().getByText('Fix the header')).toBeTruthy())
+  act(() => $inboxProject.set({ owner, projectId: 'web' }))
+
+  server.change('one', { projectId: 'other' })
+  reopen()
+  await waitFor(() => expect($notifications.get()[0]?.message).toBe('1 changed since, left as is.'))
+  expect(server.chat('one').settledAt).toBe(200)
 })
 
 it('a running chat says why it cannot be settled', () => {

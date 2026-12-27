@@ -698,8 +698,9 @@ async def test_a_resume_expands_var_references_from_the_profiles_current_env(tmp
 @pytest.mark.asyncio
 @pytest.mark.parametrize('in_place', [True, False])
 async def test_a_chat_settles_as_it_was_listed_whatever_was_opened_or_set_since(tmp_path, monkeypatch, in_place):
-    """A settle names the last message that the chat's row told of. Opening the chat after its profile's settings
-    changed, giving it settings of its own, reading it and compressing it move its counters and say nothing in it."""
+    """A settle names the last message that the chat's row told of, and how often it had been settled and reopened.
+    Opening the chat after its profile's settings changed, giving it settings of its own, reading it and compressing it
+    move its counters and say nothing in it."""
     from agent.context_compressor import ContextCompressor
     from persistence.conversation.sessions import SessionOrder, SessionQuery
     from tests.fixtures.storage_seed import seed_messages
@@ -718,6 +719,7 @@ async def test_a_chat_settles_as_it_was_listed_whatever_was_opened_or_set_since(
             seed_messages(store.persistence, sid, {'role': 'user', 'content': f'question {n}'},
                           {'role': 'assistant', 'content': f'answer {n}'})
         [listed] = store.persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE))
+        number = listed.session.settle_revision
         (home / 'config.yaml').write_text(AFTER)
         since = {'opened': None, 'effort': ('reasoning', {'effort': 'medium'}), 'model': ('model', {'model': 'm3'}),
                  'folder': ('workspace', {'cwd': str(moved)}), 'name': ('rename', {'title': 'Notes'}),
@@ -734,9 +736,10 @@ async def test_a_chat_settles_as_it_was_listed_whatever_was_opened_or_set_since(
             if what == 'pinned':
                 continue
             settled = await _mutate(owner, store, sid, f'settle-{what}', 'sidebar', {
-                'settled': True, 'seen_message_id': listed.last_message_id})
+                'settled': True, 'seen_message_id': listed.last_message_id, 'settle_revision': number})
             assert settled['settled_changed'] is True, what
-            await _mutate(owner, store, sid, f'reopen-{what}', 'sidebar', {'settled': False})
+            reopened = await _mutate(owner, store, sid, f'reopen-{what}', 'sidebar', {'settled': False})
+            number = reopened['settle_revision']
     finally:
         for connection in (owner, viewer):
             await connection.close()

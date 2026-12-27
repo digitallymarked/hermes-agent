@@ -66,10 +66,13 @@ __all__ = [
 ]
 
 #: ``settled``, and what the caller saw of the chat where the edit is only for that, as ``sidebar`` takes them.
-SETTLE_FIELDS: Mapping[str, type] = {"settled": bool, "settle_revision": int, "seen_message_id": int}
+SETTLE_FIELDS = ("settled", "settle_revision", "seen_message_id", "seen_project")
 
 #: The sidebar metadata fields and their exact value types.
-METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden": bool, "pinned": bool, "unread": bool, **SETTLE_FIELDS}
+METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden": bool, "pinned": bool, "unread": bool,
+                                       "settled": bool, "settle_revision": int, "seen_message_id": int}
+#: The sidebar fields that are a :class:`ProjectMembership`.
+_MEMBERSHIP_FIELDS = ("project_membership", "seen_project")
 
 #: The rewind refusal's ``detail`` for a target compaction summarized; clients match the ``compacted:`` prefix.
 COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when the session was compressed"
@@ -333,7 +336,7 @@ class Sidebar(_Command):
 
     ``settled=True`` puts the chat away: ``session_pinned`` for a pinned one, unless the same command takes the pin off, ``session_archived`` for an archived one, the idle check's refusals over queued or running work; a chat that is settled already keeps its mark. ``settled=False`` brings it back. Each that moves the chat gives it the next ``settle_revision``, and new activity ends the last.
 
-    An edit can name what the caller saw. With ``settle_revision`` it takes back that settle or reopen, and with ``seen_message_id`` (the row's ``last_message_id``, 0 for none) it settles a chat in which nothing was said after that message, in its segment or a later one; where the chat has moved on since, or was archived, none of the command is applied. The receipt has ``settled``, ``settled_at`` and ``settle_revision`` as they are now, and in ``settled_changed`` whether it was this command that moved the chat."""
+    An edit can name what the caller saw, and is then for that alone: where the chat has moved on since, or was archived, none of the command is applied. ``settle_revision`` is the row's: no settle or reopen was made after that one. By itself it also asks that the chat was not used since, as an undo does; a settle goes by ``seen_message_id`` for that (the row's ``last_message_id``, 0 for none): nothing was said after that message, in its segment or a later one. ``seen_project`` is where the row had the chat filed, as ``project_membership`` puts it. The receipt has ``settled``, ``settled_at`` and ``settle_revision`` as they are now, in ``settled_changed`` whether it was this command that moved the chat, and in ``unpinned`` whether it took a pin off with that."""
 
     title: str | None = None
     archived: bool | None = None
@@ -343,16 +346,18 @@ class Sidebar(_Command):
     settled: bool | None = None
     settle_revision: int | None = None
     seen_message_id: int | None = None
+    seen_project: ProjectMembership | None = None
     project_membership: ProjectMembership | None = None
     operation: ClassVar[str] = "sidebar"
-    _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread", *SETTLE_FIELDS)
+    _keys: ClassVar[tuple[str, ...]] = tuple(METADATA_FIELDS)
 
     def payload(self) -> dict[str, Any]:
         # Named, not zero-argument super(): ``slots=True`` rebuilds the class, and that form then
         # raises TypeError on Python 3.11, which ``requires-python`` still admits.
         out = _Command.payload(self)
-        if self.project_membership is not None:
-            out["project_membership"] = self.project_membership.to_wire()
+        for key in _MEMBERSHIP_FIELDS:
+            if (membership := getattr(self, key)) is not None:
+                out[key] = membership.to_wire()
         return out
 
 
@@ -422,17 +427,17 @@ def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationComman
 
 def _settles_consistently(payload: dict[str, Any]) -> bool:
     """False when the payload's ``settled`` contradicts itself: a chat put away and kept in view at once, or what the caller saw without the settle or reopen it is for. That may leave the whole command undone, so no edit but the pin's goes with it."""
-    settled, seen = payload.get("settled"), [payload[key] for key in ("settle_revision", "seen_message_id") if key in payload]
+    settled, message = payload.get("settled"), payload.get("seen_message_id", 0)
     if settled is True and (payload.get("pinned") is True or payload.get("archived") is True):
         return False
-    return not seen or (
+    return payload.keys().isdisjoint(SETTLE_FIELDS[1:]) or (
         set(payload) <= {*SETTLE_FIELDS, "pinned"} and settled in ((True,) if "seen_message_id" in payload else (True, False))
-        and all(isinstance(value, int) and value >= 0 for value in seen))
+        and isinstance(message, int) and message >= 0)
 
 
 def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     required = {"rename": {"title"}, "archive": {"archived"}}
-    allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership"}
+    allowed_sidebar = METADATA_FIELDS.keys() | set(_MEMBERSHIP_FIELDS)
     if operation == "sidebar":
         valid = bool(payload) and not set(payload) - allowed_sidebar and _settles_consistently(payload)
     elif operation == "rename" and "voice_chat" in payload:
@@ -447,15 +452,15 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
         valid = operation in required and set(payload) == required[operation]
     if not valid:
         raise AuthorityRefusal("invalid_params")
-    membership = parse_project_membership(payload["project_membership"]) if "project_membership" in payload else None
-    scalars = {key: value for key, value in payload.items() if key not in {"project_membership", "voice_chat"}}
+    memberships = {key: parse_project_membership(payload[key]) for key in _MEMBERSHIP_FIELDS if key in payload}
+    scalars = {key: value for key, value in payload.items() if key not in {*memberships, "voice_chat"}}
     if any(type(value) is not METADATA_FIELDS[key] for key, value in scalars.items()):
         raise AuthorityRefusal("invalid_params")
     if operation == "rename":
         return Rename(scalars["title"], payload.get("voice_chat"))
     if operation == "archive":
         return Archive(scalars["archived"])
-    return Sidebar(**scalars, project_membership=membership)
+    return Sidebar(**scalars, **memberships)
 
 
 # The operations with their own payload rule; every other one is a metadata edit (``rename``, ``archive``, ``sidebar``) or refused.

@@ -84,7 +84,9 @@ async function api(request: { body?: { settled?: boolean; title?: string }; meth
 
     writes += 1
 
-    return { settle_revision: writes, settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
+    const settled_at = body?.settled ? Date.now() / 1000 : null
+
+    return { settle_revision: writes, settled_at, settled_changed: true, unpinned: false }
   }
 
   return { exists: true, runtime_generation: 0, runtime_revision: 0, session_id: id, sessions: [], total: 0 }

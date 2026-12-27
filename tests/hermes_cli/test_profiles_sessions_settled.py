@@ -83,13 +83,38 @@ def test_a_settle_names_the_last_message_its_row_told_of(client):
     assert _edit(client, "done", settled=True, seen_message_id=_last_message(client, "done")).json()["settled_changed"] is True
 
 
+def test_a_settle_and_a_reopen_are_for_the_chat_as_its_row_was(client):
+    """All that the row tells goes along, its number from before the first settle too, and is checked with the write."""
+    def membership(state, **project):
+        assert _edit(client, "done", project_membership={"state": state, **project}).status_code == 200
+        return {"state": state, **project}
+
+    here = membership("detached")
+    row = client.get("/api/sessions/done").json()
+    seen = {"settle_revision": row["settle_revision"], "seen_project": here}
+    assert seen["settle_revision"] == 0
+
+    for settled, named in ((True, {**seen, "seen_message_id": row["last_message_id"]}), (False, seen)):
+        membership("auto")
+        left = _edit(client, "done", settled=settled, **named).json()
+        assert (left["settled"], left["settled_changed"], left["unpinned"]) == (not settled, False, False)
+
+        membership("detached")
+        moved = _edit(client, "done", settled=settled, **named).json()
+        assert moved["settled_changed"] is True
+        # Named once more it is another settle or reopen than the one there was.
+        assert _edit(client, "done", settled=not settled, **seen).json()["settled_changed"] is False
+        seen["settle_revision"] = moved["settle_revision"]
+
+
 def test_a_settle_over_a_pin_and_one_that_contradicts_itself_are_refused(client):
     assert _edit(client, "done", pinned=True).status_code == 200
 
     refused = _edit(client, "done", settled=True)
     assert (refused.status_code, refused.json()["detail"]) == (409, "session_pinned")
-    contradiction = _edit(client, "done", settled=True, pinned=True)
-    assert (contradiction.status_code, contradiction.json()["detail"]) == (400, "invalid_params")
+    for flags in ({"pinned": True}, {"seen_project": {"state": "assigned"}}):
+        contradiction = _edit(client, "done", settled=True, **flags)
+        assert (contradiction.status_code, contradiction.json()["detail"]) == (400, "invalid_params")
     assert client.get("/api/profiles/sessions", params={"settled": "only"}).json()["sessions"] == []
 
 

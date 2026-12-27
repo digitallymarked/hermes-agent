@@ -2,8 +2,9 @@
  * The chats picked in the Inbox to settle or reopen together. It is this window's own, in memory: a pick
  * is a step towards one action, not something to come back to.
  */
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
+import { $apiRequestLocalMode, $apiRequestScope, ambientOwnerConnectionId } from '@/api/client'
 import type { SessionDotState } from '@/store/session-dot-state'
 import { asSeen } from '@/store/session-settled'
 import type { SessionInfo } from '@/types/hermes'
@@ -82,16 +83,21 @@ export function clearInboxSelection(): void {
 }
 
 /** Let go of the picked chats that this does not answer for. */
-export function keepInboxSelected(stays: (key: string) => boolean): void {
+export function keepInboxSelected(stays: (key: string, row: SessionInfo) => boolean): void {
   const selection = $inboxSelection.get()
   const { anchor } = selection
-  const chats = new Map([...selection.chats].filter(([key]) => stays(key)))
+  const chats = new Map([...selection.chats].filter(([key, row]) => stays(key, row)))
 
   if (chats.size < selection.chats.size) {
     const kept = anchor !== null && chats.has(anchor) ? anchor : null
     $inboxSelection.set(chats.size ? { ...selection, anchor: kept, chats } : NONE)
   }
 }
+
+// A row that names no connection stands for a chat of the active one, and would for one of the next.
+computed([$apiRequestScope, $apiRequestLocalMode], () => ambientOwnerConnectionId()).listen(() =>
+  keepInboxSelected((_key, row) => Boolean(row.connection_id))
+)
 
 const rowsOnScreen = () => [...document.querySelectorAll<HTMLElement>('.portal-inbox [data-session-key]')]
 

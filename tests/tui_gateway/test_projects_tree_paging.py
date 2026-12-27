@@ -783,8 +783,8 @@ def test_paged_project_reads_leave_out_settled_chats_only_when_asked(monkeypatch
 
 
 def test_project_rows_say_how_far_their_chats_have_come(monkeypatch, tmp_path):
-    """A chat of a project's page is labelled by its counters and settled by its last message, as one of the session
-    list is."""
+    """A chat of a project's page is labelled by its counters, and settled by its number and its last message, as one of
+    the session list is."""
     home = tmp_path / "launch"
     home.mkdir()
     repo_dir = tmp_path / "repo"
@@ -796,12 +796,13 @@ def test_project_rows_say_how_far_their_chats_have_come(monkeypatch, tmp_path):
         [sid] = _seed_chats(home, 1, cwd=str(repo_dir), project_id=pid, git_repo_root=str(repo_dir))
         with open_persistence(profile_scope(home=home)) as db:
             raw_holder(db)._execute_write(lambda conn: conn.execute(
-                "UPDATE sessions SET runtime_revision=7, runtime_generation=3"))
+                "UPDATE sessions SET runtime_revision=7, runtime_generation=3, settle_revision=-2"))
             last = db.sessions.summary(sid).last_message_id
 
         node = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25})["project"]
-        rows = [s for r in node["repos"] for g in r["groups"] for s in g["sessions"]]
-        assert [(row["runtime_revision"], row["runtime_generation"], row["last_message_id"]) for row in rows] == [(7, 3, last)]
+        [row] = [s for r in node["repos"] for g in r["groups"] for s in g["sessions"]]
+        told = {"runtime_revision": 7, "runtime_generation": 3, "settle_revision": -2, "last_message_id": last}
+        assert {**row, **told} == row
         assert last is not None
 
 

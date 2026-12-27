@@ -132,7 +132,7 @@ export function useInboxSelection({
   }
 
   const reopen = async (settled: readonly SessionInfo[]) => {
-    const outcome = await reopenPicked(settled, copy)
+    const outcome = await reopenPicked(settled, copy, inProject)
     settled.filter(row => ![...outcome.changed, ...outcome.failed].includes(row)).forEach(onReopened)
 
     return outcome

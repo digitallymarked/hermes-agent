@@ -22,6 +22,7 @@ interface SettleEdit {
   pinned?: boolean
   request_id?: string
   seen_message_id?: number
+  seen_project?: { project_id?: string; state: string }
   settle_revision?: number
   settled?: boolean
 }
@@ -72,11 +73,19 @@ export function settleBackend(clock: () => number) {
         ? 'revision_conflict'
         : undefined
 
-  /** Whether the chat still is as the edit names it, where it names anything. */
-  const stands = (stored: StoredChat, { seen_message_id, settle_revision }: SettleEdit): boolean =>
-    (settle_revision ?? stored.settleRevision) === stored.settleRevision &&
-    (seen_message_id ?? stored.said) >= stored.said &&
-    !(stored.archived && (seen_message_id !== undefined || settle_revision !== undefined))
+  /** Whether the chat still is as the edit names it, where it names anything. A settle that names the last message does
+   *  not mind the number's sign. */
+  const stands = (stored: StoredChat, { seen_message_id: message, seen_project: place, ...edit }: SettleEdit) => {
+    const { settle_revision: number = stored.settleRevision } = edit
+    const names = [message, place, edit.settle_revision].some(named => named !== undefined)
+
+    return (
+      (number === stored.settleRevision || (message !== undefined && number === -stored.settleRevision)) &&
+      (message ?? stored.said) >= stored.said &&
+      (!place || stored.projectId === (place.state === 'auto' ? null : (place.project_id ?? ''))) &&
+      !(names && stored.archived)
+    )
+  }
 
   return {
     change,
@@ -96,7 +105,6 @@ export function settleBackend(clock: () => number) {
       const pinned = edit.pinned ?? stored.pinned
 
       const refused =
-        ((edit.settle_revision ?? 0) < 0 ? 'invalid_params' : undefined) ??
         conflict(stored, edit) ??
         (moves && edit.settled
           ? (pinned && 'session_pinned') || (stored.archived && 'session_archived') || undefined
@@ -109,7 +117,9 @@ export function settleBackend(clock: () => number) {
       }
 
       if (moves) {
-        change(id, { pinned, settledAt: edit.settled ? clock() : null })
+        change(id, { settledAt: edit.settled ? clock() : null })
+        // A pin that comes back with the reopen has no mark left to end.
+        chats.set(id, { ...chat(id), pinned })
       }
 
       const receipt = {
@@ -118,7 +128,8 @@ export function settleBackend(clock: () => number) {
         settle_revision: chat(id).settleRevision,
         settled: chat(id).settledAt !== null,
         settled_at: chat(id).settledAt,
-        settled_changed: moves
+        settled_changed: moves,
+        unpinned: moves && Boolean(edit.settled) && stored.pinned
       }
       receipts.set(edit.request_id, receipt)
 

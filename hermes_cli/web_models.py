@@ -354,8 +354,10 @@ class SessionRename(BaseModel):
     # Read-state watermark (sessions.last_read_at): True = unread, False = read now, None = leave.
     unread: Optional[StrictBool] = None
     settled: Optional[StrictBool] = None  # done for now; new activity or a pin makes the chat active again
-    settle_revision: Optional[StrictInt] = None  # only while this is its last settle or reopen, and it is unused since (an undo)
-    seen_message_id: Optional[StrictInt] = None  # with settled=True: only while nothing was said since its row's last_message_id
+    # With `settled`, only for the chat as its row was: where it has moved on since, nothing of the edit is applied.
+    settle_revision: Optional[StrictInt] = None  # no settle or reopen since; alone (an undo), not used since either
+    seen_message_id: Optional[StrictInt] = None  # settled=True: nothing said since this, the row's last_message_id
+    seen_project: Optional[ProjectMembershipEdit] = None  # still filed as the row had it
     project_membership: Optional[ProjectMembershipEdit] = None
     profile: Optional[str] = None  # session owned by another profile (opens its state.db)
 

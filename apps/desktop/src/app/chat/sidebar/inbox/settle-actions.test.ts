@@ -110,7 +110,6 @@ async function api({ body, connectionId, method, path }: ApiRequest) {
     await saving(id)
 
     if (refused.includes(id)) {
-      // An answer that leaves it open whether it was saved would be asked again under its old name by a later test.
       throw new Error('409: {"detail":"revision_conflict"}')
     }
 
@@ -496,6 +495,25 @@ describe('an Undo with nothing left to take back', () => {
     expect(messages()).toEqual([])
   })
 
+  it('is not on offer at all where the chat was settled again before the answer came', async () => {
+    meanwhile(['a'], { settledAt: NOW - 200 })
+    const [answer, { patch }] = [deferred<void>(), server]
+    server.patch = (...asked) => {
+      const receipt = patch(...asked)
+
+      return answer.promise.then(() => receipt)
+    }
+    const reopening = reopenPicked(listed().slice(0, 1), copy)
+    await vi.waitFor(() => expect(settledNow()).toEqual([]))
+
+    meanwhile(['a'], { settledAt: NOW })
+    answer.resolve()
+    await reopening
+    expect($notifications.get().map(({ action, message }) => [message, action])).toEqual([
+      ['Reopened 1 chat.', undefined]
+    ])
+  })
+
   it('leaves what it said of a chat that could not be settled, as the next action’s does', async () => {
     refused = ['c']
     await settleChats([picked[0], picked[2]], copy)
@@ -732,16 +750,26 @@ describe('on screen, where the stack shows the one card in front', () => {
     expect(settledNow()).toEqual(left)
   })
 
-  it('settling a chat once more before the gateway has answered, which then has nothing to do, takes no Undo away', async () => {
-    const first = begin(picked.slice(0, 1), 'settles')
-    const again = begin(picked.slice(0, 1), 'settles', ([row]) => settleChat(row, copy, { unpins: true }))
-    await first.answered()
-    await again.answered()
-    expect(await inFront()).toEqual([first.notice])
-  })
+  /** As a chat's own row does it, where the strip has the same chat under way: another write than that one. */
+  const byItsRow = ([row]: Chat[]) => settleChat(row, copy, { unpins: true })
+
+  it.each([
+    { does: undefined, what: 'the same way, which is the same write', writes: 1 },
+    { does: byItsRow, what: 'by its row, which then has nothing to do', writes: 2 }
+  ])(
+    'settling a chat once more before the gateway has answered, $what, takes no Undo away',
+    async ({ does, writes }) => {
+      const first = begin(picked.slice(0, 1), 'settles')
+      const again = begin(picked.slice(0, 1), 'settles', does)
+      await first.answered()
+      await again.answered()
+      expect(server.writes).toHaveLength(writes)
+      expect(await inFront()).toEqual([first.notice])
+    }
+  )
 
   it('that a chat could not be settled is over as the first try goes through after all', async () => {
-    const [slow, second] = [begin(picked.slice(0, 1), 'settles'), begin(picked.slice(0, 1), 'fails')]
+    const [slow, second] = [begin(picked.slice(0, 1), 'settles'), begin(picked.slice(0, 1), 'fails', byItsRow)]
     await second.answered()
     expect(front()).toEqual(second.notice)
 

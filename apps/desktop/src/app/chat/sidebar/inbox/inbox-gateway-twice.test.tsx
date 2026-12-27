@@ -20,7 +20,7 @@ import { $portalAgentProjects } from '@/store/portal-projects'
 import { $profiles } from '@/store/profile'
 import { $gatewayState, $sessions, $sessionsLoading, setSelectedStoredSessionId } from '@/store/session'
 import { resetSessionPinMirror } from '@/store/session-pin-sync'
-import { $settledSessions, $settledShelfOpen } from '@/store/session-settled'
+import { $settledSessions, $settledShelfOpen, resetSettledSessions } from '@/store/session-settled'
 import {
   $sessionTiles,
   clearAllSessionStates,
@@ -170,7 +170,7 @@ beforeEach(() => {
   $gatewayState.set('idle')
   $sessions.set(twice(trip, notes, plan))
   $sessionsLoading.set(false)
-  $settledSessions.set([])
+  resetSettledSessions()
   $settledShelfOpen.set(true)
   $inboxAgentsOpen.set(true)
   $inboxProject.set(null)

@@ -14,7 +14,7 @@ from persistence import AuthorityRefusal, SessionId
 from persistence.authority import runtime as rt
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import NewSession, SessionOrder, SessionQuery
+from persistence.conversation.sessions import NewSession, SessionListEntry, SessionOrder, SessionQuery
 from session_rules.turns import TODO_INJECTION_HEADER
 from tests.contracts.conversation.test_local_lineage_contract import _compress, _local, _reset
 
@@ -224,21 +224,23 @@ def test_compression_hands_the_mark_and_its_number_on(store, edit):
 
 
 def test_a_listed_row_says_when_its_chat_was_settled_only_while_it_is(store, edit):
-    for sid in ("root", "used"):
+    for sid, tip in (("root", "settled"), ("used", "used-tip")):
         _chat(store, sid)
         edit(sid, settled=True)
-    _publish(store, "root", "settled")
+        _publish(store, sid, tip)
     # What a writer that knows nothing of settling, such as an earlier version on the same file, leaves in place.
     store.sessions.touch_activity(SessionId("used"), time.time() + HOUR)
-    assert store.sessions.get(SessionId("used")).settled_at is not None
+    assert store.sessions.get(SessionId("used-tip")).settled_at is not None
 
     listed = {
         str(entry.session.session_id): entry.session.settled_at
         for order in SessionOrder for entry in store.sessions.list_sessions(SessionQuery(order=order), compact_rows=True)}
-    single = {sid: store.sessions.summary(SessionId(sid)).session.settled_at for sid in ("settled", "used")}
-    for rows in (listed, single):
-        # CONTRACT: a client asks no more than this, so it cannot come to another answer than the lists.
-        assert (rows["settled"] is None, rows["used"]) == (False, None)
+    single = {sid: store.sessions.summary(SessionId(sid)).session.settled_at for sid in ("settled", "used", "used-tip")}
+    exported = {sid: store.maintenance.export_session(SessionId(sid)).session.settled_at for sid in single}
+    for rows in (listed, single, exported):
+        # CONTRACT: a client asks no more than this, so it cannot come to another answer than the lists. Nor does it
+        # matter which segment of the chat is read, and which one the activity was in.
+        assert (rows["settled"] is None, rows["used-tip"], rows.get("used")) == (False, None, None)
 
 
 @pytest.mark.parametrize("marker", ["_branched_from", "_reset_from"])
@@ -318,6 +320,20 @@ def test_reopening_takes_off_the_settle_the_row_showed_and_no_newer_one(store, e
     assert _shelf(store) == {"chat"}
 
 
+@pytest.mark.parametrize("number", [0, -3])
+def test_a_settle_of_an_earlier_build_is_reopened_by_the_number_the_row_shows(backend, scope_a, store, edit, number):
+    # One from before settles had numbers has 0, and one that such a build made since has the last number, which had ended.
+    _chat(store, "chat")
+    backend.scope_store(scope_a)["sessions"]["chat"].update(settled_at=time.time() + 1, settle_revision=number)
+    asked = _ask(_row(store), settled=False)
+    assert (asked["settle_revision"], edit("chat", **asked)["settled_changed"]) == (number, True)
+
+    edit("chat", settled=True)
+    # CONTRACT: that number is a number all the same: it names no settle that was made after it.
+    assert edit("chat", **asked)["settled_changed"] is False
+    assert _shelf(store) == {"chat"}
+
+
 # ── settle, and the pin with it ───────────────────────────────────────────────
 
 
@@ -331,6 +347,19 @@ def test_settling_takes_the_pin_off_and_its_undo_puts_it_back_in_one_write_each(
     undone = edit("kept", settled=False, pinned=True, settle_revision=settled["settle_revision"])
     kept = store.sessions.get(SessionId("kept"))
     assert (undone["settled_changed"], kept.settled_at, kept.pinned) == (True, None, True)
+
+
+def test_a_settle_says_whether_it_was_the_one_to_take_the_pin_off(store, edit):
+    for sid in ("kept", "let-go"):
+        _chat(store, sid)
+        edit(sid, pinned=True)
+    # Someone else takes this one off, and the row that is settled still shows it.
+    edit("let-go", pinned=False)
+
+    # CONTRACT: an undo puts a pin back only where this says so. An edit that moves nothing takes nothing off either.
+    for sid, unpinned in (("kept", True), ("kept", False), ("let-go", False)):
+        assert edit(sid, settled=True, pinned=False)["unpinned"] is unpinned
+    assert edit("kept", settled=False, pinned=True)["unpinned"] is False
 
 
 def test_an_undo_that_comes_too_late_leaves_the_pin_alone_too(store, edit):
@@ -398,11 +427,75 @@ CHATS = {"one segment": _one_segment, "compressed": _compressed, "reset": _after
          "reset, then compressed": _compressed_after_a_reset}
 
 
-def _look(store):
-    """The last message that the one chat's row tells of, in the list or read on its own."""
+def _row(store):
+    """The one chat's row, which tells the same of it in the list and read on its own."""
     [listed] = store.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, include_archived=True), compact_rows=True)
-    assert store.sessions.summary(listed.session.session_id).last_message_id == listed.last_message_id
-    return listed.last_message_id
+    single = store.sessions.summary(listed.session.session_id)
+    assert (single.last_message_id, single.session.settle_revision) == (listed.last_message_id, listed.session.settle_revision)
+    return listed
+
+
+def _look(store):
+    return _row(store).last_message_id
+
+
+def _membership(project):
+    """What a row's ``project_id`` says of its chat, as an edit names it."""
+    return rt.ProjectMembership("auto" if project is None else "assigned" if project else "detached", project or None)
+
+
+def _ask(row, settled=True):
+    """The settle or reopen of a chat as someone asks for it who sees this row of it, among those of a project."""
+    asked = {"settled": settled, "settle_revision": row.session.settle_revision, "seen_project": _membership(row.session.project_id)}
+    return {**asked, "seen_message_id": row.last_message_id or 0} if settled else asked
+
+
+@pytest.mark.parametrize("build", CHATS.values(), ids=CHATS)
+def test_a_chat_that_was_settled_and_reopened_since_it_was_seen_stays_open(store, edit, build):
+    _owner, tip = build(store, edit)
+    _say(store, tip)
+    asked = _ask(_row(store))
+    for settled in (True, False):
+        edit(tip, settled=settled)
+
+    late = edit(tip, **asked)
+    # CONTRACT: nothing was said in it since, and yet it is not the chat that was seen: someone took it back.
+    assert (late["settled"], late["settled_changed"], _open(store)) == (False, False, {tip})
+    assert edit(tip, **_ask(_row(store)))["settled_changed"] is True
+
+
+@pytest.mark.parametrize(("was", "now"), [("web", "other"), ("web", None), ("web", ""), (None, "web"), (None, "")])
+def test_a_chat_that_was_seen_in_a_project_is_settled_and_reopened_only_while_it_is_there(store, edit, was, now):
+    _chat(store, "chat")
+    edit("chat", project_membership=_membership(was))
+    for settled in (True, False):
+        asked = _ask(_row(store), settled)
+        edit("chat", project_membership=_membership(now))
+        before = store.sessions.get(SessionId("chat"))
+
+        left = edit("chat", **asked)
+        # CONTRACT: also where it was there by its folder, and someone has taken it out of that by hand.
+        assert (left["settled"], left["settled_changed"]) == (not settled, False)
+        assert store.sessions.get(SessionId("chat")) == before
+
+        edit("chat", project_membership=_membership(was))
+        assert edit("chat", **asked)["settled_changed"] is True
+
+
+def test_the_id_of_a_segment_that_a_reset_left_stands_for_the_chat_as_it_is_listed(store, edit):
+    owner, tip = _after_a_reset(store, edit)
+    _say(store, tip)
+    edit(tip, pinned=True)
+    # CONTRACT: the flags that count are those of the row in the lists, and what is written is written there.
+    with pytest.raises(AuthorityRefusal, match="^session_pinned$"):
+        edit(owner, settled=True)
+    settled = edit(owner, settled=True, pinned=False)
+    assert (settled["unpinned"], _shelf(store)) == (True, {tip})
+
+    edit(tip, archived=True)
+    assert edit(owner, settled=False, settle_revision=settled["settle_revision"])["settled_changed"] is False
+    edit(tip, archived=False)
+    assert _shelf(store) == {tip}
 
 
 @pytest.mark.parametrize("build", CHATS.values(), ids=CHATS)
@@ -427,20 +520,23 @@ def test_a_chat_is_settled_as_it_was_seen_and_not_once_more_was_said_in_it(store
 def test_what_says_nothing_in_a_chat_leaves_it_to_be_settled_as_it_was_seen(store, edit, build):
     owner, tip = build(store, edit)
     edit.turn(owner, tip)
-    seen = _look(store)
+    for settled in (True, False):
+        edit(tip, settled=settled)
+    asked = _ask(_row(store))
 
     for flags in ({"unread": False}, {"title": "A name"}, {"pinned": True}, {"pinned": False}, {"hidden": False}):
         edit(tip, **flags)
-    # The model is told of a change of itself in a message of its own.
+    # The model is told of a change of itself in a message of its own, after which the last reopen cannot be taken back.
     store.messages.append(SessionId(tip), NewMessage(role="user", content="another model", display_kind="model_switch"))
     store.messages.compact(SessionId(tip), _shortened(store, tip))
     _publish(store, tip, "next")
+    assert edit("next", settled=True, settle_revision=asked["settle_revision"])["settled_changed"] is False
 
-    assert edit("next", settled=True, seen_message_id=seen)["settled_changed"] is True
+    assert edit("next", **asked)["settled_changed"] is True
     # CONTRACT: what is said in the segment that came of it is news all the same.
     edit("next", settled=False)
     _say(store, "next")
-    assert edit("next", settled=True, seen_message_id=seen)["settled_changed"] is False
+    assert edit("next", settled=True, seen_message_id=asked["seen_message_id"])["settled_changed"] is False
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["oldest first", "newest first"])
@@ -473,9 +569,9 @@ def test_a_chat_with_no_message_is_settled_as_long_as_it_has_none(store, edit):
 
 @pytest.mark.parametrize("flags", [
     {"settled": True, "pinned": True}, {"settled": True, "archived": True},
-    {"settle_revision": 1}, {"seen_message_id": 1}, {"settled": False, "seen_message_id": 1},
-    {"settled": False, "settle_revision": 1.0}, {"settled": False, "settle_revision": True}, {"settled": False, "settle_revision": -1},
-    {"settled": False, "settle_revision": 1, "title": "Another"},
+    {"settle_revision": 1}, {"seen_message_id": 1}, {"settled": False, "seen_message_id": 1}, {"settled": True, "seen_message_id": -1},
+    {"settled": False, "settle_revision": 1.0}, {"settled": False, "settle_revision": True}, {"seen_project": rt.ProjectMembership("auto")},
+    {"settled": False, "settle_revision": 1, "title": "Another"}, {"settled": False, "seen_project": rt.ProjectMembership("auto"), "title": "Another"},
 ])
 def test_an_edit_that_contradicts_itself_is_refused_whole(store, edit, flags):
     _chat(store, "chat")
@@ -491,9 +587,9 @@ def test_an_edit_that_contradicts_itself_is_refused_whole(store, edit, flags):
 
 
 class SettleMachine(RuleBasedStateMachine):
-    """One chat under any order of settles, reopens, undos, messages, turns, pins, archives, compressions, resets, restores,
-    changes of its settings and clock jumps, against what a person saw happen. ``backend_factory`` and ``patch`` are set
-    by the test."""
+    """One chat under any order of settles, reopens, undos, messages, turns, pins, archives, moves between projects,
+    compressions, resets, restores, changes of its settings and clock jumps, against what a person saw happen.
+    ``backend_factory`` and ``patch`` are set by the test."""
 
     backend_factory = None
     patch = None
@@ -508,12 +604,13 @@ class SettleMachine(RuleBasedStateMachine):
         owner, self.binding = _local(self.store, self.edit.epoch, "req")
         self.segments = [str(owner)]
         self.settled = self.pinned = self.archived = False
+        self.project: str | None = None
         self.said = self.turns = self.resets = 0
         #: The receipts of every settle and reopen, whose undo can come at any time after; and which still stands.
         self.receipts: list[tuple[int, bool]] = []
         self.stands: int | None = None
-        #: Each time the person saw the chat's row: what it told of, and how much had been said by then.
-        self.looks: list[tuple[int, int]] = []
+        #: Each time the person saw the chat's row: the row, and what had come of the chat by then.
+        self.looks: list[tuple[SessionListEntry, tuple[int, int, str | None]]] = []
         self.speak()
         self.run_a_turn()
 
@@ -533,12 +630,18 @@ class SettleMachine(RuleBasedStateMachine):
     def tip(self) -> str:
         return self.segments[-1]
 
+    @property
+    def come_to(self) -> tuple[int, int, str | None]:
+        """How much was said in the chat, how often it was settled or reopened, and where it is filed."""
+        return self.said + self.turns, len(self.receipts), self.project
+
     def _moved(self, settled: bool, receipt, expected: bool) -> None:
-        assert receipt["settled_changed"] is expected
+        assert (receipt["settled_changed"], receipt["unpinned"]) == (expected, expected and settled and self.pinned)
         if expected:
             self.settled, self.stands = settled, receipt["settle_revision"]
             assert self.stands not in [number for number, _ in self.receipts]
             self.receipts.append((self.stands, settled))
+            self.look()
         assert receipt["settled"] is self.settled
 
     @rule(seconds=st.sampled_from([-90_000.0, -5.0, 5.0, 90_000.0]))
@@ -561,16 +664,23 @@ class SettleMachine(RuleBasedStateMachine):
 
     @rule()
     def look(self) -> None:
-        self.looks.append((_look(self.store), self.said + self.turns))
+        self.looks.append((_row(self.store), self.come_to))
 
-    @rule(back=st.integers(1, 3))
-    def settle_as_seen(self, back: int) -> None:
-        seen, heard = self.looks[-back:][0]
+    @rule(back=st.integers(1, 3), settled=st.booleans(), moves=st.sampled_from([0, 0, 1, 2]), project=st.sampled_from(["as is", "as is", None, "", "web"]))
+    def act_as_seen(self, back: int, settled: bool, moves: int = 0, project: str | None = "as is") -> None:
+        """By a row that the person saw some time ago, whatever others have done with the chat since."""
+        row, seen = self.looks[-back:][0]
+        for _ in range(moves):
+            self.reopen() if self.settled else self.settle(unpins=True)
+        if project != "as is":
+            self.edit(self.tip, project_membership=_membership(project))
+            self.project = project
         before = self.store.sessions.get(SessionId(self.tip))
-        takes = heard == self.said + self.turns and not self.settled and not self.archived
-        self._moved(True, self.edit(self.tip, settled=True, seen_message_id=seen, pinned=False), takes)
+        takes = seen == self.come_to and settled is not self.settled and not self.archived
+        flags = {"pinned": False} if settled else {}
+        self._moved(settled, self.edit(self.tip, **_ask(row, settled), **flags), takes)
         if takes:
-            self.pinned = False
+            self.pinned = self.pinned and not settled
         else:
             assert self.store.sessions.get(SessionId(self.tip)) == before
 
@@ -643,7 +753,7 @@ class SettleMachine(RuleBasedStateMachine):
         else:
             self.store.messages.compact(SessionId(self.tip), _shortened(self.store, self.tip))
         if settles:
-            self.settle_as_seen(back=1)
+            self.act_as_seen(back=1, settled=True)
 
     @precondition(lambda self: self.binding and not self.archived)
     @rule()
@@ -653,7 +763,7 @@ class SettleMachine(RuleBasedStateMachine):
         _reset(self.store, self.edit.epoch, self.tip, child, self.binding)
         self.segments.append(child)
         self.resets += 1
-        self.pinned = self.store.sessions.get(SessionId(child)).pinned
+        self.pinned, self.project = self.store.sessions.get(SessionId(child)).pinned, None
         self.speak()
 
     @precondition(lambda self: not self.archived and not self.resets)
@@ -667,11 +777,12 @@ class SettleMachine(RuleBasedStateMachine):
         self._open_a_store()
         _restore(self.store, [exports[place] for place in data.draw(st.permutations(range(len(exports))))])
         self.binding, self.looks = None, []
-        # A copy says what the chat is, and no longer what may be taken back of it.
+        # A copy says what the chat is, and no longer what may be taken back of it. The projects are the other store's.
         self.stands = self.stands if self.settled else None
+        self.project = "" if self.project == "" else None
         self.look()
         if settles:
-            self.settle_as_seen(back=1)
+            self.act_as_seen(back=1, settled=True)
 
     @invariant()
     def the_chat_is_where_it_was_last_put(self) -> None:

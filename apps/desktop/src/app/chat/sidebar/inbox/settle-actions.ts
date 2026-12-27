@@ -183,7 +183,7 @@ function tell(report: Report): void {
 
   const kind = failed.length > 0 ? 'warning' : moved.length > 0 ? 'success' : 'info'
 
-  if (moved.length === 0 || !$inboxShowing.get()) {
+  if (!$inboxShowing.get() || !stillStands(moved, held)) {
     say({ kind, message }, report)
 
     return
@@ -293,10 +293,14 @@ async function takeBack(moves: readonly SettleMove[], held: HeldOwners, copy: Se
 }
 
 /** Reopen the chats the user picked together, or one from its own row. */
-export async function reopenPicked(rows: readonly SessionInfo[], copy: SettleCopy): Promise<SettleOutcome> {
+export async function reopenPicked(
+  rows: readonly SessionInfo[],
+  copy: SettleCopy,
+  inProject = false
+): Promise<SettleOutcome> {
   const action = ++begun
   const held = holdOwners()
-  const outcome = await unsettleSessions(rows, held)
+  const outcome = await unsettleSessions(rows, held, { inProject })
 
   answered({ action, copy, held, outcome, settles: false })
 

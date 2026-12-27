@@ -28,6 +28,8 @@ VALID = [
     ("archive", {"archived": True}, rt.Archive(True)),
     ("sidebar", {"pinned": True, "unread": False}, rt.Sidebar(pinned=True, unread=False)),
     ("sidebar", {"settled": False, "settle_revision": 3, "pinned": True}, rt.Sidebar(settled=False, settle_revision=3, pinned=True)),
+    ("sidebar", {"settled": True, "settle_revision": -3, "seen_message_id": 7, "seen_project": {"state": "assigned", "project_id": "web"}},
+     rt.Sidebar(settled=True, settle_revision=-3, seen_message_id=7, seen_project=rt.ProjectMembership("assigned", "web"))),
 ]
 
 INVALID = [
@@ -36,6 +38,7 @@ INVALID = [
     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),
     ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
     ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
+    ("sidebar", {"settled": True, "seen_project": "web"}), ("sidebar", {"settled": True, "seen_message_id": "7"}),
 ]
 
 

@@ -446,9 +446,11 @@ that is painted at launch: what was said in it last is not known then, and its r
 one side of Settled, so the strip for them is a count, one verb and ×. It stands in the place of New chat, or of the
 search field, at their height (`--portal-row-panel`), and nothing under it moves. In the narrowest sidebars the verb drops its icon and
 the count's words, never its number, end in an ellipsis. Settle and Reopen take a chat as it was when it was picked, or
-as its own row had it: one in which something was said since, or that was archived, or left the project the list is
-narrowed to, stays as it is, and the notice counts it. A change of its settings, or opening it, says nothing in it.
-Undo takes back that one settle or reopen, and nothing that came after it. There is one Undo at a time, the last
+as its own row had it: one in which something was said since, that someone has settled and reopened or archived, or that
+left the project the list is narrowed to, stays as it is, and the notice counts it. A change of its settings, or opening
+it, says nothing in it. A picked chat whose row names no connection is let go once another one is active. Nothing is
+asked for twice: where the answer is lost, the chat's row tells what became of it. Undo takes back that one settle or
+reopen, with the pin that it took off, and nothing that came after it. There is one Undo at a time, the last
 action's, and no older one comes after it. A slow gateway can answer an action when the next one has had its say: that it
 went through is not said then, as its chats have left the list, and what it could not do or left alone is said at once,
 or right after the newer notice if that goes by itself (an Undo, or that chats were left alone). New words take the card

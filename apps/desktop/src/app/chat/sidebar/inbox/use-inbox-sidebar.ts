@@ -110,7 +110,7 @@ export function useInboxSidebar(props: ComponentProps<typeof ChatSidebar>, shown
     })
 
   async function reopenRow(row: SessionInfo) {
-    const { changed, failed } = await reopenPicked([row], copy)
+    const { changed, failed } = await reopenPicked([row], copy, Boolean(shown))
 
     if (changed.length + failed.length === 0) {
       search.saveHit(row, { settled_at: null })

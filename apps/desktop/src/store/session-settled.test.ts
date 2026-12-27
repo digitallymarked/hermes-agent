@@ -41,7 +41,15 @@ interface ApiRequest {
 
 const NOW = 1_800_000_000
 const row = (id: string, overrides = {}) =>
-  makeSessionInfo({ id, last_active: NOW - 500, profile: 'default', started_at: NOW - 900, title: id, ...overrides })
+  makeSessionInfo({
+    id,
+    last_active: NOW - 500,
+    profile: 'default',
+    settle_revision: 0,
+    started_at: NOW - 900,
+    title: id,
+    ...overrides
+  })
 
 const setRunning = (id: string, busy: boolean) =>
   publishSessionState(`runtime-${id}`, { ...createClientSessionState(id), busy })
@@ -56,6 +64,7 @@ let coverage: object = {}
 /** Holds an answer back until the test lets it go. */
 let beforeWrite: (id: string) => Promise<void> | void = () => {}
 let beforeRead: () => Promise<void> | void = () => {}
+let beforeRow: () => void = () => {}
 let beforeSnapshot: (id: string) => Promise<void> | void = () => {}
 /** What went out, and to where. */
 let requests: ApiRequest[] = []
@@ -84,6 +93,7 @@ async function backend({ body, connectionId, expectedTransferSource, method, pat
   }
 
   if (url.pathname.startsWith('/api/sessions/')) {
+    beforeRow()
     const { settledAt, settleRevision } = server.chat(id)
 
     return { ...stored.find(chat => chat.id === id), settle_revision: settleRevision, settled_at: settledAt }
@@ -114,6 +124,7 @@ beforeEach(() => {
   beforeSnapshot = () => {}
   beforeWrite = () => {}
   beforeRead = () => {}
+  beforeRow = () => {}
   $primaryGatewayRoute.set({ connectionId: null, mode: 'local' })
   clearAllSessionStates()
   $sessions.set([])
@@ -140,6 +151,8 @@ it('settles every idle chat of a batch and reports the ones it left alone', asyn
   expect(ids(outcome.live)).toEqual(['running', 'busy'])
   expect(ids(outcome.pinned)).toEqual(['kept'])
   expect(ids(outcome.failed)).toEqual(['broken'])
+  // It alone is asked about by its row: a refusal says what became of the chat.
+  expect(requests.flatMap(({ path }) => /sessions\/(\w+)\?/.exec(path)?.[1] ?? [])).toEqual(['broken'])
   expect(writtenIds()).toEqual(['a', 'b'])
   expect($settledSessionKeys.get()).toEqual(new Set([settledKey(row('a')), settledKey(row('b'))]))
 })
@@ -170,57 +183,133 @@ it('settles a chat it had to leave pinned once the pin is off', async () => {
   expect(server.chat('chat').settledAt).toBe(NOW)
 })
 
-it('a settle whose answer was lost offers no way back until it is known, and is then this window’s own', async () => {
-  beforeWrite = () => {
-    throw new Error('socket hang up')
-  }
-  const { failed, moved } = await settleSessions([row('chat')])
-  expect([ids(failed), moved]).toEqual([['chat'], []])
-
-  beforeWrite = () => {}
-  const again = await settleSessions([row('chat')])
-  expect(again.moved.map(move => [move.row.id, move.revision])).toEqual([['chat', 1]])
-  expect(server.chat('chat')).toMatchObject({ settledAt: NOW, settleRevision: 1 })
-})
-
-describe('another try at a settle that was saved, though its answer was lost', () => {
-  beforeEach(async () => {
+describe('a settle whose answer was lost on the way', () => {
+  /** The gateway saves it, this comes of the chat there meanwhile, and the answer is lost. */
+  const loseAnswer = (since: () => void = () => {}) => {
     beforeWrite = () => {
+      since()
+
       throw new Error('socket hang up')
     }
-    await settleSessions([row('chat')])
+  }
+
+  const thenReopened = () => server.change('chat', { settledAt: null })
+
+  it.each([
+    { number: 1, saved: ['moved', 1], since: () => {}, what: 'is this one, and can be taken back' },
+    { number: 2, saved: ['changed'], since: thenReopened, what: 'was taken back by someone since' },
+    { number: -1, saved: ['changed'], since: () => server.change('chat', { said: 1 }), what: 'was ended by a message' },
+    {
+      number: 3,
+      saved: [],
+      since: () => [thenReopened(), server.change('chat', { settledAt: NOW - 5 })],
+      what: 'was made anew by someone'
+    }
+  ])('is not asked for again: the chat’s own row says that it $what', async ({ number, saved, since }) => {
+    loseAnswer(since)
+    const { changed, failed, moved } = await settleSessions([row('chat')])
+
+    expect([...changed.map(() => 'changed'), ...moved.flatMap(move => ['moved', move.revision])]).toEqual(saved)
+    expect([failed, server.writes.length, server.chat('chat').settleRevision]).toEqual([[], 1, number])
+    expect(ids($shelvedSessions.get())).toEqual(server.chat('chat').settledAt ? ['chat'] : [])
+  })
+
+  it('puts no pin back that nobody says it took off', async () => {
+    server.change('chat', { pinned: true })
+    loseAnswer()
+    const { moved } = await settleSessions([row('chat')], holdOwners(), { unpins: true })
     beforeWrite = () => {}
+    await undoMoves(moved, holdOwners())
+
+    expect(server.chat('chat')).toMatchObject({ pinned: false, settledAt: null })
   })
 
-  it('settles the chat again where someone has reopened it since', async () => {
-    server.change('chat', { settledAt: null })
+  it('has failed where the row is as it was, or cannot be read, and the next press is a settle of its own', async () => {
+    refused = { chat: 'socket hang up' }
+    expect(ids((await settleSessions([row('chat')])).failed)).toEqual(['chat'])
+
+    beforeRow = () => {
+      throw new Error('still no network')
+    }
+    expect(ids((await settleSessions([row('chat')])).failed)).toEqual(['chat'])
+    expect($shelvedSessions.get()).toEqual([])
+
+    refused = {}
+    // Someone reads the chat, which the first two presses did not know of.
+    server.change('chat', {})
     const { moved } = await settleSessions([row('chat')])
-
-    expect(server.chat('chat')).toMatchObject({ settledAt: NOW, settleRevision: 3 })
-    expect(moved.map(move => move.revision)).toEqual([3])
+    expect([moved.map(move => move.revision), server.writes.length]).toEqual([[1], 1])
   })
 
-  it('leaves it open where something was said in it since, and counts it as changed', async () => {
-    server.change('chat', { said: 1 })
-    const { changed, moved } = await settleSessions([row('chat')])
+  it('has failed where it never left, and is not taken for the one that someone else has made', async () => {
+    server.change('chat', { settledAt: NOW })
+    beforeSnapshot = () => {
+      throw new Error('socket hang up')
+    }
+    const { failed, moved } = await settleSessions([row('chat')])
 
-    expect([ids(changed), moved, server.chat('chat').settledAt]).toEqual([['chat'], [], null])
+    expect([ids(failed), moved]).toEqual([['chat'], []])
+  })
+})
+
+describe('the same settle asked for twice at once', () => {
+  const twice = (chat: ReturnType<typeof row>, pick = {}) => [
+    settleSessions([chat], holdOwners(), pick),
+    settleSessions([chat], holdOwners(), pick)
+  ]
+
+  it('is one write with one answer, and an Undo of it stands whenever that comes to the second', async () => {
+    const [first, second] = await Promise.all(twice(row('chat')))
+    await undoMoves(first.moved, holdOwners())
+
+    expect([first, second].map(({ moved }) => moved.map(move => move.revision))).toEqual([[1], [1]])
+    expect(server.writes.map(write => write.edit.settled)).toEqual([true, false])
+    expect(server.chat('chat')).toMatchObject({ settledAt: null, settleRevision: 2 })
+  })
+
+  it('settles the chat neither time where that has left its project', async () => {
+    server.change('chat', { projectId: 'other' })
+    const outcomes = await Promise.all(twice(row('chat', { project_id: 'web' }), { inProject: true }))
+
+    expect(outcomes.map(({ changed, moved }) => [ids(changed), moved])).toEqual([
+      [['chat'], []],
+      [['chat'], []]
+    ])
+    expect(server.chat('chat').settledAt).toBeNull()
+  })
+
+  it('is two where the gateway is switched in Settings between them', async () => {
+    const answers = deferred<void>()
+    beforeSnapshot = () => answers.promise
+    const before = settleSessions([row('chat')])
+    resetSettledSessions()
+    const after = settleSessions([row('chat')])
+    answers.resolve()
+
+    expect((await Promise.all([before, after])).map(({ moved }) => moved.length)).toEqual([0, 1])
   })
 })
 
 describe('a chat that is not what the person saw any more', () => {
   it.each([
-    { inProject: false, row: { last_message_id: 4 }, since: { said: 6 }, what: 'has run a turn' },
-    { inProject: false, row: {}, since: { said: 1 }, what: 'got its first message' },
+    { inProject: false, row: { last_message_id: 4 }, since: [{ said: 6 }], what: 'has run a turn' },
+    { inProject: false, row: {}, since: [{ said: 1 }], what: 'got its first message' },
+    {
+      inProject: false,
+      row: {},
+      since: [{ settledAt: NOW - 60 }, { settledAt: null }],
+      what: 'was settled and reopened by someone else'
+    },
     {
       inProject: true,
       row: { project_id: 'web' },
-      since: { projectId: 'other' },
+      since: [{ projectId: 'other' }],
       what: 'was moved out of the project'
     },
-    { inProject: true, row: { project_id: null }, since: { projectId: 'other' }, what: 'was filed in another one' }
+    { inProject: true, row: { project_id: null }, since: [{ projectId: 'other' }], what: 'was filed in another one' },
+    { inProject: true, row: { project_id: null }, since: [{ projectId: '' }], what: 'was taken out of its folder’s' }
   ])('is not settled where it $what, and is counted as changed', async ({ inProject, since, ...picked }) => {
-    server.change('chat', since)
+    since.forEach(change => server.change('chat', change))
     const outcome = await settleSessions([row('chat', picked.row)], holdOwners(), { inProject })
 
     expect(server.chat('chat').settledAt).toBeNull()
@@ -228,11 +317,33 @@ describe('a chat that is not what the person saw any more', () => {
     expect($shelvedSessions.get()).toEqual([])
   })
 
-  it('is settled wherever it was moved, where it was not picked for its project', async () => {
+  it.each([
+    { act: settleSessions, settledAt: null, what: 'settled' },
+    { act: unsettleSessions, settledAt: NOW - 60, what: 'reopened' }
+  ])('is $what wherever it was moved, where it was not picked for its project', async ({ act, settledAt }) => {
+    server.change('chat', { settleRevision: 0, settledAt })
     server.change('chat', { projectId: 'other' })
-    await settleSessions([row('chat', { project_id: 'web' })])
+    await act([row('chat', { project_id: 'web' })])
 
-    expect(server.chat('chat').settledAt).toBe(NOW)
+    expect(server.chat('chat').settledAt).toBe(settledAt ? null : NOW)
+  })
+
+  it('stays settled where it has left the project it was picked in to be reopened', async () => {
+    server.change('chat', { projectId: 'web', settledAt: NOW - 60 })
+    const picked = row('chat', { project_id: 'web', settle_revision: 1, settled_at: NOW - 60 })
+    server.change('chat', { projectId: 'other' })
+    const outcome = await unsettleSessions([picked], holdOwners(), { inProject: true })
+
+    expect(server.chat('chat').settledAt).toBe(NOW - 60)
+    expect([ids(outcome.changed), outcome.moved]).toEqual([['chat'], []])
+  })
+
+  it('stays settled where its row told of a settle from before those had numbers, and there is a newer one', async () => {
+    const picked = row('chat', { settle_revision: 0, settled_at: NOW - 60 })
+    ;[NOW - 60, null, NOW - 30].forEach(settledAt => server.change('chat', { settledAt }))
+    await unsettleSessions([picked])
+
+    expect(server.chat('chat').settledAt).toBe(NOW - 30)
   })
 
   it('is settled though it was opened or set up anew since: nothing was said in it', async () => {
@@ -348,7 +459,7 @@ it('a running chat of the same id under another agent leaves this one settled, a
 
   // Nor is one refused for the other's turn.
   await unsettleSessions($shelvedSessions.get())
-  await settleSessions([row('chat')])
+  await settleSessions(asSeen([row('chat')]))
   expect(server.chat('chat').settledAt).not.toBeNull()
 })
 
@@ -447,14 +558,30 @@ it('reopening lists the chat again before the next refresh', async () => {
   expect($sessions.get().map(chat => chat.id)).toEqual(['chat'])
 })
 
-it('reopens a chat by the settle that is on the shelf, where the row it is given is from before that', async () => {
+it('goes by the last settle or reopen that is known here, where the row it is given is from before that', async () => {
   // As a search has it, which lists a chat as it was found for as long as it stands.
   const hit = row('chat', { settle_revision: 0, settled_at: null })
-  await settleSessions([hit])
-  const { changed } = await unsettleSessions(asSeen([hit]))
 
-  expect(changed).toEqual([])
-  expect(server.chat('chat').settledAt).toBeNull()
+  for (const act of [settleSessions, unsettleSessions, settleSessions]) {
+    expect((await act(asSeen([hit]))).moved).toHaveLength(1)
+    // The lists are read again, and an old chat is on none of their pages.
+    $sessions.set([])
+  }
+
+  expect(server.chat('chat')).toMatchObject({ settledAt: NOW, settleRevision: 3 })
+
+  // Another window, whose list has it.
+  server.change('chat', { settledAt: null })
+  $sessions.set([row('chat', { settle_revision: 4, settled_at: null })])
+  expect((await settleSessions(asSeen([hit]))).moved).toHaveLength(1)
+})
+
+it('an Undo puts back the pin that its settle took off, and none that someone else had taken off before', async () => {
+  server.change('mine', { pinned: true })
+  const { moved } = await settleSessions([row('mine'), row('theirs')], holdOwners(), { unpins: true })
+  await undoMoves(moved, holdOwners())
+
+  expect(['mine', 'theirs'].map(id => server.chat(id).pinned)).toEqual([true, false])
 })
 
 it('reopens a chat that is settled without a number to name that by, as an earlier build can have left it', async () => {
@@ -523,7 +650,7 @@ describe.each([
   it('goes back to its own list from the shelf where no list had it', async () => {
     server.change('chat', { settledAt: NOW - 10 })
     list.set([])
-    await unsettleSessions([{ ...chat, settled_at: NOW - 10 }])
+    await unsettleSessions([{ ...chat, settle_revision: 1, settled_at: NOW - 10 }])
 
     expect(list.get()).toMatchObject([{ id: 'chat', settled_at: null }])
     expect(listed()).toEqual([['chat', null]])
@@ -586,8 +713,27 @@ it('a message that arrives while the settle is on its way keeps the chat in the 
   beforeWrite = () => $sessions.set([row('chat', { settle_revision: -1, settled_at: null })])
   await settleSessions([row('chat')])
 
-  expect($shelvedSessions.get()).toEqual([])
+  expect([...$shelvedSessions.get(), ...$settledSessions.get()]).toEqual([])
   expect($sessions.get()).toMatchObject([{ settle_revision: -1, settled_at: null }])
+})
+
+it('the answer to a reopen changes no list that was read since, and has the chat settled anew by then', async () => {
+  server.change('chat', { settledAt: NOW - 10 })
+  shelf = [row('chat', { settle_revision: 1, settled_at: NOW - 10 })]
+  await loadSettledSessions()
+  const answer = deferred<void>()
+  beforeWrite = () => answer.promise
+  const reopening = unsettleSessions(shelf)
+  await vi.waitFor(() => expect(server.writes).toHaveLength(1))
+
+  server.change('chat', { settledAt: NOW })
+  shelf = [row('chat', { settle_revision: 3, settled_at: NOW })]
+  await loadSettledSessions()
+  answer.resolve()
+  await reopening
+
+  expect($shelvedSessions.get().map(chat => chat.settle_revision)).toEqual([3])
+  expect($sessions.get()).toEqual([])
 })
 
 it('of a chat on the shelf and in a list, the row that has come further is the later one', async () => {

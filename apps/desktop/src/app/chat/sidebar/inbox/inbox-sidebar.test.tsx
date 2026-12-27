@@ -112,12 +112,13 @@ async function api({ body, method, path }: ApiRequest) {
 
     // The list as it was read last is what the backend has.
     if (Number(body?.seen_message_id) < Number($sessions.get().find(row => row.id === id)?.last_message_id)) {
-      return { settle_revision: 0, settled_at: null, settled_changed: false }
+      return { settle_revision: 0, settled_at: null, settled_changed: false, unpinned: false }
     }
 
     writes += 1
+    const settled_at = body?.settled ? Date.now() / 1000 : null
 
-    return { settle_revision: writes, settled_at: body?.settled ? Date.now() / 1000 : null, settled_changed: true }
+    return { settle_revision: writes, settled_at, settled_changed: true, unpinned: false }
   }
 
   if (url.pathname === '/api/sessions/search') {

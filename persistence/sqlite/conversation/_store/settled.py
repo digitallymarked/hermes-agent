@@ -13,6 +13,7 @@ import json
 from typing import Any, Callable, Iterable, Optional, TypeVar
 
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._schema_ddl import _non_continuation_child_sql
 from persistence.sqlite.conversation._store.local import owned_lineage_ids
 from persistence.sqlite.conversation._store.portability import missing_session_columns
 from persistence.sqlite.conversation._store.rules import EPOCH_MIN
@@ -60,8 +61,8 @@ def chat_ids(conn, session_id: str) -> list[str]:
 
 
 def listed_chat(conn, session_id: str):
-    """How the lists have the chat of this row, whichever segment of it that is: its mark, pin and archive, its newest
-    activity, and whether it is ``settled``."""
+    """How the lists have the chat of this row, whichever segment of its compression lineage that is: its mark, pin,
+    archive and project, its newest activity, and whether it is ``settled``."""
     from persistence.sqlite.conversation._store.sessions import _LINEAGE_CTE_SQL
     return conn.execute(_LINEAGE_CTE_SQL + f""",
               root(id) AS (
@@ -71,8 +72,8 @@ def listed_chat(conn, session_id: str):
               chain(root_id, cur_id) AS (
                 SELECT id, id FROM root
                 UNION ALL{_CHAIN_MAX_SQL}
-            SELECT s.settled_at, s.settle_revision, s.pinned, s.archived, {EFFECTIVE_LAST_ACTIVE_SQL} AS last_active,
-                {is_settled_sql()} AS settled
+            SELECT s.settled_at, s.settle_revision, s.pinned, s.archived, s.project_id,
+                {EFFECTIVE_LAST_ACTIVE_SQL} AS last_active, {is_settled_sql()} AS settled
             FROM root JOIN sessions s ON s.id = root.id LEFT JOIN chain_max cm ON cm.root_id = s.id
             """, (session_id, session_id)).fetchone()
 
@@ -138,14 +139,19 @@ def align_mark(conn, session_id: str) -> None:
 
 def drop_ended_marks(holder: StoreHolder, rows: Iterable[dict[str, Any]]) -> None:
     """Take a mark that has ended off the *rows* that leave the store, so that ``settled_at`` alone says whether a chat is
-    settled, in a list as in an export."""
+    settled, in a list as in an export. The segments before a row are asked for their activity as those after it are: the
+    lists have the chat by its first one."""
     marked = [row for row in rows if row.get("settled_at") is not None]
     if not marked:
         return
     ids = json.dumps([row["id"] for row in marked])
     settled = {row[0] for row in holder._read_all(
-        "WITH RECURSIVE chain(root_id, cur_id) AS (SELECT id, id FROM sessions WHERE id IN (SELECT value FROM json_each(?))"
-        f" UNION ALL{_CHAIN_MAX_SQL} SELECT s.id FROM sessions s LEFT JOIN chain_max cm ON cm.root_id = s.id"
+        "WITH RECURSIVE before(root_id, cur_id) AS (SELECT value, value FROM json_each(?) UNION"
+        " SELECT b.root_id, parent.id FROM before b JOIN sessions child ON child.id = b.cur_id"
+        " JOIN sessions parent ON parent.id = child.parent_session_id"
+        f" WHERE parent.end_reason = 'compression' {_non_continuation_child_sql('child.', 'parent.id')}),"
+        f" chain(root_id, cur_id) AS (SELECT root_id, cur_id FROM before UNION{_CHAIN_MAX_SQL}"
+        " SELECT s.id FROM sessions s LEFT JOIN chain_max cm ON cm.root_id = s.id"
         f" WHERE s.id IN (SELECT value FROM json_each(?)) AND {is_settled_sql()}", (ids, ids))}
     for row in marked:
         if row["id"] not in settled:

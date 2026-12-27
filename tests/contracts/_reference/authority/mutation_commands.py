@@ -29,6 +29,7 @@ from ..conversation.transcript_store import _messages_namespace, _replay_dict, a
 from . import admissions_rows as rows
 from . import mutation_guards as guards
 from .bindings import binding_text
+from .bindings_lineage import local_conversation_ids
 
 #: Meta key prefixes of the deferred-pick slot and of a viewer close.
 DEFERRED_PICK_PREFIX = "gateway.deferred_pick.v1."
@@ -44,7 +45,7 @@ def _settle(repo: Any, session_id: str, settle: Mapping[str, Any], unpins: bool)
     store, authority, tables = _ctx(repo)
     chat, segments = settled.listed_row(store, store.scope, session_id), settled.chat_rows(store, store.scope, session_id)
     wanted, now, at, revision = settle["settled"], settled.is_settled(store, store.scope, chat), chat["settled_at"], chat["settle_revision"]
-    moves = wanted is not now and settle.get("settle_revision", revision) == revision and not (len(settle) > 1 and chat["archived"])
+    moves = wanted is not now and _as_named(chat, settle)
     if moves and wanted:
         for flag in ("pinned", "archived"):
             if chat[flag] and not (unpins and flag == "pinned"):
@@ -56,7 +57,18 @@ def _settle(repo: Any, session_id: str, settle: Mapping[str, Any], unpins: bool)
         now, revision = wanted, max(abs(row["settle_revision"]) for row in segments) + 1
         settled.set_mark(segments, at if now else None, revision)
     ids = {row["session_id"] for row in segments} if moves else set()
-    return ids, {"settled": now, "settled_at": at if now else None, "settle_revision": revision, "settled_changed": moves}
+    return ids, {"settled": now, "settled_at": at if now else None, "settle_revision": revision, "settled_changed": moves,
+                 "unpinned": moves and wanted and bool(chat["pinned"])}
+
+
+def _as_named(chat: Mapping[str, Any], settle: Mapping[str, Any]) -> bool:
+    """Whether the chat is as the edit names it, but for what was said in it; one that names its last message does not mind the number's sign."""
+    if len(settle) > 1 and chat["archived"]:
+        return False
+    if "seen_project" in settle and parse_project_membership(settle["seen_project"]).stored_value() != chat["project_id"]:
+        return False
+    named, now = settle.get("settle_revision", chat["settle_revision"]), chat["settle_revision"]
+    return named == now or ("seen_message_id" in settle and named == -now)
 
 
 def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[set[str], dict[str, Any]]:
@@ -65,6 +77,8 @@ def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[s
     result: dict[str, Any] = {}
     settle = {key: payload[key] for key in SETTLE_FIELDS if key in payload}
     if settle:
+        # An earlier segment of a chat that was started over stands for the last one, which is listed.
+        session_id = local_conversation_ids(repo._state().snapshot["meta"], repo._tables()["sessions"], session_id)[-1]
         affected, result = _settle(repo, session_id, settle, payload.get("pinned") is False)
         if len(settle) > 1 and not affected:
             return affected, result

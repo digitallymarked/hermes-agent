@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile } from '@/api/client'
 import { upsertOptimisticSession } from '@/app/session/hooks/use-session-actions/utils'
 import { $sessions } from '@/store/session'
 import { decodeSidebarSnapshot, SIDEBAR_SNAPSHOT_VERSION } from '@/store/sidebar-snapshot'
@@ -217,6 +218,30 @@ describe('picking', () => {
     click('a', CMD, true, after)
     click('a', CMD, true, after)
     expect(marks()[0]).toEqual(['a', 6, 2])
+  })
+
+  it('lets go of a chat whose row names no connection once another one is active, and of no other', () => {
+    const rows = [listed('a', 'open'), listed('b', 'open', { connection_id: 'laptop' })]
+    setInboxSelectable(rows)
+    const pickBoth = () => rows.forEach(({ key }) => click(key, CMD, true, rows))
+    onTestFinished(() => {
+      setApiRequestProfile(null)
+      setApiRequestConnection(null)
+      setApiRequestLocalMode(false)
+    })
+
+    for (const [change, kept] of [
+      // The agent alone is another one, of the same gateway.
+      [() => setApiRequestProfile('scout'), ['a', 'b']],
+      [() => setApiRequestConnection('studio'), ['b']],
+      [() => setApiRequestConnection(null), ['b']],
+      [() => setApiRequestLocalMode(true), ['b']]
+    ] as const) {
+      clearInboxSelection()
+      pickBoth()
+      change()
+      expect(picked()).toEqual(kept)
+    }
   })
 
   it('keeps its picks when the same chats come in another order', () => {

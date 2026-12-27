@@ -134,12 +134,15 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     if operation in handlers:
         return handlers[operation](holder, conn, session_id, payload)
     from ..conversation._store.compression import _compression_tip_on
+    from ..conversation._store.local import local_conversation_ids
     from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
     from ..conversation._store.titles import _retire_canonical_bot_chat_in_transaction, _set_session_title_in_transaction, sanitize_title
     edits = dict(payload)
     settle = {key: edits.pop(key) for key in SETTLE_FIELDS if key in edits}
     affected, result = set(), {}
     if settle:
+        # Of a chat that was started over the lists have the last segment, whose flags an edit of any other one is for too.
+        session_id = local_conversation_ids(conn, session_id)[-1]
         # First: what it names is checked before any flag is touched, and a pin beside it would end the mark.
         affected, result = _settle(holder, conn, session_id, settle, unpins=edits.get('pinned') is False)
         if len(settle) > 1 and not affected:
@@ -190,8 +193,7 @@ def _settle(holder, conn, session_id, settle, *, unpins):
     from ..conversation._store.settled import chat_ids, listed_chat, said_since, set_mark
     ids, chat = chat_ids(conn, session_id), listed_chat(conn, session_id)
     wanted, settled, at, revision = settle['settled'], bool(chat['settled']), chat['settled_at'], chat['settle_revision']
-    moves = (wanted is not settled and settle.get('settle_revision', revision) == revision
-             and not (len(settle) > 1 and chat['archived']))
+    moves = wanted is not settled and _as_named(chat, settle)
     if moves and wanted:
         _require_settleable(holder, conn, ids, chat, unpins)
         moves = not said_since(conn, ids, settle.get('seen_message_id'))
@@ -203,7 +205,19 @@ def _settle(holder, conn, session_id, settle, *, unpins):
             (json.dumps(ids),)).fetchone()[0]
         set_mark(conn, ids, at if settled else None, revision)
     return set(ids if moves else ()), {'settled': settled, 'settled_at': at if settled else None,
-                                       'settle_revision': revision, 'settled_changed': moves}
+                                       'settle_revision': revision, 'settled_changed': moves,
+                                       'unpinned': moves and wanted and bool(chat['pinned'])}
+
+
+def _as_named(chat, settle):
+    """Whether the chat still is as the edit names it, but for what was said in it. A negative number tells that the chat
+    was used since; where the edit names the last message that one decides, as not every use says something."""
+    if len(settle) > 1 and chat['archived']:
+        return False
+    if 'seen_project' in settle and parse_project_membership(settle['seen_project']).stored_value() != chat['project_id']:
+        return False
+    named, now = settle.get('settle_revision', chat['settle_revision']), chat['settle_revision']
+    return named == now or ('seen_message_id' in settle and named == -now)
 
 
 def _require_settleable(holder, conn, ids, chat, unpins):
