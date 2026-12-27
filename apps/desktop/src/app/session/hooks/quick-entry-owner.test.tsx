@@ -32,6 +32,7 @@ import {
 import type { QuickEntryStatePush, QuickEntrySubmitPayload } from '@/store/quick-entry'
 import {
   $activeSessionId,
+  $connection,
   $selectedStoredSessionId,
   _resetSessionOwnerHintsForTests,
   setActiveSessionId,
@@ -333,6 +334,17 @@ describe('a new chat from Quick Entry', () => {
       pinLegacyNewChatProfile('default')
     }
 
+    // As with HERMES_DESKTOP_REMOTE_URL. What is in front is told to the registry as use-gateway-boot does.
+    const backFromAnother = async () => {
+      configureGatewayRegistry({
+        activeConnectionId: () => $connection.get()?.connectionId ?? null,
+        onEvent: () => undefined,
+        primaryConnection: () => ({ mode: 'remote', profile: 'default' }) as never
+      })
+      await nothingNamesTheMachine()
+      await pinned()
+    }
+
     it.each([
       { inFront: undefined, whose: 'no chat', window: nothingNamesTheMachine },
       { inFront: [undefined], whose: 'a chat of the same gateway', window: nothingNamesTheMachine },
@@ -349,7 +361,8 @@ describe('a new chat from Quick Entry', () => {
 
     it.each([
       { how: 'no connection has a name', window: nothingNamesTheMachine },
-      { how: 'the default has none', window: pinned }
+      { how: 'the default has none', window: pinned },
+      { how: 'the window’s own gateway has none, and it was on that machine before', window: backFromAnother }
     ])(
       'is made nowhere while another machine’s chat is in front, where $how, and the text stays',
       async ({ window: isSet }) => {

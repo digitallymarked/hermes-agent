@@ -1,5 +1,5 @@
 // The new chat of a text from outside the main composer (Quick Entry): made for its owner, or not at all.
-import { ambientOwnerConnectionId } from '@/api/client'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, type AgentProfileRoute } from '@/store/profile'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { isSessionOwnerRoute, requestForSessionProfile } from '@/store/session-request-router'
@@ -35,7 +35,7 @@ export async function createSessionForText(
   const inFront = $focusedStoredSessionId.get() ?? selectedStoredSessionIdRef.current
   const maker = owner ?? (await resolveSessionOwner(inFront)) ?? profile
 
-  if (!owner && isSessionOwnerRoute(maker) && maker.connectionId !== ambientOwnerConnectionId()) {
+  if (!owner && isSessionOwnerRoute(maker) && maker.connectionId !== activeGatewayConnectionId()) {
     throw new Error(`No new chat with "${profile}" by name alone: a chat of connection "${maker.connectionId}" is open`)
   }
 
