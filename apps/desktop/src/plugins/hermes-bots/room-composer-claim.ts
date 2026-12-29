@@ -1,9 +1,7 @@
 import { type ComposerFeature, type ComposerInsertMode, OVERLAY_SURFACE_SELECTOR, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef } from 'react'
 
-import { type GroupMethods, offersGroupMethod } from './canonical-group-capabilities'
 import { focusComposerEnd } from './group-chat-parts'
-import { takeWrittenForGroup } from './group-panes'
 
 /** Text into the room's plain-text draft the way the chat composer places it: a block on its
  *  own line, inline after a space, a prefix in front. */
@@ -28,13 +26,13 @@ interface RoomComposerClaim {
   draft: string
   /** The composer takes no input right now (restoring, sending, a held send). */
   locked: boolean
-  methods: GroupMethods
   /** Send the draft (the strip's stop-and-send). */
   send: () => void
   setDraft: Dispatch<SetStateAction<string>>
   target: string
   /** Image pastes go through the room's upload when the room offers uploads. */
-  upload: (files: File[], onTaken?: (file: File) => void) => void
+  upload: (files: File[]) => void
+  uploads: boolean
 }
 
 // While the composer is locked these go on to the chat beside the room instead of nowhere.
@@ -50,8 +48,7 @@ const NEEDS_UNLOCKED = new Set<ComposerFeature>(['attachImages', 'dictation', 'i
 export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, room: RoomComposerClaim) {
   const draft = useRef(room.draft)
   draft.current = room.draft
-  const { composer, locked, methods, setDraft, upload } = room
-  const uploads = offersGroupMethod(methods, 'groups.attachment.upload')
+  const { composer, locked, setDraft, upload, uploads } = room
   const focusEnd = () => focusComposerEnd(composer)
   const claim = useRef<{ holds: () => boolean } | null>(null)
 
@@ -107,13 +104,6 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
       focusComposerEnd(composer)
     }
   }, [composer, locked, setDraft])
-
-  // It is taken once, so not before the gateway has said whether it takes files.
-  useEffect(() => {
-    if (!locked && methods !== undefined) {
-      takeWrittenForGroup(room.target, text => place(text, 'block'), uploads ? upload : null)
-    }
-  })
 
   const settle = (text: string): boolean => {
     if (lockedNow.current) {

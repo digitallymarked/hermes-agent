@@ -318,7 +318,6 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
               {notification.action && (
                 <Button
                   disabled={stack.busy || !stack.active}
-                  key={notification.action.key}
                   onClick={() => {
                     void stack.depart(() => {
                       notification.action?.onClick()

@@ -22,7 +22,6 @@ import {
   supportsBrowserDraftUrl
 } from '@/lib/browser-session-url'
 import { isBrowserHostedDesktop } from '@/lib/platform'
-import { isAddressOfUsualAgent } from '@/store/draft-agent'
 import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-url-sync'
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
@@ -287,7 +286,7 @@ function adoptDraftOwnerIfNeeded(
   traversedHistory: boolean,
   reconcilePreservedDraft: boolean
 ): void {
-  if (isRoutedDraftOwnerActive(draftOwner) || isAddressOfUsualAgent(draftOwner)) {
+  if (isRoutedDraftOwnerActive(draftOwner)) {
     return
   }
 
@@ -461,7 +460,7 @@ export function useRouteResume({
     const onPopstate = () => {
       const explicitOwner = explicitPopstateDraftOwner()
 
-      if (explicitOwner && !isAddressOfUsualAgent(explicitOwner)) {
+      if (explicitOwner) {
         clearPendingDraftPick()
         pinNewChatRoute(explicitOwner)
       } else if (supportsBrowserDraftUrl()) {

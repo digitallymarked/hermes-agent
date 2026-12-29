@@ -117,35 +117,6 @@ def test_create_with_agents_and_set_agents(tmp_path):
         assert refused["error"]["code"] == 5063
 
 
-def test_a_delete_meant_for_other_agents_changes_nothing_and_says_who_has_the_project(tmp_path):
-    _make_profile("worker")
-    pid = _call(
-        "projects.create", {"name": "Shared", "folders": [str(tmp_path)], "agents": ["default", "worker"]},
-    )["project"]["id"]
-
-    refused = server._methods["projects.delete"](1, {"id": pid, "agents": ["default"]})
-    assert refused["error"]["code"] == 5064
-    assert refused["error"]["data"] == {"agents": ["default", "worker"]}
-    assert _call("projects.get", {"id": pid})["project"]["agents"] == ["default", "worker"]
-
-    # A client that names nobody is from before this, and deletes as ever.
-    assert _call("projects.delete", {"id": pid})["projects"] == []
-
-
-def test_an_agent_leaves_a_project_by_itself_unless_it_is_the_last(tmp_path):
-    _make_profile("worker")
-    pid = _call(
-        "projects.create", {"name": "Shared", "folders": [str(tmp_path)], "agents": ["default", "worker"]},
-    )["project"]["id"]
-
-    assert _call("projects.leave", {"id": pid, "profile": "worker"})["projects"] == []
-    assert _call("projects.get", {"id": pid})["project"]["agents"] == ["default"]
-
-    refused = server._methods["projects.leave"](1, {"id": pid})
-    assert refused["error"]["code"] == 5064
-    assert refused["error"]["data"] == {"agents": ["default"]}
-    assert _call("projects.get", {"id": pid})["project"]["agents"] == ["default"]
-
 
 def test_add_folder_and_for_cwd(tmp_path):
     folder = tmp_path / "repo"

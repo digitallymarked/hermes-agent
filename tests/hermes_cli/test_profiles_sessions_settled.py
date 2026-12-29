@@ -157,6 +157,24 @@ def test_the_settled_page_is_ordered_by_when_each_chat_was_settled(client):
     assert pages[0]["total"] == 2
 
 
+def test_a_search_hit_tells_what_the_listed_row_tells_of_where_the_chat_is_filed(client):
+    """The Inbox files a hit by its project, and reopens it, without having loaded its row."""
+    assert _edit(client, "done", project_membership={"state": "detached"}).status_code == 200
+    _settle(client, "done", True)
+    listed = {row["id"]: row for row in client.get("/api/profiles/sessions").json()["sessions"]}
+    hits = {row["id"]: row for row in client.get("/api/sessions/search", params={"q": "hello"}).json()["results"]}
+
+    assert hits.keys() == {"done", "open"}
+    for sid, hit in hits.items():
+        keys = ("cwd", "git_repo_root", "last_message_id", "pinned", "project_id", "settle_revision", "settled_at")
+        assert {key: hit[key] for key in keys} == {key: listed[sid][key] for key in keys}
+    assert (hits["done"]["project_id"], hits["done"]["settled_at"] > 0, hits["open"]["settled_at"]) == ("", True, None)
+
+    reopened = _edit(client, "done", settled=False, settle_revision=hits["done"]["settle_revision"],
+                     seen_project={"state": "detached"}).json()
+    assert (reopened["settled"], reopened["settled_changed"]) == (False, True)
+
+
 def test_an_unknown_settled_filter_is_refused(client):
     for route in ("/api/profiles/sessions", "/api/profiles/sessions/sidebar", "/api/sessions"):
         assert client.get(route, params={"settled": "maybe", "order": "recent"}).status_code == 422

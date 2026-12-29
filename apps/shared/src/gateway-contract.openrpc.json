@@ -2911,7 +2911,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/ProjectsDeleteParams"
+            "$ref": "#/components/schemas/ProjectIdParams"
           }
         }
       ],
@@ -2973,24 +2973,6 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ProjectResult"
-        }
-      }
-    },
-    {
-      "name": "projects.leave",
-      "summary": "Take a project from the calling profile alone, whoever else has it; its last agent is refused (5064).",
-      "params": [
-        {
-          "name": "params",
-          "schema": {
-            "$ref": "#/components/schemas/ProjectIdParams"
-          }
-        }
-      ],
-      "result": {
-        "name": "result",
-        "schema": {
-          "$ref": "#/components/schemas/ProjectsPayload"
         }
       }
     },
@@ -14145,11 +14127,6 @@
           "project_sessions_paging": {
             "default": false,
             "title": "Project Sessions Paging",
-            "type": "boolean"
-          },
-          "settled_sessions": {
-            "default": false,
-            "title": "Settled Sessions",
             "type": "boolean"
           },
           "device_bridge": {
@@ -37285,47 +37262,6 @@
         "title": "ProjectsCreateParams",
         "type": "object"
       },
-      "ProjectsDeleteParams": {
-        "additionalProperties": false,
-        "properties": {
-          "profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "agents": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Agents"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "title": "ProjectsDeleteParams",
-        "type": "object"
-      },
       "ProjectsDiscoverReposParams": {
         "additionalProperties": false,
         "description": "``scan`` asks the host to walk the policy roots itself (remote-gateway desktop).",
@@ -37540,22 +37476,6 @@
             ],
             "default": null,
             "title": "Pinned Ids"
-          },
-          "settled": {
-            "anyOf": [
-              {
-                "enum": [
-                  "include",
-                  "exclude"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Settled"
           }
         },
         "required": [
@@ -37800,22 +37720,6 @@
             ],
             "default": null,
             "title": "Pinned Ids"
-          },
-          "settled": {
-            "anyOf": [
-              {
-                "enum": [
-                  "include",
-                  "exclude"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Settled"
           }
         },
         "title": "ProjectsTreeParams",
@@ -42260,53 +42164,6 @@
           "title": {
             "title": "Title",
             "type": "string"
-          },
-          "turn": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Turn"
-          },
-          "turn_outcome": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TurnOutcome"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "runtime_generation": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Runtime Generation"
-          },
-          "runtime_revision": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Runtime Revision"
           }
         },
         "required": [
@@ -53640,15 +53497,6 @@
         ],
         "title": "TranscriptMessage",
         "type": "object"
-      },
-      "TurnOutcome": {
-        "enum": [
-          "completed",
-          "failed",
-          "interrupted"
-        ],
-        "title": "TurnOutcome",
-        "type": "string"
       },
       "TurnStatus": {
         "description": "``prompt_turn._result_status``.",

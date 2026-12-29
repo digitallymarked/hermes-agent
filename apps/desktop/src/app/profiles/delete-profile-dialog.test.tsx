@@ -4,11 +4,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { HermesConnection } from '@/global'
 import type * as HermesApi from '@/hermes'
 import { deleteProfile } from '@/hermes'
-import { rotateFreshDraftKey } from '@/store/composer'
-import { agentChosenFor, chooseDraftAgent } from '@/store/draft-agent'
 import type * as GatewayStore from '@/store/gateway'
 import { activeGatewayConnectionId, retireLocalProfileGateways } from '@/store/gateway'
-import { $activeGatewayProfile, $freshSessionRequest } from '@/store/profile'
+import { $activeGatewayProfile } from '@/store/profile'
 import { setConnection } from '@/store/session'
 import { $sessionTiles, openSessionTile } from '@/store/session-states'
 
@@ -108,29 +106,6 @@ it('retires a local owner and moves the window off the agent it deleted', async 
   expect(retireLocalProfileGateways).toHaveBeenCalledWith('doomed')
   expect(deleteProfile).toHaveBeenCalledWith('doomed', { connectionId: 'local', profile: 'doomed' })
   expect($activeGatewayProfile.get()).toBe('default')
-})
-
-it('moves only the window off an agent that was chosen for the new chat in main, which stays as it is', async () => {
-  setConnection(local('doomed'))
-  $activeGatewayProfile.set('doomed')
-  chooseDraftAgent({ connectionId: 'local', profile: 'doomed' })
-  const startedOver = $freshSessionRequest.get()
-
-  try {
-    await confirmDelete(
-      <DeleteProfileDialog
-        onClose={() => {}}
-        open
-        owner={{ connectionId: 'local', profile: 'doomed' }}
-        profile={{ name: 'doomed', path: '/agent' }}
-      />
-    )
-    expect($activeGatewayProfile.get()).toBe('default')
-    expect($freshSessionRequest.get()).toBe(startedOver)
-    expect(agentChosenFor(null)).toEqual({ connectionId: 'local', profile: 'doomed' })
-  } finally {
-    rotateFreshDraftKey()
-  }
 })
 
 it('deletes only the captured gateway owner when a same-named agent is foreground at completion', async () => {

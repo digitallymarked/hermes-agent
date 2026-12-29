@@ -9,11 +9,9 @@ import {
   COMMAND_CENTER_ROUTE,
   isOverlayView,
   NEW_CHAT_ROUTE,
-  routeSessionId,
   STARMAP_ROUTE
 } from '@/app/routes'
 import { commandCenterRedirectTarget } from '@/app/settings/command-center-redirect'
-import { $freshSessionRequest, $freshSessionRequestOptions } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
 const SECTIONS = ['sessions', 'system', 'usage'] as const
@@ -71,19 +69,6 @@ export function useOverlayRouting() {
     closingRef.current = false
     lastRouteRef.current = { path: `${location.pathname}${location.search}${location.hash}`, view: currentView }
   }, [currentView, location.hash, location.pathname, location.search])
-
-  // The chat under the page went with its agent, and main is at its unsent one again (`leaveGoneAgent`).
-  useEffect(
-    () =>
-      $freshSessionRequest.listen(() => {
-        if ($freshSessionRequestOptions.get().rotateFreshDraftKey === false) {
-          openOverlaysRef.current = openOverlaysRef.current.map(entry =>
-            routeSessionId(entry.path) ? { ...entry, path: NEW_CHAT_ROUTE } : entry
-          )
-        }
-      }),
-    []
-  )
 
   const commandCenterInitialSection = useMemo<CommandCenterSection | undefined>(
     () => SECTIONS.find(value => value === new URLSearchParams(location.search).get('section')),

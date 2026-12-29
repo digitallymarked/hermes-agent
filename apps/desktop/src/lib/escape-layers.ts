@@ -35,9 +35,6 @@ export const ESCAPE_PRIORITY = {
   // The sidebar's hover/focus subagent popover (HADESK-284): a transient tooltip over whatever page or
   // sheet is open, so Esc dismisses it first and never also stops the turn behind it.
   subagentPopover: 48,
-  // Chats picked in the Inbox (app/chat/sidebar/inbox/use-inbox-selection.ts): Esc lets them go before it
-  // closes anything else or stops a turn, and still leaves an in-flight drag its own Esc.
-  inboxSelection: 49,
   // An in-flight pane drag: Esc means "abort the drag", never ALSO exit edit
   // mode / close the overlay the drag started over. Registered only for the
   // drag's few-hundred-ms lifetime (drag-session.ts).

@@ -48,11 +48,9 @@ import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } f
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from './desktop-metrics'
-import { keepsPanes } from './draft-agent'
 import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
 import { primaryConnectionForProfile } from './gateway-shared-route'
-import { rekeyInboxOutcomes } from './inbox-outcomes'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
@@ -67,7 +65,7 @@ import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
-import { deferredReconcile, matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
+import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import {
   $activeSessionId,
   $connection,
@@ -330,8 +328,6 @@ interface LiveTurnBackend {
   /** Pull the stored transcript for an on-screen session whose turn the
    *  backend reported ended, so a reply that finished there shows up here. */
   refreshTranscript?: (runtimeId: string, storedSessionId: string) => Promise<unknown> | unknown
-  /** Hears each verdict on a silent turn, before it is acted on (store/unanswered-turns.ts). */
-  onVerdict?: (runtimeId: string, verdict: LiveTurnVerdict) => void
 }
 
 let liveTurnBackend: LiveTurnBackend | null = null
@@ -525,7 +521,6 @@ async function onEventSilence(runtimeId: string) {
   }
 
   silentTurnChecks.delete(runtimeId)
-  liveTurnBackend?.onVerdict?.(runtimeId, verdict)
 
   if (verdict !== 'ended') {
     noteSessionEvent(runtimeId)
@@ -778,8 +773,9 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
     // here is the false green of #113029. Park the completion until the
     // post-reconnect `session.active_list` snapshot confirms the turn is gone
     // (or a re-assert proves it alive). A SCOPED (secondary/background-profile)
-    // reconcile lights immediately, unless the Inbox is on (`deferredReconcile`).
-    if ($deferringReconcileUnread.get() && previous) {
+    // reconcile lights immediately: the active profile's poll never lists that
+    // socket's runtimes.
+    if (deferringReconcileUnread && previous) {
       unconfirmedReconnectSettles.set(storedId, { runtimeId, snapshotScope: liveSnapshotScope(previous) })
 
       return
@@ -789,13 +785,19 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
   }
 }
 
-/** A reconnect settle awaiting a list, and which backend's list had reported the turn before it. */
+/** A PRIMARY reconnect settle awaiting a list, and which backend's list had reported the turn before it. */
 export type ParkedReconnect = { runtimeId: string; snapshotScope: string | undefined }
 type ParkedOwner = (parked: ParkedReconnect) => boolean
 
 const unconfirmedReconnectSettles = new Map<string, ParkedReconnect>()
 export const parkedReconnects: ReadonlyMap<string, ParkedReconnect> = unconfirmedReconnectSettles
-export const $deferringReconcileUnread = atom<false | 'primary' | 'scoped'>(false)
+let deferringReconcileUnread = false
+
+export function matchesParkedReconnect(runtimeId: string, storedId: string, owns: ParkedOwner): boolean {
+  return [...unconfirmedReconnectSettles].every(
+    ([id, entry]) => (id !== storedId && entry.runtimeId !== runtimeId) || owns(entry)
+  )
+}
 
 /** Confirm the parked turns `owns` claims that are absent from `workingStoredIds`. */
 export function confirmReconnectSettlesExcept(workingStoredIds: ReadonlySet<string>, owns: ParkedOwner) {
@@ -972,7 +974,7 @@ export function clearAllSessionStates() {
  *  a PRIMARY downgrade is blind, so the completion is parked until the
  *  post-reconnect `session.active_list` snapshot confirms the turn is gone
  *  (`confirmReconnectSettlesExcept`) or a busy re-assert proves it alive
- *  (#113029). A SCOPED downgrade lights it at once, unless the Inbox is on (`deferredReconcile`).
+ *  (#113029). A SCOPED downgrade lights it at once: no poll covers that socket.
  *
  *  The downgrade goes through the delegate's `retireBusyClaim` (the wiring
  *  cache's updateSessionState), not straight into this mirror: the claim has
@@ -988,7 +990,7 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
   const focusedRuntimeId = $activeSessionId.get()
   let retiredFocusedTurn = false
   const isPrimary = scope === undefined || typeof scope !== 'string'
-  $deferringReconcileUnread.set(deferredReconcile(scope))
+  deferringReconcileUnread = isPrimary
 
   try {
     for (const [runtimeId, state] of Object.entries(states)) {
@@ -1021,7 +1023,7 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
       }
     }
   } finally {
-    $deferringReconcileUnread.set(false)
+    deferringReconcileUnread = false
   }
 
   if (isPrimary) {
@@ -1352,7 +1354,7 @@ if (!isSecondaryWindow() && !isBrowserWindow()) {
   const restoreVisibleTiles = () => {
     const nextScope = tileScopeKey()
 
-    if (keepsPanes(nextScope) || nextScope === visibleTileScope) {
+    if (nextScope === visibleTileScope) {
       return
     }
 
@@ -2210,8 +2212,8 @@ function moveSessionTile(storedSessionId: string, dir: TileDock, dock?: string, 
   }
 }
 
-export function nextSessionTileForWorkspace(mayGo: (tile: SessionTile) => boolean = () => true): null | string {
-  return nextWorkspaceSession($layoutTree.get(), $sessionTiles.get().filter(mayGo))
+export function nextSessionTileForWorkspace(): null | string {
+  return nextWorkspaceSession($layoutTree.get(), $sessionTiles.get())
 }
 
 /** Front an existing chat and focus its group. A 'main' hit still needs navigation
@@ -2523,7 +2525,6 @@ export function dropTilesForProfile(
     profile: routeTarget || routeProfile || name
   }
   dropAgentSidebarPreferences(droppedOwner)
-  rekeyInboxOutcomes(droppedOwner)
   dropPortalAgentProjects(droppedOwner)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
 
@@ -2665,7 +2666,6 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migratePreviewTabsForProfile(from, to)
   migrateBrowserProfilePrefs(from, to)
   migrateAgentSidebarPreferences({ connectionId: null, profile: from }, to)
-  rekeyInboxOutcomes({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   // Redesign projects live under the same agent key: a rename carries them, or the
   // renamed profile opens with an empty project list while the old name keeps them.
   rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
@@ -2676,7 +2676,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
  *  was, then focus it. Adoption alone is silent (won't steal the active tab),
  *  so a tile restore fronts its pane explicitly. Skips tiles that are live
  *  again (reopened / now the primary). */
-export function reopenLastClosedTile(open = openSessionTile): void {
+export function reopenLastClosedTile(): void {
   reopenLastClosedTab(tile => {
     const { storedSessionId } = tile
 
@@ -2687,7 +2687,7 @@ export function reopenLastClosedTile(open = openSessionTile): void {
       return false
     }
 
-    open(storedSessionId, tile.dir, tile.anchor, tile.before, {
+    openSessionTile(storedSessionId, tile.dir, tile.anchor, tile.before, {
       workspaceMode: tile.workspaceMode ?? 'sessions',
       workspaceOwnerKey: tile.workspaceOwnerKey,
       workspaceTabTitle: tile.workspaceTabTitle,

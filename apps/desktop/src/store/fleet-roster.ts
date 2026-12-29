@@ -1,4 +1,4 @@
-import { atom, computed } from 'nanostores'
+import { atom } from 'nanostores'
 
 import type { DesktopAgentRoster, DesktopConnectionsRegistry, DesktopRosterAgent } from '@/global'
 import { $connectionsRegistry, sshRemoteProfile } from '@/store/connection-registry-state'
@@ -31,47 +31,6 @@ export function agentBackendProfile(
 
   return pinned || row?.targetProfile || (pinned === undefined ? null : owner.profile)
 }
-
-/** Which gateway each saved connection reaches. The roster is the live view and wins over the
- *  install id the registry recorded. */
-export function installIdsOf(
-  roster: DesktopAgentRoster | null,
-  registry: DesktopConnectionsRegistry | null
-): Map<string, string> {
-  const installIds = new Map<string, string>()
-
-  for (const connection of registry?.connections ?? []) {
-    if (connection.installId) {
-      installIds.set(connection.id, connection.installId)
-    }
-  }
-
-  for (const source of roster?.sources ?? []) {
-    if (source.installId) {
-      installIds.set(source.connectionId, source.installId)
-    }
-  }
-
-  return installIds
-}
-
-/** The connections to gateways that are saved more than once (an address and an SSH connection), each with all of the
- *  ones to its gateway. */
-export const $connectionsAlike = computed([$fleetRoster, $connectionsRegistry], (roster, registry) => {
-  const byGateway = new Map<string, string[]>()
-
-  for (const [connectionId, installId] of installIdsOf(roster, registry)) {
-    byGateway.set(installId, [...(byGateway.get(installId) ?? []), connectionId])
-  }
-
-  return new Map<string | undefined, readonly string[]>(
-    [...byGateway.values()].filter(ids => ids.length > 1).flatMap(ids => ids.map(id => [id, ids] as const))
-  )
-})
-
-/** Every connection to the gateway that this one reaches, itself among them. */
-export const connectionsAlike = (connectionId: string | undefined): readonly (string | undefined)[] =>
-  $connectionsAlike.get().get(connectionId) ?? [connectionId]
 
 const FLEET_ROSTER_STALE_MS = 60_000
 // Focus/mount may retry a partial result sooner, but never on every event.

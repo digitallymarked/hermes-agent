@@ -5,7 +5,6 @@ import { ackComposerInsert } from '@/app/chat/composer/focus'
 import { registry } from '@/contrib/registry'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { host } from '@/sdk'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $selectedStoredSessionId, setActiveSessionId, setAwaitingResponse, setBusy } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 
@@ -333,11 +332,7 @@ describe('host.connections', () => {
 })
 
 describe('host workspace scope', () => {
-  // The Inbox has no tabs: open-session-inbox.test.tsx.
-  beforeEach(() => setInboxSidebar(false))
-
   afterEach(async () => {
-    $inboxSidebarChoice.set(null)
     host.setWorkspaceScope('sessions')
     const tree = await import('@/components/pane-shell/tree/store')
     tree.$newSessionTabAction.set(null)

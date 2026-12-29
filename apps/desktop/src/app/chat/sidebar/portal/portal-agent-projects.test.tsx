@@ -16,7 +16,6 @@ import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $confirmRequest } from '@/store/confirm'
 import type * as GatewayStore from '@/store/gateway'
 import { previewInterfaceMode } from '@/store/interface-mode'
-import { $notifications, clearNotifications } from '@/store/notifications'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
 import { $portalProjectTrees, setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
@@ -1249,8 +1248,8 @@ describe('PortalAgentProjects sharing (HADESK-1097)', () => {
       expect(requestGatewayForAgent).toHaveBeenCalledWith(
         'ham',
         'default',
-        'projects.leave',
-        { id: 'p_shared', profile: 'default' },
+        'projects.set_agents',
+        { agents: ['ops'], id: 'p_shared', profile: 'default' },
         expect.anything(),
         undefined,
         { spawnPriority: 'foreground' }
@@ -1265,56 +1264,6 @@ describe('PortalAgentProjects sharing (HADESK-1097)', () => {
       undefined,
       expect.anything()
     )
-  })
-
-  const notices = () => $notifications.get().map(({ kind, message }) => [kind, message])
-  const kept = () => agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner).projects.map(({ name }) => name)
-
-  /** Its question is asked, and answered with Delete. */
-  async function deleteFromRow() {
-    clearNotifications()
-    render(<ConfirmHost />)
-    renderProjectList({ agentRoster: roster })
-    openMenu('Shared')
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete project' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }))
-    expect(kept()).toEqual([])
-  }
-
-  it('deletes a project for the agent its question was about, and asks again where another has it by then', async () => {
-    seedShared(['default'])
-    const agents = ['default', 'ops']
-    let projects = [{ agents, id: 'p_shared', name: 'Shared' }]
-    requestGatewayForAgent.mockImplementation(async (_connection, _profile, method, params) => {
-      if (method === 'projects.delete') {
-        if (params.agents.length === 1) {
-          throw Object.assign(new Error('the project is attached to: default, ops'), { data: { agents } })
-        }
-
-        projects = []
-      }
-
-      return { projects: method === 'projects.list' ? projects : [] }
-    })
-    await deleteFromRow()
-
-    const again = await screen.findByRole('button', { name: 'Delete for all agents' })
-    expect(screen.getByRole('dialog').textContent).toContain('Shared with Hermes, Ops')
-    expect([kept(), notices()]).toEqual([['Shared'], []])
-
-    fireEvent.click(again)
-    await waitFor(() => expect(notices()).toEqual([['info', 'Shared deleted.']]))
-    expect(kept()).toEqual([])
-  })
-
-  it('says once that a project could not be deleted, never that it was, and has it back', async () => {
-    seedShared(['default'])
-    requestGatewayForAgent.mockRejectedValue(new Error('not connected'))
-    await deleteFromRow()
-
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(notices()).toEqual([['error', expect.stringContaining('not connected')]])
-    expect(kept()).toEqual(['Shared'])
   })
 
   it('hides sharing on a legacy project and on a single-agent machine', async () => {

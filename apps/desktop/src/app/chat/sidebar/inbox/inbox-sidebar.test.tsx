@@ -1,4 +1,3 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -8,1868 +7,553 @@ import { NotificationStack } from '@/components/notifications'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { allKeybindActions } from '@/lib/keybinds/actions'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
-import { $inboxAgentsOpen, $inboxProject, $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
-import { $inboxOutcomes, noteTurnEnded } from '@/store/inbox-outcomes'
-import { $pinnedSessionIds, $sidebarStatusFilter, SESSION_SEARCH_FOCUS_EVENT, setSidebarOrdering } from '@/store/layout'
-import { $notifications, clearNotifications } from '@/store/notifications'
-import { $portalAgentProjects, $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
-import { setPortalSidebarStyle } from '@/store/portal-sidebar-style'
-import { $freshSessionRequest, $newChatProfile, $profiles } from '@/store/profile'
-import { $projects } from '@/store/projects'
-import { $freshDraftReady, $gatewayState, $messagingSessions, $sessions, $sessionsLoading } from '@/store/session'
-import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
-import { currentUserSessionOpen } from '@/store/session-open-intent'
-import { $lastSettleUndo, $settledHasMore, $settledSessions, $settledShelfOpen } from '@/store/session-settled'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $inboxSidebar, $settledShelfOpen } from '@/store/inbox-view'
 import {
-  $sessionTiles,
-  clearAllSessionStates,
-  publishSessionState,
-  reconcileBusyStatesOnReconnect,
-  recordSessionEventScope
-} from '@/store/session-states'
+  $pinnedSessionIds,
+  $sidebarStatusFilter,
+  SESSION_SEARCH_FOCUS_EVENT,
+  setSidebarShowArchived
+} from '@/store/layout'
+import { clearNotifications } from '@/store/notifications'
+import {
+  $pendingPortalProjectForNewChat,
+  $portalAgentProjects,
+  armPortalProjectNewChat,
+  clearPendingPortalProjectNewChat
+} from '@/store/portal-projects'
+import { $profiles } from '@/store/profile'
+import { $gatewayState, $selectedStoredSessionId, $sessions, $sessionsLoading } from '@/store/session'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
-import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
-import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
+import { $archivedSessions } from '@/store/sidebar-archive'
+import { deferred } from '@/test/deferred'
 import { stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
+import type { SessionInfo } from '@/types/hermes'
 
-import { clearInboxSelection, runInboxShortcut } from './inbox-selection'
 import { InboxSidebar } from './inbox-sidebar'
 
 vi.mock('@/plugins/hermes-bots/i18n', async original =>
   (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
 )
 
-const { document } = window
+const { document, hermesDesktop } = window
 const noop = () => {}
 const onResumeSession = vi.fn()
-const onArchiveSession = vi.fn()
-const settled = vi.fn<(id: string, value: unknown) => void>()
-// A gateway that can settle lists `settled_at` on every chat, null while the chat is open, and none without a message.
-const chat = (id: string, title: string, last_active: number, extra = {}) =>
+const patched = vi.fn<(id: string, settled: unknown) => void>()
+let shelf: SessionInfo[] = []
+let archive: SessionInfo[] = []
+let hits: object[] = []
+let refusal: null | string = null
+let revision = 0
+
+const chat = (id: string, title: string, last_active: number, extra: Partial<SessionInfo> = {}) =>
   makeSessionInfo({
     id,
     last_active,
+    last_message_id: 1,
     message_count: 1,
     profile: 'default',
+    project_id: null,
+    settle_revision: 0,
     settled_at: null,
     started_at: 50,
     title,
     ...extra
   })
-const chats = [
-  chat('trip', 'Plan the trip', 400),
-  chat('header', 'Fix the header', 300, { project_id: 'web' }),
-  chat('notes', 'Write the notes', 200, { project_id: 'web' }),
-  chat('research', 'Compare engines', 100, { profile: 'scout' })
-]
 
-const web = { owner: { connectionId: 'local', profile: 'default' }, projectId: 'web' }
-/** The chats that the backend has filed there. */
-const inWeb = ['deep', 'header', 'notes']
-const defaultKey = agentSidebarKey(web.owner)
-const scoutKey = agentSidebarKey({ connectionId: 'local', profile: 'scout' })
-const done = (row: ReturnType<typeof chat>, settled_at: number) => ({ ...row, settled_at })
-/** What the backend lists as settled, and the chats it can read one by one. */
-let shelfRows: ReturnType<typeof chat>[] = []
-let shelfReads = 0
-let stored: Record<string, ReturnType<typeof chat>> = {}
-/** Every match each agent's backend holds, and the search requests it answered. */
-let history: Record<string, object[]> = {}
-let searches: URLSearchParams[] = []
-/** Chats whose settle or reopen the backend refuses, with what it says. */
-let refused = new Set<string>()
-let refusal = ''
-/** What the backend waits for before it answers a settle or a reopen. */
-let saving: () => Promise<unknown> = async () => {}
-let writes = 0
-
-const shelve = (...rows: ReturnType<typeof chat>[]) => {
-  shelfRows = rows
-  stored = Object.fromEntries(rows.map(row => [row.id, row]))
-  $settledSessions.set(rows)
-}
-
-interface ApiRequest {
-  body?: { seen_message_id?: number; settled?: boolean }
-  method?: string
-  path: string
-}
-
-async function api({ body, method, path }: ApiRequest) {
-  const url = new URL(path, 'http://backend')
+async function api({ body, method, path }: { body?: { settled?: boolean }; method?: string; path: string }) {
+  const url = new URL(path, 'http://gateway')
   const id = url.pathname.split('/')[3] ?? ''
 
   if (method === 'PATCH') {
-    settled(id, body?.settled)
-    await saving()
+    patched(id, body?.settled)
 
-    if (refused.has(id)) {
+    if (refusal) {
       throw new Error(refusal)
     }
 
-    // The list as it was read last is what the backend has.
-    if (Number(body?.seen_message_id) < Number($sessions.get().find(row => row.id === id)?.last_message_id)) {
-      return { settle_revision: 0, settled_at: null, settled_changed: false, unpinned: false }
-    }
+    revision += 1
+    const marks = { settle_revision: revision, settled_at: body?.settled ? 1000 + revision : null }
+    const row = [...$sessions.get(), ...shelf].find(item => item.id === id)!
+    shelf = [...shelf.filter(item => item.id !== id), ...(body?.settled ? [{ ...row, ...marks }] : [])]
 
-    writes += 1
-    const settled_at = body?.settled ? Date.now() / 1000 : null
-
-    return { settle_revision: writes, settled_at, settled_changed: true, unpinned: false }
+    return { ...marks, settled_changed: true }
   }
 
   if (url.pathname === '/api/sessions/search') {
-    const rows = history[url.searchParams.get('profile')!] ?? []
-    const offset = Number(url.searchParams.get('offset'))
-    const end = offset + Number(url.searchParams.get('limit'))
-    searches.push(url.searchParams)
-
-    return { has_more: end < rows.length, results: rows.slice(offset, end) }
+    return { results: hits }
   }
 
   if (url.searchParams.get('settled') === 'only') {
-    shelfReads += 1
-
-    return { limit: 500, offset: 0, sessions: shelfRows, total: shelfRows.length }
+    return { sessions: shelf, total: shelf.length }
   }
 
-  const row = stored[id] ?? [...$sessions.get(), ...$messagingSessions.get()].find(listed => listed.id === id)
-
-  if (row && url.pathname === `/api/sessions/${id}`) {
-    return row
+  if (url.searchParams.get('archived') === 'only') {
+    return { sessions: archive, total: archive.length }
   }
 
-  const project_id = inWeb.includes(id) ? 'web' : null
-
-  return {
-    exists: true,
-    project_id,
-    runtime_generation: 0,
-    runtime_revision: 0,
-    session_id: id,
-    sessions: [],
-    total: 0
-  }
+  return { exists: true, results: [], runtime_generation: 0, runtime_revision: 0, session_id: id, sessions: [], total: 0 }
 }
 
-/** The Filters menu, and the list of projects beside its Project line. */
-const openFilter = () => {
-  fireEvent.pointerDown(screen.getByRole('button', { name: /^Filters/ }), { button: 0, ctrlKey: false })
-  fireEvent.click(screen.getByRole('menuitem', { name: /^Project/ }))
-}
-
-const pick = (name: string) => screen.getByRole('menuitemradio', { name })
+const owner = { connectionId: null, profile: 'default' }
 
 const mount = () =>
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter>
-        <StableNavigateProvider>
-          <RootTooltipProvider>
-            <SidebarProvider>
-              <InboxSidebar
-                currentView="chat"
-                onArchiveSession={onArchiveSession}
-                onBranchSession={noop}
-                onDeleteSession={noop}
-                onLoadMoreSessions={noop}
-                onManageCronJob={noop}
-                onNavigate={noop}
-                onNewSessionInWorkspace={noop}
-                onNewSessionSplit={noop}
-                onResumeSession={onResumeSession}
-                onRetrySessions={noop}
-                onTriggerCronJob={async () => {}}
-              />
-            </SidebarProvider>
-          </RootTooltipProvider>
-        </StableNavigateProvider>
-      </MemoryRouter>
-    </QueryClientProvider>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SidebarProvider>
+            <InboxSidebar
+              currentView="chat"
+              onArchiveSession={noop}
+              onBranchSession={noop}
+              onDeleteSession={noop}
+              onLoadMoreSessions={noop}
+              onManageCronJob={noop}
+              onNavigate={noop}
+              onNewSessionInWorkspace={noop}
+              onNewSessionSplit={noop}
+              onResumeSession={onResumeSession}
+              onRetrySessions={noop}
+              onTriggerCronJob={async () => {}}
+            />
+            <NotificationStack />
+          </SidebarProvider>
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 
-const titlesIn = (root: ParentNode) =>
-  [...root.querySelectorAll('[data-slot="session-title"]')].map(title => title.textContent)
-const region = (name: string) => screen.queryByRole('region', { name })
-const list = () => document.querySelector('[data-slot="inbox-list"]')!
-const run = (id: string, state: object) =>
-  act(() => publishSessionState(`rt-${id}`, { ...createClientSessionState(id), ...state }))
-const finish = (id: string) =>
-  act(() => noteTurnEnded({ kind: 'finished', runtimeId: `rt-${id}`, storedSessionId: id }))
+const row = (title: string) => screen.getByText(title, { selector: '.portal-session-title' })
+const drawer = () => screen.queryByRole('region', { name: 'Settled' })
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
 
 beforeEach(() => {
+  stubResizeObserver()
+  window.hermesDesktop = { ...hermesDesktop, api: vi.fn(api) } as never
   setPortalPreferred(true)
-  setInboxSidebar(true)
-  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
-  onResumeSession.mockClear()
-  settled.mockClear()
-  clearNotifications()
-  clearAllSessionStates()
-  $profiles.set([{ name: 'default', is_default: true }, { name: 'scout' }] as typeof $profiles.value)
-  $gatewayState.set('idle')
-  $sessions.set(chats)
-  $messagingSessions.set([])
+  $inboxSidebar.set(true)
+  $settledShelfOpen.set(true)
+  $gatewayState.set('open')
   $sessionsLoading.set(false)
-  shelve()
-  shelfReads = 0
-  history = {}
-  searches = []
-  refused = new Set()
-  refusal = 'could not be saved'
-  saving = async () => {}
-  onArchiveSession.mockClear()
-  $portalProjectSessions.set({})
-  $settledShelfOpen.set(false)
-  $lastSettleUndo.set(null)
-  $inboxAgentsOpen.set(false)
-  $inboxProject.set(null)
-  $inboxOutcomes.set({})
-  $subagentsBySession.set({})
-  $pinnedSessionIds.set([])
-  setSidebarOrdering('updated')
+  $profiles.set([{ name: 'default' }] as never)
   $portalAgentProjects.set({
-    [defaultKey]: {
+    [agentSidebarKey(owner)]: {
       projects: [
         { createdAt: 1, id: 'web', name: 'Website' },
-        { createdAt: 2, id: 'quiet', name: 'Quiet' }
+        { createdAt: 2, id: 'app', name: 'Mobile app' }
       ],
-      sessionProject: { header: 'web', notes: 'web' }
+      sessionProject: { header: 'web', notes: 'web', icon: 'app' }
     }
-  })
+  } as never)
+  $sessions.set([
+    chat('trip', 'Plan the trip', 400),
+    chat('header', 'Fix the header', 300),
+    chat('notes', 'Write the notes', 200),
+    chat('icon', 'Draw the icon', 100)
+  ])
 })
 
 afterEach(() => {
   cleanup()
-  clearInboxSelection()
-  $freshDraftReady.set(false)
-  $sessionTiles.set([])
+  vi.restoreAllMocks()
+  clearNotifications()
+  clearAllSessionStates()
+  $sessions.set([])
+  $pinnedSessionIds.set([])
+  $portalAgentProjects.set({})
+  $selectedStoredSessionId.set(null)
+  clearPendingPortalProjectNewChat()
+  setSidebarShowArchived(false)
   $sidebarStatusFilter.set([])
-  $projects.set([])
-  $sessionColorOverrides.set({})
-  $inboxSidebarChoice.set(null)
-  vi.useRealTimers()
-  setPortalSidebarStyle('cards')
-  setPortalPreferred(false)
-  Reflect.deleteProperty(window, 'hermesDesktop')
+  $archivedSessions.set([])
+  // Another gateway: nothing settled in one test is known in the next.
+  $connectionsRegistry.set({ connections: [], primaryId: 'x' } as never)
+  $connectionsRegistry.set(null)
+  shelf = []
+  archive = []
+  hits = []
+  refusal = null
+  patched.mockClear()
+  onResumeSession.mockClear()
+  window.hermesDesktop = hermesDesktop
 })
 
-it('lists every chat once by activity, naming a project or another agent only where there is one', () => {
+it('lists the chats of every project in one list, each under the name of its project', () => {
   mount()
 
-  expect(titlesIn(document)).toEqual(['Plan the trip', 'Fix the header', 'Write the notes', 'Compare engines'])
-  expect(within(list() as HTMLElement).getAllByRole('button', { name: 'Show project: Website' })).toHaveLength(2)
+  const items = [...document.querySelectorAll('.portal-session-item')].map(item => [
+    item.querySelector('.portal-session-title')?.textContent,
+    item.querySelector('.portal-inbox-project')?.textContent
+  ])
 
-  const trip = screen.getByText('Plan the trip').closest('.portal-session-item')!
-  expect(trip.querySelector('[data-slot="inbox-detail"]')).toBeNull()
-
-  const scout = screen.getByText('Compare engines').closest('.portal-session-item')!
-  expect(scout.querySelector('[data-slot="inbox-detail"]')?.textContent?.toLowerCase()).toContain('scout')
+  expect(items).toEqual([
+    ['Plan the trip', undefined],
+    ['Fix the header', 'Website'],
+    ['Write the notes', 'Website'],
+    ['Draw the icon', 'Mobile app']
+  ])
 })
 
-it('raises a chat that needs the user, docks a running one, both at once, and labels a finished one', () => {
+it('settles a chat from its row, and Undo brings it back', async () => {
+  mount()
+  press('Settle: Plan the trip')
+
+  await waitFor(() => expect(drawer()).not.toBeNull())
+  expect(within(drawer()!).getByText('Plan the trip')).toBeTruthy()
+
+  press('Undo')
+  await waitFor(() => expect(drawer()).toBeNull())
+  expect(row('Plan the trip')).toBeTruthy()
+  expect(patched.mock.calls).toEqual([
+    ['trip', true],
+    ['trip', false]
+  ])
+})
+
+it('settles one chat on a double-click, whose second click can fall on the next one', async () => {
+  mount()
+  const settle = (title: string) => screen.getByRole('button', { name: `Settle: ${title}` })
+  fireEvent.click(settle('Plan the trip'), { detail: 1 })
+  fireEvent.click(settle('Fix the header'), { detail: 2 })
+
+  await waitFor(() => expect(drawer()).not.toBeNull())
+  expect(patched.mock.calls).toEqual([['trip', true]])
+})
+
+it('keeps a chat where it is, and offers no Undo, when the gateway refuses', async () => {
+  refusal = '409: {"detail":"session_busy"}'
+  mount()
+  press('Settle: Plan the trip')
+
+  expect(await screen.findByText(/still running or waiting/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  expect(drawer()).toBeNull()
+})
+
+it('lists settled chats by when they were settled, the last one first', async () => {
+  shelf = [
+    chat('old', 'Settled first', 900, { settle_revision: 1, settled_at: 10 }),
+    chat('new', 'Settled last', 1, { settle_revision: 1, settled_at: 20 })
+  ]
   mount()
 
-  run('notes', { needsInput: true })
-  expect(titlesIn(region('Needs input')!)).toEqual(['Write the notes'])
-
-  run('header', { busy: true })
-  expect(titlesIn(region('Working')!)).toEqual(['Fix the header'])
-  expect(titlesIn(list())).not.toContain('Fix the header')
-
-  run('header', { busy: false })
-  finish('header')
-  expect(region('Working')).toBeNull()
-
-  const row = screen.getByText('Fix the header').closest<HTMLElement>('.portal-session-item')!
-  expect(within(row).getByText('Finished')).toBeTruthy()
-  expect(row.getAttribute('data-outcome')).toBe('finished')
-  expect(titlesIn(region('Finished')!)).toEqual(['Fix the header'])
+  await waitFor(() => expect(drawer()).not.toBeNull())
+  expect([...drawer()!.querySelectorAll('.portal-session-title')].map(title => title.textContent)).toEqual([
+    'Settled last',
+    'Settled first'
+  ])
 })
 
-it('a chat whose turn ended with work still in the background stays in Working until that is over', () => {
+it('brings a settled chat back to Working as soon as it runs', async () => {
+  shelf = [chat('old', 'Settled chat', 900, { settle_revision: 1, settled_at: 10 })]
   mount()
-  run('header', { busy: true })
+  await waitFor(() => expect(drawer()).not.toBeNull())
 
-  const child = { goal: 'Look it up', status: 'running', subagent_id: 'child', task_index: 0 }
-  act(() => upsertSubagent('rt-header', child, true, 'subagent.start'))
-  run('header', { busy: false })
-  finish('header')
-  expect(titlesIn(region('Working')!)).toEqual(['Fix the header'])
-  expect(screen.queryByText('Finished')).toBeNull()
+  act(() => {
+    publishSessionState('run-1', { ...createClientSessionState('old'), busy: true })
+  })
 
-  act(() => upsertSubagent('rt-header', { ...child, status: 'completed' }, false, 'subagent.complete'))
-  expect(region('Working')).toBeNull()
-  expect(titlesIn(region('Finished')!)).toEqual(['Fix the header'])
+  expect(drawer()).toBeNull()
+  expect(within(screen.getByRole('region', { name: 'Working' })).getByText('Settled chat')).toBeTruthy()
+  // Nothing settles a chat that runs.
+  expect(screen.queryByRole('button', { name: /^(Settle|Reopen): Settled chat/ })).toBeNull()
 })
 
-it('Mark as read takes the label away', async () => {
-  $sessions.set(chats.map(row => (row.id === 'header' ? { ...row, unread: true } : row)))
+it('keeps a pinned chat in Pinned, with no Settle on it', () => {
+  $pinnedSessionIds.set(['trip'])
   mount()
-  finish('header')
-  const row = screen.getByText('Fix the header').closest<HTMLElement>('.portal-session-item')!
-  expect(within(row).getByText('Finished')).toBeTruthy()
 
-  fireEvent.contextMenu(within(row).getByText('Fix the header'))
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark as read' }))
-  await waitFor(() => expect(screen.queryByText('Finished')).toBeNull())
+  expect(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Plan the trip')).toBeTruthy()
+  expect(screen.getAllByText('Plan the trip', { selector: '.portal-session-title' })).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: 'Settle: Plan the trip' })).toBeNull()
 })
 
-it('a project label shows that project alone, with its count, and clears', () => {
+it('settles the chats picked in one project together, and lets none of another go along', async () => {
   mount()
   fireEvent.click(screen.getAllByRole('button', { name: 'Show project: Website' })[0])
+  expect(screen.queryByText('Plan the trip')).toBeNull()
 
+  press('Select chats')
+  fireEvent.click(row('Fix the header'))
+  fireEvent.click(row('Write the notes'))
   expect(onResumeSession).not.toHaveBeenCalled()
-  expect(titlesIn(document)).toEqual(['Fix the header', 'Write the notes'])
-  const header = region('Website')!
-  expect(header.textContent).toContain('2')
-  expect(screen.queryByRole('button', { name: 'Show project: Website' })).toBeNull()
+  expect(screen.getByRole('toolbar', { name: '2 selected' })).toBeTruthy()
 
-  fireEvent.click(within(header).getByRole('button', { name: 'Show all chats' }))
-  expect(titlesIn(document)).toHaveLength(4)
+  press('Settle')
+  await waitFor(() => expect(drawer()).not.toBeNull())
+  expect(patched.mock.calls.map(([id]) => id).sort()).toEqual(['header', 'notes'])
+  expect(screen.queryByRole('toolbar')).toBeNull()
+  expect(within(drawer()!).getAllByRole('button', { name: /^Reopen: / })).toHaveLength(2)
 })
 
-it('New chat always starts the default agent with no project, whatever was picked before', () => {
+it('takes a range with Shift, and lets the picks go with Escape or as a chat is opened', () => {
   mount()
-  expect(screen.queryByRole('button', { name: /New session in/i })).toBeNull()
+  fireEvent.click(row('Plan the trip'), { metaKey: true })
+  fireEvent.click(row('Write the notes'), { shiftKey: true })
+  expect(screen.getByRole('toolbar', { name: '3 selected' })).toBeTruthy()
 
-  act(() => $inboxProject.set(web))
-  fireEvent.click(screen.getByRole('button', { name: 'Agents' }))
-  fireEvent.click(screen.getByRole('button', { name: /^New (chat|session): scout/i }))
-  expect($newChatProfile.get()).toBe('scout')
-  expect($inboxProject.get()).toBeNull()
+  fireEvent.keyDown(row('Write the notes'), { key: 'Escape' })
+  expect(screen.queryByRole('toolbar')).toBeNull()
 
-  act(() => $inboxProject.set(web))
-  const before = $freshSessionRequest.get()
-  act(() => void expect(requestSimplifiedNewSession()).toBe(true))
-  expect($freshSessionRequest.get()).not.toBe(before)
-  expect($newChatProfile.get()).toBe('default')
-  expect($inboxProject.get()).toBeNull()
+  press('Select chats')
+  fireEvent.click(row('Plan the trip'))
+  press('Clear selection')
+  fireEvent.click(row('Plan the trip'))
+  expect(onResumeSession).toHaveBeenCalledOnce()
 })
 
-it('has no devices, group chats or agent cards, and keeps Agents folded under Settled', () => {
+it('drops a picked chat that starts running', () => {
   mount()
+  press('Select chats')
+  fireEvent.click(row('Plan the trip'))
+  fireEvent.click(row('Fix the header'))
 
-  expect(document.querySelector('[data-slot="gateway-group"], [data-slot="agent-heading"]')).toBeNull()
-  expect(region('Agents')!.querySelector('[aria-expanded]')?.getAttribute('aria-expanded')).toBe('false')
-})
-
-it('a row’s menu offers no new tab, which nothing here would show', async () => {
-  mount()
-  fireEvent.contextMenu(screen.getByText('Plan the trip'))
-  expect(await screen.findByRole('menuitem', { name: 'Settle' })).toBeTruthy()
-  expect(screen.queryByRole('menuitem', { name: /new tab/i })).toBeNull()
-})
-
-it('the second click of a double click does not settle the chat that moved up', async () => {
-  mount()
-  const check = screen.getByRole('button', { name: 'Settle: Plan the trip' })
-  fireEvent.click(check, { detail: 2 })
-  expect(settled).not.toHaveBeenCalled()
-  fireEvent.click(check, { detail: 1 })
-  await waitFor(() => expect(settled).toHaveBeenCalledWith('trip', true))
-  expect(settled).toHaveBeenCalledTimes(1)
-})
-
-it('Pinned leads the list, says how a pinned chat is doing, and keeps every pin when one project is shown', () => {
-  $pinnedSessionIds.set(['notes', 'trip'])
-  mount()
-  run('header', { needsInput: true })
-  run('notes', { busy: true })
-  finish('trip')
-
-  const sections = [...document.querySelectorAll('.portal-inbox-scroll > section')].map(el =>
-    el.getAttribute('aria-label')
-  )
-  expect(sections).toEqual(['Pinned', 'Needs input'])
-  expect(titlesIn(region('Pinned')!)).toEqual(['Write the notes', 'Plan the trip'])
-  expect(within(region('Pinned')!).getByText('Finished')).toBeTruthy()
-  expect(region('Working')).toBeNull()
-  expect(titlesIn(document)).toHaveLength(4)
-
-  act(() => $inboxProject.set(web))
-  expect(titlesIn(region('Pinned')!)).toEqual(['Write the notes'])
-  act(() => $inboxProject.set(null))
-  expect($pinnedSessionIds.get()).toEqual(['notes', 'trip'])
-
-  act(() => $pinnedSessionIds.set(['trip']))
-  expect(titlesIn(region('Working')!)).toEqual(['Write the notes'])
-})
-
-it('Settled is one flat list in the order chats were settled, each row still naming its project', async () => {
-  $sessions.set([chats[3]])
-  shelve(done(chats[0], 800), done(chats[1], 900), done(chats[2], 700))
-  $settledShelfOpen.set(true)
-  $gatewayState.set('open')
-  mount()
-
-  const shelf = region('Settled')!
-  // The backend's page arrives least active first here; the shelf is by settle time all the same.
-  await waitFor(() => expect(titlesIn(shelf)).toEqual(['Fix the header', 'Plan the trip', 'Write the notes']))
-  expect(within(shelf).getAllByRole('button', { name: 'Show project: Website' })).toHaveLength(2)
-})
-
-it('Settled offers the chats past its first page', async () => {
-  shelve(done(chats[0], 800))
-  $settledShelfOpen.set(true)
-  $settledHasMore.set(true)
-  mount()
-
-  fireEvent.click(within(region('Settled')!).getByRole('button', { name: 'Load more' }))
-  await waitFor(() => expect(within(region('Settled')!).queryByRole('button', { name: /Load/ })).toBeNull())
-  expect(titlesIn(region('Settled')!)).toEqual(['Plan the trip'])
-})
-
-it('a project chosen in the filter narrows every section to it, and the next one chosen takes its place', () => {
-  const old = chat('old', 'Old fix', 60, { project_id: 'web' })
-  const projects = $portalAgentProjects.get()
-  $portalAgentProjects.set({
-    [defaultKey]: { ...projects[defaultKey], sessionProject: { header: 'web', notes: 'web', old: 'web' } },
-    // The same id under another agent is another project.
-    [scoutKey]: { projects: [{ createdAt: 1, id: 'web', name: 'Research' }], sessionProject: { research: 'web' } }
+  act(() => {
+    publishSessionState('run-1', { ...createClientSessionState('trip'), busy: true })
   })
-  $pinnedSessionIds.set(['notes', 'trip'])
-  shelve(done(chat('misc', 'Loose end', 70), 950), done(old, 900))
-  $settledShelfOpen.set(true)
-  mount()
-  openFilter()
-  expect(pick('All projects').getAttribute('aria-checked')).toBe('true')
 
-  fireEvent.click(pick('Website'))
-  expect(titlesIn(region('Pinned')!)).toEqual(['Write the notes'])
-  expect(titlesIn(list())).toEqual(['Fix the header'])
-  expect(titlesIn(region('Settled')!)).toEqual(['Old fix'])
-  expect(region('Website')!.getAttribute('data-slot')).toBe('inbox-project-header')
-
-  openFilter()
-  const checked = ['All projects', 'Website', 'Research', 'Quiet'].filter(
-    name => pick(name).getAttribute('aria-checked') === 'true'
-  )
-  expect(checked).toEqual(['Website'])
-
-  fireEvent.click(pick('Research'))
-  expect(titlesIn(list())).toEqual(['Compare engines'])
-  expect([region('Pinned'), region('Settled'), region('Website')]).toEqual([null, null, null])
-  expect(region('Research')!.getAttribute('data-slot')).toBe('inbox-project-header')
-
-  openFilter()
-  fireEvent.click(pick('All projects'))
-  expect(region('Research')).toBeNull()
-  expect(titlesIn(list())).toHaveLength(2)
-  expect(titlesIn(region('Pinned')!)).toHaveLength(2)
-  expect(titlesIn(region('Settled')!)).toHaveLength(2)
+  expect(screen.getByRole('toolbar', { name: '1 selected' })).toBeTruthy()
 })
 
-it('a search looks only through the chosen project', async () => {
-  mount()
-  act(() => $inboxProject.set(web))
-  fireEvent.click(screen.getByRole('button', { name: /search/i }))
-  fireEvent.change(screen.getByLabelText(/search/i, { selector: 'input' }), { target: { value: 'the' } })
+it('names a picked chat as it was when it was picked', async () => {
+  const sent = vi.fn()
+  window.hermesDesktop = {
+    ...hermesDesktop,
+    api: vi.fn(async request => {
+      sent(request.body?.seen_message_id)
 
-  await waitFor(() => expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes']))
-  expect(region('Website')).toBeTruthy()
+      return api(request)
+    })
+  } as never
+  mount()
+  press('Select chats')
+  fireEvent.click(row('Plan the trip'))
+  act(() => $sessions.set($sessions.get().map(item => (item.id === 'trip' ? { ...item, last_message_id: 9 } : item))))
+  press('Settle')
+
+  await waitFor(() => expect(patched).toHaveBeenCalled())
+  expect(sent).toHaveBeenCalledWith(1)
 })
 
-/** A stored chat as the backend's paged search reports it. */
-const found = (n: number, extra = {}) => ({
-  cwd: null,
-  git_repo_root: null,
-  last_active: 50 - n / 1000,
+it('finds a settled chat in a search and says that it is settled', async () => {
+  shelf = [chat('old', 'Settled chat', 900, { settle_revision: 1, settled_at: 10 })]
+  mount()
+  await waitFor(() => expect(drawer()).not.toBeNull())
+
+  act(() => void window.dispatchEvent(new Event(SESSION_SEARCH_FOCUS_EVENT)))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'settled' } })
+
+  const item = (await screen.findByText('Settled chat')).closest('.portal-session-item')
+  expect(within(item as HTMLElement).getByText('Settled')).toBeTruthy()
+  expect(screen.queryByText('Plan the trip')).toBeNull()
+})
+
+it('keeps the project of an unsent new chat, until another chat is opened', () => {
+  armPortalProjectNewChat(owner, 'web', ['trip', 'header'], null, { backend: true })
+  mount()
+  expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('web')
+
+  act(() => $selectedStoredSessionId.set('trip'))
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+})
+
+it('lists the archived chats that were settled among the other archived ones', async () => {
+  archive = [
+    chat('plain', 'Archived chat', 20, { archived: true }),
+    chat('filed', 'Settled and archived', 10, { archived: true, settle_revision: 1, settled_at: 10 })
+  ]
+  setSidebarShowArchived(true)
+  mount()
+
+  expect(await screen.findByText('Archived chat')).toBeTruthy()
+  expect(row('Settled and archived')).toBeTruthy()
+  expect(drawer()).toBeNull()
+  expect(screen.queryByRole('button', { name: /^(Settle|Reopen): / })).toBeNull()
+})
+
+/** More chats than a list mounts at once, all in Finished, over the last one of the list under it. */
+const manyFinished = () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40)
+  const finished = Array.from({ length: 70 }, (_, i) => chat(`f${i}`, `Answer ${i}`, 900 - i, { unread: true }))
+  $sessions.set([...finished, chat('trip', 'Plan the trip', 100)])
+}
+
+it('takes a range over the chats that are too far from view to have a row', () => {
+  manyFinished()
+  mount()
+  expect(screen.queryByText('Answer 60')).toBeNull()
+
+  fireEvent.click(row('Answer 0'), { metaKey: true })
+  fireEvent.click(row('Plan the trip'), { shiftKey: true })
+  expect(screen.getByRole('toolbar', { name: '71 selected' })).toBeTruthy()
+})
+
+it('takes a range in the order of the list, without the branches that are folded away', async () => {
+  const branch = (id: string, last_active: number) => chat(id, `Branch ${id}`, last_active, { _branched_from: 'header' })
+  $sessions.set([...$sessions.get(), branch('b1', 90), branch('b2', 80), branch('b3', 70), branch('b4', 60)])
+  mount()
+  expect(screen.queryByText('Branch b3')).toBeNull()
+
+  fireEvent.click(row('Fix the header'), { metaKey: true })
+  fireEvent.click(row('Write the notes'), { shiftKey: true })
+  press('Settle')
+  await waitFor(() => expect(patched).toHaveBeenCalledTimes(4))
+  expect(patched.mock.calls.map(([id]) => id).sort()).toEqual(['b1', 'b2', 'header', 'notes'])
+})
+
+it('lets go of a picked chat that a filter takes out of the list, one just reopened too', async () => {
+  shelf = [chat('old', 'Settled chat', 900, { settle_revision: 1, settled_at: 10 })]
+  $sessions.set([...$sessions.get(), chat('read', 'Finished chat', 50, { unread: true })])
+  mount()
+  await waitFor(() => expect(drawer()).not.toBeNull())
+  press('Reopen: Settled chat')
+  await waitFor(() => expect(drawer()).toBeNull())
+
+  fireEvent.click(row('Settled chat'), { metaKey: true })
+  act(() => $sidebarStatusFilter.set(['unread']))
+  expect(screen.queryByText('Settled chat')).toBeNull()
+  expect(screen.queryByRole('toolbar')).toBeNull()
+
+  fireEvent.click(row('Finished chat'), { metaKey: true })
+  press('Settle')
+  await waitFor(() => expect(patched.mock.calls.at(-1)).toEqual(['read', true]))
+  expect(patched).toHaveBeenCalledTimes(2)
+})
+
+const search = (value: string) => {
+  act(() => void window.dispatchEvent(new Event(SESSION_SEARCH_FOCUS_EVENT)))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value } })
+}
+
+/** A hit on a chat that no list here has loaded. */
+const hit = (id: string, title: string, extra: object = {}) => ({
+  last_active: 5,
+  last_message_id: 7,
   model: null,
-  pinned: false,
+  profile: 'default',
   project_id: null,
   role: null,
-  session_id: `old-${n}`,
-  session_started: 10,
+  session_id: id,
+  session_started: 1,
+  settle_revision: 0,
   settled_at: null,
-  snippet: 'comet',
+  snippet: 'quokka',
   source: 'desktop',
-  title: `Comet ${n}`,
+  title,
   ...extra
 })
 
-const searchFor = (value: string) => {
-  if (!screen.queryByLabelText(/search/i, { selector: 'input' })) {
-    fireEvent.click(screen.getByRole('button', { name: /search/i }))
-  }
-
-  fireEvent.change(screen.getByLabelText(/search/i, { selector: 'input' }), { target: { value } })
-}
-
-const moreButton = () => document.querySelector<HTMLButtonElement>('.portal-inbox-scroll [data-load-more]')
-
-it('a search reaches chats no list has loaded, a page at a time, filed and tagged like the rest', async () => {
-  history.default = Array.from({ length: 70 }, (_, n) => found(n))
-  history.default[0] = found(0, { project_id: 'web' })
-  history.default[1] = found(1, { settled_at: 900 })
-  history.scout = [found(500, { profile: 'scout' })]
+it('reopens a settled chat that only a search has found', async () => {
+  hits = [hit('far', 'Old quokka notes', { settle_revision: 1, settled_at: 10 })]
   mount()
-  const before = titlesIn(document)
-  searchFor('comet')
+  search('quokka')
 
-  await waitFor(() => expect(screen.getByText('Comet 0')).toBeTruthy())
-  const row = (title: string) => screen.getByText(title).closest<HTMLElement>('.portal-session-item')!
-  expect(within(row('Comet 0')).getByRole('button', { name: 'Show project: Website' })).toBeTruthy()
-  expect(within(row('Comet 1')).getByText('Settled')).toBeTruthy()
-  expect(row('Comet 500').querySelector('[data-slot="inbox-detail"]')?.textContent?.toLowerCase()).toContain('scout')
-  expect(screen.queryByText('Comet 69')).toBeNull()
-
-  fireEvent.click(moreButton()!)
-  await waitFor(() => expect(screen.getByText('Comet 69')).toBeTruthy())
-  expect(moreButton()).toBeNull()
-
-  searchFor('')
-  expect(titlesIn(document)).toEqual(before)
+  const reopen = await screen.findByRole('button', { name: 'Reopen: Old quokka notes' })
+  expect(within(reopen.closest<HTMLElement>('.portal-session-item')!).getByText('Settled')).toBeTruthy()
+  fireEvent.click(reopen)
+  await waitFor(() => expect(patched).toHaveBeenCalledWith('far', false))
 })
 
-it('a search in one project reads on past other chats until it finds that project, by folder or by assignment', async () => {
-  const projects = $portalAgentProjects.get()[defaultKey]
+it('lists the hits of a search that are filed in the chosen project, by themselves, their folder or their parent', async () => {
   $portalAgentProjects.set({
-    [defaultKey]: {
-      ...projects,
-      projects: [{ createdAt: 1, folders: ['/work/site'], id: 'web', name: 'Website' }]
-    }
-  })
-  history.default = Array.from({ length: 260 }, (_, n) => found(n))
-  history.default[240] = found(240, { cwd: '/work/site/docs' })
-  history.default[250] = found(250, { project_id: 'web' })
-  history.default[251] = found(251, { cwd: '/work/site', project_id: '' })
-  mount()
-  act(() => $inboxProject.set(web))
-  searchFor('comet')
-
-  // The first page landed and held none of the project's chats: that is not "no results".
-  await waitFor(() => expect(searches.length).toBeGreaterThan(1))
-  expect(document.querySelector('.portal-sidebar-empty')).toBeNull()
-  await waitFor(() => expect(titlesIn(list())).toEqual(['Comet 240', 'Comet 250']))
-  // The project is the default agent's, so no other agent was asked.
-  expect(new Set(searches.map(params => params.get('profile')))).toEqual(new Set(['default']))
-  await waitFor(() => expect(moreButton()).toBeNull())
-})
-
-it('a search in a project with no match says so once the history is read to its end', async () => {
-  history.default = Array.from({ length: 130 }, (_, n) => found(n))
-  mount()
-  act(() => $inboxProject.set(web))
-  searchFor('comet')
-
-  await waitFor(() => expect(document.querySelector('.portal-sidebar-empty')).toBeTruthy())
-  expect(searches.map(params => Number(params.get('offset')))).toEqual([0, 100])
-  expect(moreButton()).toBeNull()
-})
-
-it('a search with no match says so outside the chat list, which is hidden while it holds no chat', async () => {
-  mount()
-  searchFor('nothing like this')
-
-  const line = await waitFor(() => {
-    const found = document.querySelector<HTMLElement>('.portal-sidebar-empty')
-    expect(found?.textContent).toContain('nothing like this')
-
-    return found!
-  })
-
-  // portal-sidebar.css takes a `.portal-agent-sessions` without a chat row out of the layout, and its contents with it.
-  expect(line.closest('.portal-agent-sessions')).toBeNull()
-  expect(line.getAttribute('role')).toBe('status')
-})
-
-it('a settled chat reopened from a search stays reopened when the list refreshes without it', async () => {
-  history.default = [found(1, { settled_at: 900 })]
-  mount()
-  searchFor('comet')
-  fireEvent.click(await screen.findByRole('button', { name: 'Reopen: Comet 1' }))
-  await waitFor(() => expect(settled).toHaveBeenCalledWith('old-1', false))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Settle: Comet 1' })).toBeTruthy())
-
-  act(() => $sessions.set(chats))
-  expect(screen.getByRole('button', { name: 'Settle: Comet 1' })).toBeTruthy()
-})
-
-it("a search in one project leaves out that project's chats that do not match", async () => {
-  $portalProjectSessions.set({
-    [portalProjectCacheKey(web.owner, 'web')]: {
-      failed: false,
-      loading: false,
-      sessionCount: 1,
-      sessionIds: ['deep'],
-      sessions: [chat('deep', 'Older header work', 20, { project_id: 'web' })]
-    }
-  })
-  const projects = $portalAgentProjects.get()[defaultKey]
-  $portalAgentProjects.set({
-    [defaultKey]: { ...projects, projects: projects.projects.map(project => ({ ...project, backend: true })) }
-  })
-  history.default = [found(1, { project_id: 'web' })]
-  mount()
-  act(() => $inboxProject.set(web))
-  expect(titlesIn(list())).toContain('Older header work')
-  searchFor('comet')
-
-  await waitFor(() => expect(titlesIn(list())).toEqual(['Comet 1']))
-})
-
-it('a new message brings back that chat, not the ones settled with it', () => {
-  $sessions.set([chats[0], chats[3]])
-  shelve(done(chats[1], 900), done(chats[2], 900))
-  $settledShelfOpen.set(true)
-  mount()
-
-  act(() => $sessions.set([chats[0], chats[3], { ...chats[1], last_active: 1_000, settle_revision: -1 }]))
-
-  expect(titlesIn(list())).toEqual(['Fix the header', 'Plan the trip', 'Compare engines'])
-  expect(titlesIn(region('Settled')!)).toEqual(['Write the notes'])
-})
-
-it('the list goes by activity and Settled by when a chat was settled, newest first, with no heading between the days', () => {
-  const [day, now] = [86_400, Date.now() / 1000]
-  $sessions.set([
-    chat('spring', 'Back in spring', now - 90 * day),
-    chat('morning', 'This morning', now - 60),
-    chat('week', 'Earlier this week', now - 4 * day)
-  ])
-  shelve(
-    done(chat('closed', 'Closed just now', now - 80 * day), now - 60),
-    done(chat('shut', 'Shut last week', now - 9 * day), now - 8 * day)
-  )
-  $settledShelfOpen.set(true)
-  mount()
-
-  expect(titlesIn(list())).toEqual(['This morning', 'Earlier this week', 'Back in spring'])
-  expect(titlesIn(region('Settled')!)).toEqual(['Closed just now', 'Shut last week'])
-
-  for (const part of [list(), region('Settled')!]) {
-    expect(within(part as HTMLElement).queryAllByRole('heading')).toEqual([])
-  }
-})
-
-// ── Picking several chats ───────────────────────────────────────────────────────────────────────
-
-const rowOf = (title: string) => screen.getByText(title).closest<HTMLElement>('.portal-session-item')!
-const openButton = (title: string) => rowOf(title).querySelector<HTMLElement>('.portal-session-open')!
-const click = (title: string, modifiers: object = { metaKey: true }) => fireEvent.click(openButton(title), modifiers)
-const picked = () => titlesIn(document).filter(title => rowOf(title!).hasAttribute('data-selected'))
-const bar = () => screen.queryByRole('toolbar')
-const said = () => document.querySelector('[data-slot="inbox-selection-status"]')!
-const settledCalls = (value: boolean) =>
-  settled.mock.calls
-    .filter(([, to]) => to === value)
-    .map(([id]) => id)
-    .sort()
-
-it('Cmd or Ctrl click picks chats without opening them, Shift click takes the range, and a plain click opens and lets go', () => {
-  mount()
-  expect(bar()).toBeNull()
-  expect(document.querySelector('input[type="checkbox"]')).toBeNull()
-
-  click('Plan the trip')
-  expect(picked()).toEqual(['Plan the trip'])
-  expect(openButton('Plan the trip').getAttribute('aria-pressed')).toBe('true')
-  // A row marked so gives its age up to its actions under the pointer; a picked one has none to show.
-  expect(rowOf('Plan the trip').hasAttribute('data-actions')).toBe(false)
-  expect(rowOf('Fix the header').hasAttribute('data-actions')).toBe(true)
-  expect(within(bar()!).getByText('1 selected')).toBeTruthy()
-
-  click('Write the notes', { shiftKey: true })
-  expect(picked()).toEqual(['Plan the trip', 'Fix the header', 'Write the notes'])
-  expect(said().getAttribute('aria-live')).toBe('polite')
-  expect(said().textContent).toBe('3 selected')
-
-  click('Fix the header', { ctrlKey: true })
-  expect(picked()).toEqual(['Plan the trip', 'Write the notes'])
-  expect(onResumeSession).not.toHaveBeenCalled()
-
-  click('Fix the header', {})
-  expect(onResumeSession).toHaveBeenCalledWith('header', expect.objectContaining({ id: 'header' }))
-  expect(picked()).toEqual([])
-  expect(bar()).toBeNull()
-  expect(said().textContent).toBe('')
-})
-
-it('the clicks a row already answered to with more than one modifier still do what they did', () => {
-  mount()
-  click('Plan the trip')
-  click('Fix the header', { altKey: true, shiftKey: true })
-
-  expect(onArchiveSession).toHaveBeenCalledWith('header', expect.objectContaining({ id: 'header' }))
-  expect(picked()).toEqual(['Plan the trip'])
-})
-
-it("Select in a row's menu starts picking by plain click, and Escape lets go before anything else hears it", async () => {
-  mount()
-  fireEvent.contextMenu(openButton('Plan the trip'))
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }))
-  expect(picked()).toEqual(['Plan the trip'])
-  expect(openButton('Fix the header').getAttribute('aria-pressed')).toBe('false')
-
-  click('Fix the header', {})
-  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
-  expect(onResumeSession).not.toHaveBeenCalled()
-
-  const heard = vi.fn()
-  window.addEventListener('keydown', heard)
-  fireEvent.keyDown(openButton('Fix the header'), { key: 'Escape' })
-  expect(picked()).toEqual([])
-  expect(heard).not.toHaveBeenCalled()
-
-  fireEvent.keyDown(openButton('Fix the header'), { key: 'Escape' })
-  expect(heard).toHaveBeenCalledTimes(1)
-  window.removeEventListener('keydown', heard)
-
-  click('Fix the header', {})
-  expect(onResumeSession).toHaveBeenCalledTimes(1)
-  expect(openButton('Fix the header').hasAttribute('aria-pressed')).toBe(false)
-})
-
-/** Two chats on the Settled shelf, open. */
-function shelveTwo() {
-  shelve(done(chat('old', 'Old fix', 60), 900), done(chat('older', 'Older fix', 50), 800))
-  $settledShelfOpen.set(true)
-}
-
-it('pinned, running, waiting and unsent chats are not picked, so the count is what Settle settles and what Undo brings back', async () => {
-  $sessions.set([...chats, chat('spare', 'Spare idea', 350)])
-  $pinnedSessionIds.set(['header'])
-  $freshDraftReady.set(true)
-  mount()
-  run('notes', { needsInput: true })
-  run('research', { busy: true })
-  const unpicked = ['Fix the header', 'Write the notes', 'Compare engines']
-  const draft = document.querySelector<HTMLElement>('.portal-session-row[data-provisional] .portal-session-open')!
-
-  for (const title of unpicked) {
-    click(title)
-  }
-
-  fireEvent.click(draft, { metaKey: true })
-  expect(picked()).toEqual([])
-  expect(said().textContent).toBe('')
-
-  // A range starts on none of them, but may end on any and steps over the others.
-  click('Fix the header', { shiftKey: true })
-  expect(picked()).toEqual([])
-  click('Plan the trip')
-  click('Fix the header', { shiftKey: true })
-  click('Compare engines', { shiftKey: true })
-  fireEvent.click(draft, { shiftKey: true })
-  expect(picked().sort()).toEqual(['Plan the trip', 'Spare idea'])
-  expect(said().textContent).toBe('2 selected')
-
-  // Nor does the menu offer it, where the row's own Settle still takes a pinned chat.
-  fireEvent.contextMenu(openButton('Fix the header'))
-  expect(await screen.findByRole('menuitem', { name: 'Settle' })).toBeTruthy()
-  expect(screen.queryByRole('menuitem', { name: 'Select' })).toBeNull()
-  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-
-  // None of those clicks went on to what they do in a list without picking: open, pin, or a new tab.
-  expect(onResumeSession).not.toHaveBeenCalled()
-  expect($sessionTiles.get()).toEqual([])
-  expect($pinnedSessionIds.get()).toEqual(['header'])
-
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-  expect(settledCalls(true)).toEqual(['spare', 'trip'])
-  expect($notifications.get()[0].message).toBe('Settled 2 chats.')
-  expect(picked()).toEqual([])
-
-  act(() => $notifications.get()[0].action!.onClick())
-  await waitFor(() => expect(settledCalls(false)).toEqual(['spare', 'trip']))
-  expect(settled).toHaveBeenCalledTimes(4)
-})
-
-it('a new split’s chat, listed before anything is sent in it, is neither picked nor settled until its first message is saved', async () => {
-  const listed = (message_count: number) =>
-    act(() => $sessions.set([...chats, chat('split', 'New split', 390, { message_count })]))
-  const verb = () => screen.queryByRole('button', { name: /^Settle: New split/ })
-  const settleByKey = () => {
-    openButton('New split').focus()
-
-    return runInboxShortcut('settle')
-  }
-
-  listed(0)
-  mount()
-  run('split', {})
-  click('New split')
-  expect([picked(), verb(), settleByKey()]).toEqual([[], null, false])
-  click('Plan the trip')
-  click('Fix the header', { shiftKey: true })
-  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
-  fireEvent.contextMenu(openButton('New split'))
-  await screen.findByRole('menu')
-  expect(screen.queryByRole('menuitem', { name: /^(Select|Settle)$/ })).toBeNull()
-  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-  act(clearInboxSelection)
-
-  listed(1)
-  click('New split')
-  expect([picked(), Boolean(verb())]).toEqual([['New split'], true])
-  expect(settled).not.toHaveBeenCalled()
-})
-
-it('while plain clicks pick, one on a chat that cannot be picked opens nothing and keeps the picks', async () => {
-  $pinnedSessionIds.set(['header'])
-  mount()
-  fireEvent.contextMenu(openButton('Plan the trip'))
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }))
-
-  click('Fix the header', {})
-  expect(picked()).toEqual(['Plan the trip'])
-  expect(openButton('Fix the header').hasAttribute('aria-pressed')).toBe(false)
-  expect(onResumeSession).not.toHaveBeenCalled()
-})
-
-it('a selection is of one side of Settled: a pick on the other starts over there, with the one verb it has', () => {
-  shelveTwo()
-  mount()
-  const verbs = () =>
-    within(bar()!)
-      .getAllByRole('button')
-      .map(button => button.textContent)
-
-  click('Plan the trip')
-  click('Write the notes')
-  expect(verbs()).toEqual(['Settle', ''])
-
-  click('Old fix')
-  expect(picked()).toEqual(['Old fix'])
-  expect(said().textContent).toBe('1 selected')
-  expect(verbs()).toEqual(['Reopen', ''])
-
-  click('Older fix', { shiftKey: true })
-  expect(picked()).toEqual(['Old fix', 'Older fix'])
-
-  // A range from the shelf does not reach back over the open chats: it starts with the one clicked.
-  click('Fix the header', { shiftKey: true })
-  expect(picked()).toEqual(['Fix the header'])
-  expect(verbs()).toEqual(['Settle', ''])
-  expect(document.querySelector('[role="checkbox"], input[type="checkbox"]')).toBeNull()
-})
-
-it.each([
-  {
-    all: 'Settled 1 chat.',
-    failing: { id: 'header', title: 'Fix the header' },
-    going: { id: 'trip', title: 'Plan the trip' },
-    none: '1 could not be settled. Try again.',
-    settles: true,
-    some: 'Settled 1 chat. 1 could not be settled. Try again.',
-    verb: 'Settle'
-  },
-  {
-    all: 'Reopened 1 chat.',
-    failing: { id: 'older', title: 'Older fix' },
-    going: { id: 'old', title: 'Old fix' },
-    none: '1 could not be reopened. Try again.',
-    settles: false,
-    some: 'Reopened 1 chat. 1 could not be reopened. Try again.',
-    verb: 'Reopen'
-  }
-])(
-  '$verb: a chat that fails stays picked for another try, under one message whose Undo is for the one that went',
-  async ({ all, failing, going, none, settles, some, verb }) => {
-    const press = () => fireEvent.click(within(bar()!).getByRole('button', { name: verb }))
-    shelveTwo()
-    refused = new Set([failing.id])
-    mount()
-    click(going.title)
-    click(failing.title)
-
-    press()
-    await waitFor(() => expect($notifications.get()).toHaveLength(1))
-    const [partly] = $notifications.get()
-    expect(partly.message).toBe(some)
-    await waitFor(() => expect(picked()).toEqual([failing.title]))
-
-    // Undo moves back what this moved, picks nothing again, and has no Undo of its own.
-    settled.mockClear()
-    act(() => partly.action!.onClick())
-    await waitFor(() => expect(titlesIn(settles ? list() : region('Settled')!)).toContain(going.title))
-    expect(settled.mock.calls).toEqual([[going.id, !settles]])
-    expect(picked()).toEqual([failing.title])
-    expect($notifications.get()).toHaveLength(1)
-
-    clearNotifications()
-    press()
-    await waitFor(() => expect($notifications.get()).toHaveLength(1))
-    expect($notifications.get()[0].message).toBe(none)
-    expect($notifications.get()[0].action).toBeUndefined()
-    expect(picked()).toEqual([failing.title])
-
-    refused.clear()
-    clearNotifications()
-    await waitFor(() => expect(bar()!.hasAttribute('aria-busy')).toBe(false))
-    press()
-    await waitFor(() => expect($notifications.get()).toHaveLength(1))
-    expect($notifications.get()[0].message).toBe(all)
-    expect(picked()).toEqual([])
-    expect(bar()).toBeNull()
-  }
-)
-
-it('a picked chat in which something was said since stays open, though the list has that by now, and is counted', async () => {
-  mount()
-  click('Plan the trip')
-  click('Write the notes')
-
-  // As over a night asleep: nothing here saw it run, and the list is read again.
-  const since = { last_message_id: 9, message_count: 3, runtime_generation: 1, unread: true }
-  act(() => $sessions.set(chats.map(row => (row.id === 'notes' ? { ...row, ...since } : row))))
-  expect(picked()).toEqual(['Plan the trip', 'Write the notes'])
-
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-  expect($notifications.get()[0].message).toBe('Settled 1 chat. 1 changed since, left as is.')
-  expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes', 'Compare engines'])
-  await waitFor(() => expect(picked()).toEqual([]))
-
-  // Picked anew it is meant with that.
-  click('Write the notes')
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
-  await waitFor(() => expect(titlesIn(list())).toEqual(['Fix the header', 'Compare engines']))
-})
-
-it('in a search, chats reopened together lose the Settled tag and Undo brings it back', async () => {
-  history.default = [found(1, { settled_at: 900 }), found(2, { settled_at: 800 })]
-  mount()
-  searchFor('comet')
-  await waitFor(() => expect(screen.getByText('Comet 2')).toBeTruthy())
-  const tagged = () => ['Comet 1', 'Comet 2'].map(title => Boolean(within(rowOf(title)).queryByText('Settled')))
-  expect(tagged()).toEqual([true, true])
-
-  click('Comet 1')
-  click('Comet 2')
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Reopen' }))
-  await waitFor(() => expect($notifications.get()[0]?.message).toBe('Reopened 2 chats.'))
-  await waitFor(() => expect(tagged()).toEqual([false, false]))
-
-  act(() => $notifications.get()[0].action!.onClick())
-  await waitFor(() => expect(tagged()).toEqual([true, true]))
-  expect(picked()).toEqual([])
-  expect($notifications.get()).toEqual([])
-})
-
-it('the row’s own Reopen offers Undo as well, and leaves Undo settle to settles', async () => {
-  shelveTwo()
-  mount()
-  fireEvent.click(screen.getByRole('button', { name: 'Reopen: Old fix' }))
-  await waitFor(() => expect($notifications.get()[0]?.message).toBe('Reopened 1 chat.'))
-  expect(titlesIn(list())).toContain('Old fix')
-  expect(runInboxShortcut('undoSettle')).toBe(false)
-
-  act(() => $notifications.get()[0].action!.onClick())
-  await waitFor(() => expect(titlesIn(region('Settled')!)).toEqual(['Old fix', 'Older fix']))
-  expect(settled.mock.calls).toEqual([
-    ['old', false],
-    ['old', true]
-  ])
-})
-
-it('on screen the next settle or reopen says so in the place of the last one, with the only Undo there is', async () => {
-  stubResizeObserver()
-  shelveTwo()
-  mount()
-  render(<NotificationStack />)
-  const undos = () => screen.queryAllByRole<HTMLButtonElement>('button', { name: 'Undo' })
-  const act_ = async (verb: string, ...titles: string[]) => {
-    titles.forEach(title => click(title))
-    fireEvent.click(within(bar()!).getByRole('button', { name: verb }))
-    await waitFor(() => expect(bar()).toBeNull())
-  }
-
-  await act_('Reopen', 'Old fix', 'Older fix')
-  const notice = (await screen.findByText('Reopened 2 chats.')).closest('[role="status"]')!
-  expect(notice.getAttribute('aria-live')).toBe('polite')
-
-  // The same live region, so the new words are read out.
-  await act_('Settle', 'Plan the trip', 'Fix the header', 'Write the notes')
-  await waitFor(() => expect(notice.textContent).toContain('Settled 3 chats.'))
-  expect(notice.isConnected).toBe(true)
-  expect(screen.queryByText('Reopened 2 chats.')).toBeNull()
-  expect(undos()).toHaveLength(1)
-
-  settled.mockClear()
-  fireEvent.click(undos()[0])
-  await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'notes', 'trip']))
-  expect(settledCalls(true)).toEqual([])
-
-  // At once after that click, while its card is on its way out.
-  await act_('Settle', 'Compare engines')
-  await waitFor(() => expect(undos().filter(button => !button.disabled)).toHaveLength(1))
-  fireEvent.click(undos().find(button => !button.disabled)!)
-  await waitFor(() => expect(settledCalls(false)).toContain('research'))
-})
-
-it('a press that began on one Undo does not run the next one, which takes its place in the notice meanwhile', async () => {
-  stubResizeObserver()
-  shelveTwo()
-  mount()
-  render(<NotificationStack />)
-  click('Old fix')
-  fireEvent.click(inStrip('Reopen'))
-  const notice = (await screen.findByText('Reopened 1 chat.')).closest<HTMLElement>('[role="status"]')!
-  const undo = () => within(notice).getByRole('button', { name: 'Undo' })
-
-  let save = () => {}
-  const saved = new Promise<void>(resolve => (save = resolve))
-  saving = () => saved
-  click('Plan the trip')
-  click('Fix the header')
-  fireEvent.click(inStrip('Settle'))
-  const pressed = undo()
-  fireEvent.pointerDown(pressed)
-  fireEvent.mouseDown(pressed)
-  save()
-  await waitFor(() => expect(notice.textContent).toContain('Settled 2 chats.'))
-  fireEvent.pointerUp(pressed)
-  fireEvent.mouseUp(pressed)
-  fireEvent.click(pressed)
-  await nextFrame()
-  expect(settledCalls(false)).toEqual(['old'])
-  // The live region is the same one, and its new Undo works.
-  expect(notice.isConnected).toBe(true)
-  saving = async () => {}
-  fireEvent.click(undo())
-  await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'old', 'trip']))
-})
-
-it('a picked chat that starts running, is pinned, or is folded away is let go; a new order lets go of none', () => {
-  shelveTwo()
-  mount()
-
-  for (const title of ['Plan the trip', 'Fix the header', 'Write the notes']) {
-    click(title)
-  }
-
-  act(() => setSidebarOrdering('created'))
-  expect(said().textContent).toBe('3 selected')
-
-  run('header', { busy: true })
-  expect(said().textContent).toBe('2 selected')
-  expect(picked()).toEqual(['Plan the trip', 'Write the notes'])
-
-  act(() => $pinnedSessionIds.set(['trip']))
-  expect(picked()).toEqual(['Write the notes'])
-
-  act(() => $sidebarStatusFilter.set(['needs-input']))
-  expect(said().textContent).toBe('')
-  act(() => $sidebarStatusFilter.set([]))
-  expect(picked()).toEqual([])
-
-  click('Old fix')
-  act(() => $settledShelfOpen.set(false))
-  expect(bar()).toBeNull()
-  act(() => $settledShelfOpen.set(true))
-  expect(picked()).toEqual([])
-})
-
-it('after a bulk action focus goes to the nearest chat still there, and to the list when none is', async () => {
-  mount()
-  click('Fix the header')
-  click('Write the notes')
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
-  await waitFor(() => expect(document.activeElement).toBe(openButton('Compare engines')))
-
-  click('Plan the trip')
-  click('Compare engines')
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
-  await waitFor(() => expect(document.activeElement).toBe(document.querySelector('.portal-inbox-scroll')))
-})
-
-it('a selection lets go of a chat that leaves the list, and of everything when the scope or the search changes', () => {
-  mount()
-  click('Plan the trip')
-  click('Fix the header')
-
-  act(() => $sessions.set(chats.slice(1)))
-  expect(said().textContent).toBe('1 selected')
-  expect(picked()).toEqual(['Fix the header'])
-
-  act(() => $inboxProject.set(web))
-  expect(picked()).toEqual([])
-
-  click('Fix the header')
-  expect(picked()).toEqual(['Fix the header'])
-  searchFor('the')
-  expect(picked()).toEqual([])
-  expect(bar()).toBeNull()
-})
-
-it('the chats of a chosen project are picked, settled and reopened like any others, the older ones of its own pages too', async () => {
-  const { projects, sessionProject } = $portalAgentProjects.get()[defaultKey]
-  $portalAgentProjects.set({
-    [defaultKey]: { projects: projects.map(project => ({ ...project, backend: true })), sessionProject }
-  })
-  $portalProjectSessions.set({
-    [portalProjectCacheKey(web.owner, 'web')]: {
-      failed: false,
-      loading: false,
-      sessionCount: 3,
-      sessionIds: ['header', 'notes', 'deep'],
-      sessions: [chat('deep', 'Older header work', 20, { project_id: 'web' })]
-    }
-  })
-  $settledShelfOpen.set(true)
-  mount()
-  act(() => $inboxProject.set(web))
-  const theirs = ['Fix the header', 'Write the notes', 'Older header work']
-  expect(titlesIn(list())).toEqual(theirs)
-
-  click('Fix the header')
-  click('Older header work', { shiftKey: true })
-  act(() => void expect(runInboxShortcut('settle')).toBe(true))
-  await waitFor(() => expect(settledCalls(true)).toEqual(['deep', 'header', 'notes']))
-  await waitFor(() => expect(picked()).toEqual([]))
-
-  // The list stays on the project, which has all of its chats under Settled now.
-  expect(titlesIn(list())).toEqual([])
-  expect(region('Website')).toBeTruthy()
-  expect(titlesIn(region('Settled')!)).toHaveLength(3)
-
-  theirs.forEach(title => click(title))
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Reopen' }))
-  await waitFor(() => expect(settledCalls(false)).toEqual(['deep', 'header', 'notes']))
-  await waitFor(() => expect(titlesIn(list())).toEqual(theirs))
-})
-
-it('a picked chat that is in the chosen project by its folder alone is let go once it is in another folder', async () => {
-  const inFolder = (cwd: string) => chats.map(row => (row.id === 'trip' ? { ...row, cwd, project_id: null } : row))
-  $portalAgentProjects.set({
-    [defaultKey]: {
-      projects: [{ createdAt: 1, folders: ['/work/site'], id: 'web', name: 'Website' }],
+    [agentSidebarKey(owner)]: {
+      projects: [
+        { backend: true, createdAt: 1, folders: ['/work/site'], id: 'web', name: 'Website' },
+        { backend: true, createdAt: 2, id: 'app', name: 'Mobile app' }
+      ],
       sessionProject: {}
     }
-  })
-  $sessions.set(inFolder('/work/site/docs'))
+  } as never)
+  $sessions.set([chat('header', 'Fix the header', 300, { project_id: 'web' })])
+  hits = [
+    hit('filed', 'Quokka page', { project_id: 'web' }),
+    hit('folder', 'Quokka folder', { cwd: '/work/site/pages' }),
+    hit('branch', 'Quokka branch', { _branched_from: 'header', parent_session_id: 'header' }),
+    hit('other', 'Quokka app', { project_id: 'app' }),
+    hit('loose', 'Quokka thoughts'),
+    { ...hit('old', 'Quokka on an older gateway'), project_id: undefined }
+  ]
   mount()
-  act(() => $inboxProject.set(web))
-  click('Plan the trip')
-  click('Fix the header')
-  expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
+  press('Show project: Website')
+  search('quokka')
 
-  act(() => $sessions.set(inFolder('/work/elsewhere')))
-  expect(picked()).toEqual(['Fix the header'])
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
-  await waitFor(() => expect(bar()).toBeNull())
-  expect(settledCalls(true)).toEqual(['header'])
+  await screen.findByText('Quokka page')
+  expect([...document.querySelectorAll('.portal-session-title')].map(title => title.textContent).sort()).toEqual([
+    'Fix the header',
+    'Quokka branch',
+    'Quokka folder',
+    'Quokka on an older gateway',
+    'Quokka page'
+  ])
 })
 
-// ── The strip, in New chat's place ──────────────────────────────────────────────────────────────
+/** Holds back the answer to each write of a chat; its release takes what the gateway answers, or what went wrong. */
+const holdAnswers = (...ids: string[]) => {
+  const held = new Map(ids.map(id => [id, deferred<null | string>()]))
+  window.hermesDesktop = {
+    ...hermesDesktop,
+    api: vi.fn(async request => {
+      const answer = await api(request)
+      const id = new URL(request.path, 'http://gateway').pathname.split('/')[3]
+      const trouble = request.method === 'PATCH' ? await held.get(id)?.promise : null
 
-const field = () => screen.queryByLabelText<HTMLInputElement>(/search/i, { selector: 'input' })
-const newChat = () => screen.queryByRole('button', { name: /^New (chat|session)$/ })
-const inStrip = (name: string) => within(bar()!).getByRole<HTMLButtonElement>('button', { name })
-const searchShortcut = () => act(() => void window.dispatchEvent(new CustomEvent(SESSION_SEARCH_FOCUS_EVENT)))
-/** What stands under the header: the strip, the search field or New chat. */
-const onTop = () => [bar() && 'strip', field() && 'search', newChat() && 'new chat'].filter(Boolean)
+      if (trouble) {
+        throw new Error(trouble)
+      }
 
-it('the strip takes the place of New chat, and of a search, which comes back with its text and its hits', async () => {
-  mount()
-  act(() => $inboxProject.set(web))
-  expect(onTop()).toEqual(['new chat'])
+      return answer
+    })
+  } as never
 
-  click('Fix the header')
-  expect(onTop()).toEqual(['strip'])
-  // Where New chat was: over the project the list is narrowed to, which keeps its place.
-  expect(bar()!.compareDocumentPosition(region('Website')!)).toBe(window.Node.DOCUMENT_POSITION_FOLLOWING)
-  fireEvent.click(inStrip('Clear selection'))
-  expect(onTop()).toEqual(['new chat'])
-
-  searchFor('the')
-  await waitFor(() => expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes']))
-  await waitFor(() => expect(searches.length).toBeGreaterThan(0))
-  const asked = searches.length
-
-  click('Write the notes')
-  expect(onTop()).toEqual(['strip'])
-  expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes'])
-
-  fireEvent.click(inStrip('Clear selection'))
-  expect(onTop()).toEqual(['search'])
-  expect(field()!.value).toBe('the')
-  expect(document.activeElement).not.toBe(field())
-  expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes'])
-  expect(searches).toHaveLength(asked)
-})
-
-it('search, by its button or its shortcut, lets the selection go and then does what it always does', () => {
-  mount()
-  searchFor('the')
-  click('Fix the header')
-  fireEvent.click(screen.getByRole('button', { name: /search/i }))
-  expect(picked()).toEqual([])
-  expect(onTop()).toEqual(['new chat'])
-
-  click('Plan the trip')
-  searchShortcut()
-  expect(picked()).toEqual([])
-  expect(onTop()).toEqual(['search'])
-  expect(field()!.value).toBe('')
-  expect(document.activeElement).toBe(field())
-
-  // With a search behind the strip, the shortcut goes to the field as it was.
-  fireEvent.change(field()!, { target: { value: 'the' } })
-  click('Fix the header')
-  searchShortcut()
-  expect(onTop()).toEqual(['search'])
-  expect(field()!.value).toBe('the')
-  expect(document.activeElement).toBe(field())
-})
-
-it('New chat by its shortcut lets the selection go and starts the chat', () => {
-  mount()
-  click('Plan the trip')
-  const before = $freshSessionRequest.get()
-
-  act(() => void expect(requestSimplifiedNewSession()).toBe(true))
-  expect($freshSessionRequest.get()).not.toBe(before)
-  expect(picked()).toEqual([])
-  expect(onTop()).toEqual(['new chat'])
-})
-
-it.each([
-  { button: 'Settle', takes: 0 },
-  { button: 'Settle', takes: 300 },
-  { button: 'Reopen', takes: 300 },
-  { button: 'Clear selection', takes: 0 }
-])(
-  'a double click on $button starts no new chat when the strip leaves after $takes ms, and New chat works again soon after',
-  async ({ button, takes }) => {
-    vi.useFakeTimers()
-    saving = () => new Promise(resolve => setTimeout(resolve, takes))
-    shelveTwo()
-    mount()
-    click(button === 'Reopen' ? 'Old fix' : 'Plan the trip')
-    const before = $freshSessionRequest.get()
-
-    fireEvent.click(inStrip(button), { detail: 1 })
-    await act(() => vi.advanceTimersByTimeAsync(takes))
-    expect(onTop()).toEqual(['new chat'])
-
-    // The second click of the pair, and a second one slow enough to count as a click of its own.
-    fireEvent.click(newChat()!, { detail: 2 })
-    await act(() => vi.advanceTimersByTimeAsync(450))
-    fireEvent.click(newChat()!, { detail: 1 })
-    expect($freshSessionRequest.get()).toBe(before)
-
-    // The keyboard need not wait.
-    fireEvent.click(newChat()!, { detail: 0 })
-    const byKey = $freshSessionRequest.get()
-    expect(byKey).not.toBe(before)
-
-    await act(() => vi.advanceTimersByTimeAsync(100))
-    fireEvent.click(newChat()!, { detail: 1 })
-    expect($freshSessionRequest.get()).not.toBe(byKey)
-  }
-)
-
-it.each(['on the strip, which left under it', 'where the strip had just been'])(
-  'a press begun %s starts no new chat however late it is let go, and the next one does',
-  async begun => {
-    vi.useFakeTimers()
-    mount()
-    click('Plan the trip')
-    const before = $freshSessionRequest.get()
-    const press = () => fireEvent.pointerDown(bar() ? inStrip('Settle') : newChat()!, { pointerType: 'mouse' })
-
-    if (begun.startsWith('on the strip')) {
-      press()
-    }
-
-    // The settle shortcut, or the chat starting to run, takes the strip away.
-    run('trip', { busy: true })
-    expect(onTop()).toEqual(['new chat'])
-    await act(() => vi.advanceTimersByTimeAsync(100))
-
-    if (!begun.startsWith('on the strip')) {
-      press()
-    }
-
-    await act(() => vi.advanceTimersByTimeAsync(900))
-    fireEvent.click(newChat()!, { detail: 1 })
-    expect($freshSessionRequest.get()).toBe(before)
-
-    press()
-    fireEvent.click(newChat()!, { detail: 1 })
-    expect($freshSessionRequest.get()).not.toBe(before)
-  }
-)
-
-it('the second press of a double click on × in a search opens no menu: slim and rows have the Filters button there', () => {
-  vi.useFakeTimers()
-  setPortalSidebarStyle('slim')
-  mount()
-  searchFor('the')
-  click('Fix the header')
-  const press = () =>
-    fireEvent.pointerDown(screen.getByRole('button', { name: /^Filters/ }), { button: 0, pointerType: 'mouse' })
-
-  fireEvent.click(inStrip('Clear selection'), { detail: 1 })
-  press()
-  expect(screen.queryByRole('menu')).toBeNull()
-
-  act(() => void vi.advanceTimersByTime(600))
-  press()
-  expect(screen.queryByRole('menu')).toBeTruthy()
-})
-
-it('the header’s search button names the field it folds away only while the field is there', () => {
-  mount()
-  searchFor('the')
-  const named = () => screen.getByRole('button', { name: /search/i }).getAttribute('aria-controls')
-  expect(document.getElementById(named()!)?.contains(field())).toBe(true)
-
-  click('Fix the header')
-  expect(named()).toBeNull()
-  fireEvent.click(inStrip('Clear selection'))
-  expect(document.getElementById(named()!)?.contains(field())).toBe(true)
-})
-
-it('a double click on × in a search does not go on to the field’s own Clear', async () => {
-  mount()
-  searchFor('the')
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Clear search' })).toBeTruthy())
-  click('Fix the header')
-
-  fireEvent.click(inStrip('Clear selection'), { detail: 1 })
-  fireEvent.click(await screen.findByRole('button', { name: 'Clear search' }), { detail: 2 })
-  expect(onTop()).toEqual(['search'])
-  expect(field()!.value).toBe('the')
-})
-
-it('the verb and the settle shortcut start one run between them, and what is picked or let go meanwhile stays so', async () => {
-  let save = () => {}
-  const saved = new Promise<void>(resolve => (save = resolve))
-  saving = () => saved
-  mount()
-  click('Plan the trip')
-  click('Fix the header')
-
-  act(() => {
-    fireEvent.click(inStrip('Settle'))
-    // The chord is taken, not handed on, and starts nothing.
-    expect(runInboxShortcut('settle')).toBe(true)
-  })
-  expect(bar()!.getAttribute('aria-busy')).toBe('true')
-  expect(inStrip('Settle').disabled).toBe(true)
-  act(() => void expect(runInboxShortcut('settle')).toBe(true))
-
-  fireEvent.click(inStrip('Clear selection'))
-  expect(picked()).toEqual([])
-  act(() => openButton('Write the notes').focus())
-  act(() => void expect(runInboxShortcut('settle')).toBe(true))
-  click('Compare engines')
-
-  save()
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-  expect(settled.mock.calls.map(([id]) => id).sort()).toEqual(['header', 'trip'])
-  await waitFor(() => expect(bar()!.hasAttribute('aria-busy')).toBe(false))
-  expect(picked()).toEqual(['Compare engines'])
-  expect(inStrip('Settle').disabled).toBe(false)
-})
-
-it('a batch that ends after its selection was let go changes nothing of the one picked since', async () => {
-  let save = () => {}
-  const saved = new Promise<void>(resolve => (save = resolve))
-  saving = () => saved
-  // The gateway knows of a turn in this chat that has not reached the window.
-  refused = new Set(['trip'])
-  refusal = '409: {"detail":"session_busy"}'
-  mount()
-  click('Plan the trip')
-  click('Fix the header')
-  fireEvent.click(inStrip('Settle'))
-  fireEvent.click(inStrip('Clear selection'))
-  await nextFrame()
-  click('Plan the trip')
-  act(() => inStrip('Clear selection').focus())
-
-  save()
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-  await waitFor(() => expect(bar()!.hasAttribute('aria-busy')).toBe(false))
-  await nextFrame()
-  expect(picked()).toEqual(['Plan the trip'])
-  expect(document.activeElement).toBe(inStrip('Clear selection'))
-})
-
-it('× and Escape leave the focus on the chat picking had come to, and an action that failed leaves it on a chat', async () => {
-  mount()
-  click('Plan the trip')
-  click('Fix the header')
-  act(() => inStrip('Clear selection').focus())
-  fireEvent.click(inStrip('Clear selection'))
-  await waitFor(() => expect(document.activeElement).toBe(openButton('Fix the header')))
-
-  click('Write the notes')
-  act(() => inStrip('Settle').focus())
-  fireEvent.keyDown(inStrip('Settle'), { key: 'Escape' })
-  expect(picked()).toEqual([])
-  await waitFor(() => expect(document.activeElement).toBe(openButton('Write the notes')))
-
-  refused = new Set(['research'])
-  click('Compare engines')
-  act(() => inStrip('Settle').focus())
-  fireEvent.click(inStrip('Settle'))
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-  await waitFor(() => expect(document.activeElement).toBe(openButton('Compare engines')))
-  expect(picked()).toEqual(['Compare engines'])
-})
-
-const nextFrame = () => act(() => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))))
-
-it('Escape with the focus elsewhere lets the selection go and moves no focus', async () => {
-  mount()
-  click('Plan the trip')
-  act(() => openButton('Write the notes').focus())
-  fireEvent.keyDown(openButton('Write the notes'), { key: 'Escape' })
-
-  await nextFrame()
-  expect(picked()).toEqual([])
-  expect(document.activeElement).toBe(openButton('Write the notes'))
-})
-
-it('a strip that leaves because its last chat started running passes on the focus it had, and takes none it had not', async () => {
-  mount()
-  click('Plan the trip')
-  act(() => inStrip('Settle').focus())
-  run('trip', { busy: true })
-  expect(bar()).toBeNull()
-  await waitFor(() => expect(document.activeElement).toBe(openButton('Plan the trip')))
-
-  click('Write the notes')
-  act(() => openButton('Plan the trip').blur())
-  run('notes', { busy: true })
-  await nextFrame()
-  expect(bar()).toBeNull()
-  expect(document.activeElement).toBe(document.body)
-})
-
-it.each([
-  { action: 'settled one of them and could not settle the other, which has left the list', back: 'Write the notes' },
-  { action: 'moved nothing, as both turned out to be running', back: 'Fix the header', refusal: '409: session_busy' }
-])('a batch that $action leaves the focus on the chat nearest to where it was', async scenario => {
-  let save = () => {}
-  const saved = new Promise<void>(resolve => (save = resolve))
-  saving = () => saved
-  refused = new Set(scenario.refusal ? ['trip', 'header'] : ['header'])
-  refusal = scenario.refusal ?? refusal
-  mount()
-  click('Plan the trip')
-  click('Fix the header')
-  act(() => inStrip('Settle').focus())
-  fireEvent.click(inStrip('Settle'))
-  await waitFor(() => expect(settled).toHaveBeenCalledTimes(2))
-
-  if (!scenario.refusal) {
-    act(() => $sessions.set(chats.filter(row => row.id !== 'header')))
-  }
-
-  save()
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-  await waitFor(() => expect(document.activeElement).toBe(openButton(scenario.back)))
-  expect(picked()).toEqual([])
-})
-
-it.each(['its ⋯', 'a right click'])(
-  "Select in a row's menu, from %s, leaves the focus on that chat, from where the keyboard goes on picking",
-  async from => {
-    mount()
-
-    if (from === 'its ⋯') {
-      const more = within(rowOf('Plan the trip')).getByRole('button', { name: /actions: Plan the trip/ })
-      act(() => more.focus())
-      fireEvent.keyDown(more, { key: 'Enter' })
-    } else {
-      fireEvent.contextMenu(openButton('Plan the trip'))
-    }
-
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }))
-
-    // Its ⋯ is hidden while it is picked, and could not take the focus back.
-    await waitFor(() => expect(document.activeElement).toBe(openButton('Plan the trip')))
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
-    expect(document.activeElement).toBe(openButton('Fix the header'))
-    fireEvent.click(document.activeElement!, { detail: 0 })
-    expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
-    fireEvent.click(openButton('Fix the header'), { detail: 0 })
-    fireEvent.click(openButton('Fix the header'), { detail: 0, shiftKey: true })
-    expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
-
-    // An open menu takes Escape before the selection does.
-    fireEvent.contextMenu(openButton('Write the notes'))
-    fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-    expect(picked()).toEqual(['Plan the trip', 'Fix the header'])
-  }
-)
-
-// ── A project shared between agents ─────────────────────────────────────────────────────────────
-
-/** `Website` is one project in this computer's projects.db, shared by the default agent and scout. */
-function shareWebsite() {
-  const shared = { agents: ['default', 'scout'], backend: true, createdAt: 1, id: 'web', name: 'Website' }
-
-  $portalAgentProjects.set({
-    [defaultKey]: {
-      projects: [shared, { createdAt: 2, id: 'quiet', name: 'Quiet' }],
-      sessionProject: { header: 'web', notes: 'web' }
-    },
-    [scoutKey]: { projects: [shared], sessionProject: { old: 'web', research: 'web' } }
-  })
+  return (id: string, trouble: null | string = null) => act(async () => held.get(id)!.resolve(trouble))
 }
 
-it('a project shared between agents is one choice and one list: every agent’s chats, in every section', () => {
-  shareWebsite()
-  $pinnedSessionIds.set(['notes'])
-  shelve(done(chat('old', 'Old comparison', 60, { profile: 'scout' }), 900))
-  $settledShelfOpen.set(true)
+it('offers the Undo of the chat settled last, when an earlier one is answered after it', async () => {
+  const release = holdAnswers('trip')
   mount()
-  openFilter()
+  press('Settle: Plan the trip')
+  await waitFor(() => expect(patched).toHaveBeenCalledWith('trip', true))
+  press('Settle: Fix the header')
+  await screen.findByText('Settled “Fix the header”.')
 
-  expect(screen.getAllByRole('menuitemradio', { name: /Website/ })).toHaveLength(1)
-  fireEvent.click(pick('Website'))
-
-  expect(titlesIn(region('Pinned')!)).toEqual(['Write the notes'])
-  expect(titlesIn(list())).toEqual(['Fix the header', 'Compare engines'])
-  expect(titlesIn(region('Settled')!)).toEqual(['Old comparison'])
-  // One project: it names itself once in the header, and no row repeats it.
-  expect(region('Website')!.getAttribute('data-slot')).toBe('inbox-project-header')
-  expect(screen.queryByRole('button', { name: 'Show project: Website' })).toBeNull()
-
-  openFilter()
-  expect(pick('Website').getAttribute('aria-checked')).toBe('true')
-  fireEvent.click(pick('All projects'))
-  expect(titlesIn(list())).toHaveLength(3)
+  await release('trip')
+  await waitFor(() => expect(within(drawer()!).getByText('Plan the trip')).toBeTruthy())
+  press('Undo')
+  await waitFor(() => expect(patched.mock.calls.at(-1)).toEqual(['header', false]))
 })
 
-it('the label of a chat in a shared project shows the whole project, whichever agent the chat is with', async () => {
-  shareWebsite()
+it('says what went wrong with an earlier settle beside the Undo of the last one', async () => {
+  const release = holdAnswers('trip')
   mount()
-  const scout = screen.getByText('Compare engines').closest<HTMLElement>('.portal-session-item')!
-  fireEvent.click(within(scout).getByRole('button', { name: 'Show project: Website' }))
+  press('Settle: Plan the trip')
+  await waitFor(() => expect(patched).toHaveBeenCalledWith('trip', true))
+  press('Settle: Fix the header')
+  await screen.findByText('Settled “Fix the header”.')
 
-  expect(titlesIn(document)).toEqual(['Fix the header', 'Write the notes', 'Compare engines'])
-
-  // A search stays in the project, and looks through each of its agents' chats.
-  searchFor('e')
-  await waitFor(() =>
-    expect(new Set(searches.map(params => params.get('profile')))).toEqual(new Set(['default', 'scout']))
-  )
-  expect(titlesIn(list())).toEqual(['Fix the header', 'Write the notes', 'Compare engines'])
+  await release('trip', '409: {"detail":"session_busy"}')
+  expect(await screen.findByText(/still running or waiting/)).toBeTruthy()
+  press('Undo')
+  await waitFor(() => expect(patched.mock.calls.at(-1)).toEqual(['header', false]))
 })
 
-// ── Gateways older than settling ────────────────────────────────────────────────────────────────
-
-/** A chat as a gateway older than settling lists it: with no `settled_at` on the row. */
-const fromOldGateway = ({ settled_at: _unlisted, ...row }: ReturnType<typeof chat>) => row as ReturnType<typeof chat>
-
-it('offers no Settle and no picking for the chats of a gateway that cannot settle, and keeps both for one that can', async () => {
-  $sessions.set([...chats.slice(0, 3), fromOldGateway(chats[3]), chat('later', 'Old plan', 50)])
+it('keeps the Undo of a chat settled while an earlier Undo was under way', async () => {
   mount()
+  press('Settle: Plan the trip')
+  await screen.findByText('Settled “Plan the trip”.')
+  const release = holdAnswers('trip')
+  press('Undo')
+  await waitFor(() => expect(patched.mock.calls.at(-1)).toEqual(['trip', false]))
+  // The notice has left the screen, its way out included.
+  await waitFor(() => expect(screen.queryByRole('button', { hidden: true, name: 'Undo' })).toBeNull())
+  press('Settle: Fix the header')
+  await screen.findByText('Settled “Fix the header”.')
 
-  expect(screen.getByRole('button', { name: 'Settle: Plan the trip' })).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Settle: Compare engines' })).toBeNull()
-
-  // A range across that chat takes the ones that can be settled, and Settle acts on those alone.
-  click('Plan the trip')
-  click('Old plan', { shiftKey: true })
-  expect(picked()).toEqual(['Plan the trip', 'Fix the header', 'Write the notes', 'Old plan'])
-  fireEvent.click(within(bar()!).getByRole('button', { name: 'Settle' }))
-  await waitFor(() => expect(settledCalls(true)).toEqual(['header', 'later', 'notes', 'trip']))
-
-  // The shortcut has nothing to act on there, so the chord is left to whatever else has it.
-  act(() => openButton('Compare engines').focus())
-  expect(runInboxShortcut('settle')).toBe(false)
-
-  fireEvent.contextMenu(openButton('Compare engines'))
-  const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent)
-  expect(items.filter(label => label === 'Settle' || label === 'Select')).toEqual([])
-})
-
-it('the chats of a gateway that cannot settle keep their own clicks: Cmd opens one, a plain one lets the selection go too', () => {
-  $sessions.set([...chats.slice(0, 3), fromOldGateway(chats[3])])
-  mount()
-  click('Plan the trip')
-
-  const opened = currentUserSessionOpen()
-  click('Compare engines')
-  expect([currentUserSessionOpen() - opened, $sessionTiles.get()]).toEqual([1, []])
-  expect(picked()).toEqual(['Plan the trip'])
-
-  click('Compare engines', {})
-  expect(onResumeSession).toHaveBeenCalledWith('research', expect.objectContaining({ id: 'research' }))
-  expect(picked()).toEqual([])
-})
-
-it('a chat two owners list under one id is not picked, by click or by range', () => {
-  $sessions.set([
-    chats[0],
-    chat('twin', 'Twin here', 90),
-    chat('twin', 'Twin there', 80, { connection_id: 'studio' }),
-    chat('later', 'Old plan', 50)
-  ])
-  mount()
-
-  click('Twin here')
-  expect(picked()).toEqual([])
-  click('Plan the trip')
-  click('Old plan', { shiftKey: true })
-  expect(titlesIn(list())).toEqual(['Plan the trip', 'Twin here', 'Twin there', 'Old plan'])
-  expect(picked()).toEqual(['Plan the trip', 'Old plan'])
-})
-
-it('a chat whose twin is on the shelf is not settled, reopened or picked: its id alone does not say which is meant', () => {
-  $sessions.set([chats[0], chat('twin', 'Twin here', 90), chat('later', 'Old plan', 50)])
-  shelve(done(chat('twin', 'Twin there', 80, { connection_id: 'studio' }), 900))
-  $settledShelfOpen.set(true)
-  mount()
-  expect(screen.queryByRole('button', { name: /^(Settle|Reopen): Twin/ })).toBeNull()
-
-  for (const title of ['Twin here', 'Twin there']) {
-    act(() => openButton(title).focus())
-    expect(runInboxShortcut('settle')).toBe(false)
-  }
-
-  click('Plan the trip')
-  click('Old plan', { shiftKey: true })
-  expect(picked()).toEqual(['Plan the trip', 'Old plan'])
-  expect(settled).not.toHaveBeenCalled()
-})
-
-it('the turn of one agent is not another agent’s chat of the same id running', () => {
-  $sessions.set([
-    chat('twin', 'Twin here', 90),
-    chat('twin', 'Twin at studio', 80, { connection_id: 'studio', profile: 'scout' })
-  ])
-  mount()
-  act(() => recordSessionEventScope({ connectionId: 'studio', profile: 'scout', session_id: 'rt-twin' }))
-  run('twin', { busy: true })
-
-  expect(titlesIn(region('Working')!)).toEqual(['Twin at studio'])
-  expect(titlesIn(list())).toEqual(['Twin here'])
-  expect(rowOf('Twin at studio').querySelector('[data-working]')).toBeTruthy()
-  expect(rowOf('Twin here').querySelector('[data-working]')).toBeNull()
-})
-
-it('a chat that a lost connection holds in Working is neither settled nor picked until its gateway has answered', async () => {
-  vi.useFakeTimers()
-  mount()
-  run('trip', { busy: true })
-  act(() => reconcileBusyStatesOnReconnect())
-  expect(titlesIn(region('Working')!)).toEqual(['Plan the trip'])
-
-  expect(screen.getByRole('button', { name: 'Settle: Plan the trip, Still running' })).toBeTruthy()
-  click('Plan the trip')
-  expect(picked()).toEqual([])
-
-  act(() => openButton('Plan the trip').focus())
-  act(() => void expect(runInboxShortcut('settle')).toBe(true))
-  await act(() => vi.advanceTimersByTimeAsync(0))
-  expect($notifications.get().map(({ message }) => message)).toEqual([
-    '“Plan the trip” is still running or waiting for you.'
-  ])
-  expect(settled).not.toHaveBeenCalled()
-})
-
-it('the settle shortcut leaves an archived chat alone, as its own row does', async () => {
-  // The second was settled before it was archived. It is on no shelf to be reopened from.
-  history.default = [found(1, { archived: true }), found(2, { archived: true, settled_at: 900 })]
-  mount()
-  searchFor('comet')
-  await waitFor(() => expect(screen.getByText('Comet 2')).toBeTruthy())
-
-  for (const title of ['Comet 1', 'Comet 2']) {
-    act(() => openButton(title).focus())
-    expect(runInboxShortcut('settle')).toBe(false)
-  }
-
-  expect(settled).not.toHaveBeenCalled()
-})
-
-it('an archived chat a search found is not picked, as its own row has no Settle, and a click meant to pick does nothing to it', async () => {
-  history.default = [found(1), found(2, { archived: true })]
-  mount()
-  searchFor('comet')
-  await waitFor(() => expect(screen.getByText('Comet 2')).toBeTruthy())
-
-  click('Comet 2')
-  expect(picked()).toEqual([])
-  click('Comet 1')
-  click('Comet 2', { shiftKey: true })
-  expect(picked()).toEqual(['Comet 1'])
-  expect($pinnedSessionIds.get()).toEqual([])
-  expect($sessionTiles.get()).toEqual([])
-
-  fireEvent.contextMenu(openButton('Comet 2'))
-  const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent)
-  expect(items.filter(label => label === 'Settle' || label === 'Select')).toEqual([])
-})
-
-it('with no gateway that can settle, a shelf is looked for once and the settle shortcuts are not on offer', async () => {
-  vi.useFakeTimers()
-  $sessions.set(chats.map(fromOldGateway))
-  $gatewayState.set('open')
-  mount()
-  await act(() => vi.advanceTimersByTimeAsync(1_000))
-  act(() => $sessions.set(chats.slice(1).map(fromOldGateway)))
-  await act(() => vi.advanceTimersByTimeAsync(30_000))
-
-  expect(shelfReads).toBe(1)
-  expect(region('Settled')).toBeNull()
-  expect(allKeybindActions().filter(action => action.id.endsWith('ettle'))).toEqual([])
-
-  // One agent's gateway can: its chats are read, and the shortcuts are back.
-  act(() => $sessions.set([...chats.slice(0, 3), fromOldGateway(chats[3])]))
-  await act(() => vi.advanceTimersByTimeAsync(1_000))
-  expect(shelfReads).toBe(2)
-  expect(allKeybindActions().filter(action => action.id.endsWith('ettle'))).toHaveLength(2)
-})
-
-it('the settle shortcut acts on the picked chats, else on the focused row, and its undo takes back the last settle', async () => {
-  mount()
-  // Nothing picked and no row focused: the chord is not the Inbox's to take.
-  expect(runInboxShortcut('settle')).toBe(false)
-
-  act(() => openButton('Plan the trip').focus())
-  act(() => void expect(runInboxShortcut('settle')).toBe(true))
-  await waitFor(() => expect(settledCalls(true)).toEqual(['trip']))
-  // The row is gone: the keyboard goes on from the chat that took its place.
-  await waitFor(() => expect(document.activeElement).toBe(openButton('Fix the header')))
-
-  click('Fix the header')
-  click('Write the notes')
-  act(() => void expect(runInboxShortcut('settle')).toBe(true))
-  await waitFor(() => expect(settledCalls(true)).toEqual(['header', 'notes', 'trip']))
-
-  await waitFor(() => expect($notifications.get().map(({ message }) => message)).toEqual(['Settled 2 chats.']))
-  act(() => void expect(runInboxShortcut('undoSettle')).toBe(true))
-  await waitFor(() => expect(settledCalls(false)).toEqual(['header', 'notes']))
-  expect(runInboxShortcut('undoSettle')).toBe(false)
-})
-
-it('with nothing picked the settle shortcut goes by the focused row’s own rules: a pinned chat settles, a running one says why not', async () => {
-  $pinnedSessionIds.set(['trip'])
-  mount()
-  run('header', { busy: true })
-
-  act(() => openButton('Plan the trip').focus())
-  act(() => void expect(runInboxShortcut('settle')).toBe(true))
-  await waitFor(() => expect(settledCalls(true)).toEqual(['trip']))
-  await waitFor(() => expect($notifications.get()).toHaveLength(1))
-
-  act(() => openButton('Fix the header').focus())
-  act(() => void expect(runInboxShortcut('settle')).toBe(true))
-  await waitFor(() => expect($notifications.get()).toHaveLength(2))
-  expect($notifications.get()[0].message).toBe('“Fix the header” is still running or waiting for you.')
-  expect(settledCalls(true)).toEqual(['trip'])
-})
-
-it('the shortcuts stand down while a menu is open, and with no Inbox on screen', async () => {
-  const { unmount } = mount()
-  act(() => openButton('Plan the trip').focus())
-  fireEvent.contextMenu(openButton('Plan the trip'))
-  await screen.findByRole('menuitem', { name: 'Select' })
-
-  expect(runInboxShortcut('settle')).toBe(false)
-  expect(runInboxShortcut('undoSettle')).toBe(false)
-  expect(settled).not.toHaveBeenCalled()
-
-  unmount()
-  expect(runInboxShortcut('settle')).toBe(false)
-  expect(runInboxShortcut('undoSettle')).toBe(false)
-})
-
-const BLUE = 'rgb(20, 90, 200)'
-const GREEN = 'rgb(30, 150, 60)'
-const RED = 'rgb(200, 40, 40)'
-
-/** What the last start knew of each agent's projects, colors included. `$projects`, which the active agent's
- *  project screens load, is still empty. */
-const colorProjects = () =>
-  $portalAgentProjects.set({
-    [defaultKey]: {
-      projects: [{ color: BLUE, createdAt: 1, id: 'web', name: 'Website' }],
-      sessionProject: { header: 'web', notes: 'web', old: 'web' }
-    },
-    [scoutKey]: {
-      projects: [{ color: GREEN, createdAt: 1, id: 'lab', name: 'Lab' }],
-      sessionProject: { research: 'lab' }
-    }
-  })
-
-/** The color of the dot before a chat's title: null with none, or with the chat's status in its place. */
-const dotColor = (title: string) =>
-  screen
-    .getByText(title)
-    .closest('.portal-session-item')!
-    .querySelector<HTMLElement>('.portal-row-mark[data-state="idle"] > span > span')?.style.backgroundColor ?? null
-
-it('a chat shows its project’s color from the first paint, whichever agent it is with, pinned, resting or settled', () => {
-  colorProjects()
-  $pinnedSessionIds.set(['notes'])
-  shelve(done(chat('old', 'Old fix', 60), 900))
-  $settledShelfOpen.set(true)
-  mount()
-
-  expect(titlesIn(region('Pinned')!)).toEqual(['Write the notes'])
-  expect(dotColor('Write the notes')).toBe(BLUE)
-  expect(dotColor('Fix the header')).toBe(BLUE)
-  expect(dotColor('Compare engines')).toBe(GREEN)
-  expect(titlesIn(region('Settled')!)).toEqual(['Old fix'])
-  expect(dotColor('Old fix')).toBe(BLUE)
-  expect(dotColor('Plan the trip')).toBeNull()
-})
-
-it('a color picked for one chat wins over its project’s, and clearing it brings that back', () => {
-  colorProjects()
-  setSessionColorOverride('research', RED)
-  mount()
-  expect(dotColor('Compare engines')).toBe(RED)
-
-  act(() => setSessionColorOverride('research', null))
-  expect(dotColor('Compare engines')).toBe(GREEN)
-})
-
-it('a chat that waits or runs keeps its status mark, and has its project’s color as soon as that rests', () => {
-  colorProjects()
-  const sent = { message_count: 2, project_id: 'web' }
-  $sessions.set([chat('asks', 'Pick a font', 300, sent), chat('runs', 'Build the page', 200, sent)])
-  mount()
-  run('asks', { needsInput: true })
-  run('runs', { busy: true })
-  expect(titlesIn(region('Needs input')!)).toEqual(['Pick a font'])
-  expect(titlesIn(region('Working')!)).toEqual(['Build the page'])
-  expect([dotColor('Pick a font'), dotColor('Build the page')]).toEqual([null, null])
-
-  run('asks', {})
-  expect(dotColor('Pick a font')).toBe(BLUE)
-
-  // A reconnect holds the chat in Working, with no status to show until the backend has answered for it.
-  act(() => reconcileBusyStatesOnReconnect())
-  expect(titlesIn(region('Working')!)).toEqual(['Build the page'])
-  expect(dotColor('Build the page')).toBe(BLUE)
-})
-
-it('a chat a search finds shows its project’s color too, whichever agent it is with', async () => {
-  history.default = [found(0, { project_id: 'web' })]
-  history.scout = [found(1, { profile: 'scout', project_id: 'lab' })]
-  colorProjects()
-  mount()
-  searchFor('comet')
-
-  await waitFor(() => expect(screen.getByText('Comet 1')).toBeTruthy())
-  expect(dotColor('Comet 0')).toBe(BLUE)
-  expect(dotColor('Comet 1')).toBe(GREEN)
-})
-
-it('another agent’s project in the same folder lends a chat no color: the row names no project', () => {
-  // The active agent's projects, loaded. Folders match on this machine whichever agent works in them.
-  $projects.set([{ color: BLUE, folders: [{ path: '/www/app' }], id: 'app' }] as typeof $projects.value)
-  $sessions.set([chat('logs', 'Read the logs', 100, { cwd: '/www/app', profile: 'scout' })])
-  mount()
-
-  expect(dotColor('Read the logs')).toBeNull()
+  await release('trip', '409: {"detail":"session_busy"}')
+  expect(await screen.findByText(/still running or waiting/)).toBeTruthy()
+  press('Undo')
+  await waitFor(() => expect(patched.mock.calls.at(-1)).toEqual(['header', false]))
 })

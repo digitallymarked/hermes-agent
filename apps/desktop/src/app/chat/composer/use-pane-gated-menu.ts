@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
-import { yieldComposerFocus } from './focus'
 import { useComposerVisible } from './visibility'
 
 /**
@@ -40,15 +39,5 @@ export function usePaneGatedMenu() {
     })
   }, [])
 
-  const isOpen = open && paneVisible
-
-  // The menu has the keyboard now. The editor's focus retries from before that are out of date, and would close a menu
-  // that does not trap the focus.
-  useLayoutEffect(() => {
-    if (isOpen) {
-      yieldComposerFocus(null)
-    }
-  }, [isOpen])
-
-  return { open: isOpen, paneVisible, setOpen }
+  return { open: open && paneVisible, paneVisible, setOpen }
 }

@@ -18,7 +18,6 @@
 import { closeTarget, openedFrom, type TabOpener } from '@/lib/tab-opener'
 
 import { findGroup, groupLeafIds, type GroupNode, type LayoutNode, setActivePane } from './model'
-import { untabbedPanes } from './pane-handlers'
 
 const openers = new Map<string, TabOpener>()
 /** Per zone: the pane most recently added behind its active tab, not fronted yet. */
@@ -117,9 +116,7 @@ export function followTabOpeners(
     pendingOpens.delete(groupId)
 
     if (!after.panes.includes(before.active)) {
-      // A neighbour that no tab shows stays under the workspace.
-      const neighbour = untabbedPanes(after, 'workspace').includes(after.active) ? 'workspace' : after.active
-      const target = closeTarget(relation, before.active, shownPanes(after), neighbour)
+      const target = closeTarget(relation, before.active, shownPanes(after), after.active)
 
       if (target !== after.active) {
         out = setActivePane(out, groupId, target)

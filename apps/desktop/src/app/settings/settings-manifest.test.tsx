@@ -122,9 +122,6 @@ describe('the redesign’s settings in search', () => {
       SETTING_IDS.appearance.readingWidth
     )
     expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.artwork)
-    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(
-      SETTING_IDS.appearance.inboxSidebar
-    )
   })
 })
 
@@ -163,13 +160,6 @@ describe('the redesign’s deep-link anchors', () => {
 
     expect(row).not.toBeNull()
     expect(row?.textContent).toContain(appearanceOverviewCopy('en').artwork)
-  })
-
-  it('anchors the one-list switch on the overview row its search hit opens', () => {
-    expect(matchedIds('inbox')).toContain(SETTING_IDS.appearance.inboxSidebar)
-    renderPage('general', '/settings?tab=config:appearance&page=general&setting=appearance.inbox-sidebar')
-
-    expect(byId(SETTING_IDS.appearance.inboxSidebar)?.textContent).toContain('One list of chats')
   })
 
   it('anchors composer autopredict on classic’s chat-display page', () => {

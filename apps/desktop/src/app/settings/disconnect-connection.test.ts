@@ -2,9 +2,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $terminals } from '@/app/right-sidebar/terminal/terminals'
-import { rotateFreshDraftKey } from '@/store/composer'
-import { agentChosenFor, chooseDraftAgent } from '@/store/draft-agent'
-import type * as GatewayStore from '@/store/gateway'
 import {
   $freshSessionRequest,
   $newChatConnectionId,
@@ -39,10 +36,6 @@ vi.mock('@/store/connections', () => ({
   selectConnection,
   setConnectionsRegistry
 }))
-
-const { ensureGatewayForAgent } = vi.hoisted(() => ({ ensureGatewayForAgent: vi.fn(async () => true) }))
-
-vi.mock('@/store/gateway', async original => ({ ...(await original<typeof GatewayStore>()), ensureGatewayForAgent }))
 
 describe('disconnectSavedConnection', () => {
   afterEach(() => {
@@ -118,26 +111,6 @@ describe('disconnectSavedConnection', () => {
     expect(selectConnection).toHaveBeenCalledExactlyOnceWith('local', { preserveRoute: true })
     expect($newChatRoute.get()).toBeNull()
     expect($newChatConnectionId.get()).toBeNull()
-  })
-
-  it('moves only the window where an agent there was chosen for the new chat in main, which stays as it is', async () => {
-    const registry = {
-      connections: [{ id: 'local', kind: 'local', label: 'This device' }],
-      primary: 'local',
-      version: 2
-    }
-    const remove = vi.fn().mockResolvedValue({ ok: true, registry })
-    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { connections: { remove } } })
-    chooseDraftAgent({ connectionId: 'conn-a', profile: 'work' })
-    const startedOver = $freshSessionRequest.get()
-
-    await disconnectSavedConnection('conn-a', { activeConnectionId: 'conn-a' })
-
-    expect(ensureGatewayForAgent).toHaveBeenCalledExactlyOnceWith('local', 'default')
-    expect(selectConnection).not.toHaveBeenCalled()
-    expect($freshSessionRequest.get()).toBe(startedOver)
-    expect(agentChosenFor(null)).toEqual({ connectionId: 'conn-a', profile: 'work' })
-    rotateFreshDraftKey()
   })
 
   it('never opens This device on Light, which has none', async () => {

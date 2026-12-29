@@ -54,7 +54,6 @@ import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
 import { ChatHeader } from './chat-header'
-import { ChatOnScreen } from './chat-on-screen'
 import {
   composerAcceptsDrops,
   composerShowsEmpty,
@@ -72,7 +71,7 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
-import { useChatConnectionStatus, useStatusWithoutAgent } from './connection-status'
+import { useChatConnectionStatus } from './connection-status'
 import { whenWritable, writableActions } from './free-tier-composer'
 import { useFreeTierChatSurface } from './free-tier-surface'
 import { useHistoryWindow } from './history-window'
@@ -511,12 +510,9 @@ function ClassicComposerHeartField() {
 // useCallback at the call sites) memo() lets the whole chat shell skip those.
 export const ChatView = memo(function ChatView(props: ChatViewProps) {
   const composerSurfaceId = useId()
-  const { pathname } = useLocation()
-  const view = useSessionView()
 
   return (
     <ComposerSurfaceProvider value={composerSurfaceId}>
-      <ChatOnScreen pathname={view.kind === 'primary' ? pathname : undefined} view={view} />
       <ChatViewContent {...props} />
     </ComposerSurfaceProvider>
   )
@@ -690,11 +686,11 @@ const ChatViewContent = memo(function ChatViewContent({
   const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
   const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
   const awaitingBinding = awaitingRuntime(resumePending, isRoutedSessionView, routeSessionMismatch, messagesEmpty, activeSessionId)
-  const connection = useStatusWithoutAgent(useChatConnectionStatus({
+  const connection = useChatConnectionStatus({
     connectionId: composerScope.connectionId, hasPaintedTranscript: !messagesEmpty, isPrimary, onRetryResume,
     ownerConnectionId, ownerRoute: routeOwner, profile: composerScope.profile,
     resumeError, resumeId: routedSessionId, resumePending: awaitingBinding
-  }), routedSessionId)
+  })
 
   const routedHasHistory = sessionHasHistory(sessions, routedSessionId)
 

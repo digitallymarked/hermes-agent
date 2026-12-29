@@ -9,7 +9,6 @@ import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { DesktopProfileRoute } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { clearSessionDraft, freshDraftScope } from '@/store/composer'
 import { $defaultProfileRoute, setDefaultProfile } from '@/store/default-profile'
 import { requestGatewayForAgent } from '@/store/gateway'
@@ -150,8 +149,6 @@ function reset() {
 
 beforeEach(async () => {
   reset()
-  // The Inbox has no tabs: open-session-inbox.test.tsx.
-  setInboxSidebar(false)
   tree.declareDefaultTree(model.group(['workspace'], { active: 'workspace', id: 'main' }))
   $activeGatewayProfile.set('old-profile')
   $projectScope.set(ALL_PROJECTS)
@@ -166,7 +163,6 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   reset()
-  $inboxSidebarChoice.set(null)
   vi.clearAllMocks()
 })
 

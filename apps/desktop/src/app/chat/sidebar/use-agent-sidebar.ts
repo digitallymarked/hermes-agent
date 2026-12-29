@@ -8,6 +8,7 @@ import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/sess
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
   $sessionsLimit,
@@ -35,12 +36,13 @@ import {
   $sessions,
   $sessionsLoadError,
   $sessionsLoading,
+  sessionOwnerRouteFromRow,
   sessionPinId
 } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
-import { settledKey } from '@/store/session-settled'
+import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { markSessionUnread } from '@/store/session-unread-remote'
 import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
@@ -57,13 +59,12 @@ import {
 } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
-import { ambiguousSessionIds, oneRowPerChat, simplifiedPins } from './simplified-session-model'
-import { useGatewayCopies } from './use-gateway-copies'
+import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
-import { type SearchPaging, useSimplifiedSessionSearch } from './use-simplified-session-search'
+import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
 import type { ChatSidebar } from './index'
 
@@ -76,26 +77,10 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
     : row
 }
 
-/** What the Inbox asks of these lists (inbox/use-inbox-sidebar.ts); the sidebar by agent asks for none of it. */
-interface InboxLists {
-  /** One row for each chat among these (`oneRowPerChat`): a list by agent has each under its own agent. */
-  onePerChat: (rows: readonly SessionInfo[]) => SessionInfo[]
-  /** The chats of a project's own page, which can be older than the lists'. */
-  projectRows?: readonly SessionInfo[]
-  searchPaging: SearchPaging
-  /** The chats on the Settled shelf, which the lists of open ones leave out. */
-  settled: readonly SessionInfo[]
-  /** The same by `settledKey`. */
-  settledKeys: ReadonlySet<string>
-}
-
-const NO_ROWS: readonly SessionInfo[] = []
-const everyRow = (rows: readonly SessionInfo[]): SessionInfo[] => [...rows]
-
 /** Session ownership and writes for the normal agent sidebar. */
 const NO_DOT_STATES: Readonly<Record<string, SessionDotState>> = Object.freeze({})
 
-export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox?: InboxLists) {
+export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
   // The twin guard and the merged search rows read the ambient owner at render; subscribing
@@ -163,6 +148,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
   const expanded = useStore($sidebarAgentExpanded)
   const hiddenAgents = useStore($hiddenSidebarAgents)
   const connectionsRegistry = useStore($connectionsRegistry)
+  const fleetRoster = useStore($fleetRoster)
+  // The open tiles and the main chat decide which copy of a pinned chat the click guard accepts.
+  const sessionTiles = useStore($sessionTiles)
 
   const setExpanded = (value: SetStateAction<Record<string, boolean>>) => {
     $sidebarAgentExpanded.set(typeof value === 'function' ? value($sidebarAgentExpanded.get()) : value)
@@ -247,24 +235,14 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
     pinWrites.rows
   ])
 
-  const { onePerChat = everyRow, projectRows, settled = NO_ROWS, settledKeys } = inbox ?? {}
-  // The shelf is weighed with the open chats: of one listed twice, only the copy that was settled or reopened here
-  // says so at once.
-  const openChats = useCallback(
-    (rows: readonly SessionInfo[]) =>
-      onePerChat([...rows, ...settled]).filter(row => !row.archived && !settledKeys?.has(settledKey(row))),
-    [onePerChat, settled, settledKeys]
-  )
-  const all = useMemo(() => openChats(allCandidates), [allCandidates, openChats])
+  const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
 
   const archivedCandidates = useMemo(
     () =>
-      onePerChat(
-        archivedSessions
-          .filter(row => !row.hidden && row.archived && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
-          .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
-      ),
-    [archivedSessions, onePerChat, removed]
+      archivedSessions
+        .filter(row => !row.hidden && row.archived && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
+        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
+    [archivedSessions, removed]
   )
 
   const matches = useCallback(
@@ -275,18 +253,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
     [trimmedQuery]
   )
 
-  const search = useSimplifiedSessionSearch(trimmedQuery, inbox?.searchPaging)
-  // With the rest from here on, so that they pass the same filters as every other open chat.
-  const open = useMemo(
-    () =>
-      projectRows?.length ? openChats([...allCandidates, ...projectRows]).sort(byChatActivity(turnActivity)) : all,
-    [all, allCandidates, openChats, projectRows, turnActivity]
-  )
-  const restingPool = showArchived ? archivedCandidates : open
+  const search = useSimplifiedSessionSearch(trimmedQuery)
+  const restingPool = showArchived ? archivedCandidates : all
   const searchRows = useMemo(
     () =>
       isSearching
-        ? onePerChat([
+        ? [
             ...new Map(
               [
                 ...search.rows,
@@ -295,7 +267,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
                   .map(row => withReportedActivity(row, search.reportedActivity))
               ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
             ).values()
-          ])
+          ]
         : restingPool,
     [
       allCandidates,
@@ -303,7 +275,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
       archivedCandidates,
       isSearching,
       matches,
-      onePerChat,
       restingPool,
       search.reportedActivity,
       search.rows,
@@ -401,29 +372,25 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
     onArchiveSession: props.onArchiveSession,
     onBranchSession: props.onBranchSession,
     ambiguousIds,
-    onUpdate: updateRow
+    onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
+      void updateRow(row, field, value)
+    }
   }
 
-  /** Whether it was saved. */
-  async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean): Promise<boolean> {
-    let saved = false
-
+  async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
     try {
       if (field === 'pinned') {
         await pinWrites.setPinned(row, value)
 
-        return true
+        return
       }
 
       await markSessionUnread(row, value)
-      saved = true
       search.saveUnread(row, value)
       await props.onRetrySessions()
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
     }
-
-    return saved
   }
 
   async function loadMore() {
@@ -503,13 +470,49 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, inbox
     [agents, expanded, fullConnections, hiddenAgents, hideMessaging, messagingPages, showArchived, truncated]
   )
 
-  const gateway = useGatewayCopies(selectedPinnedId)
+  // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
+  // the registry recorded. Two connections to one gateway share it. A connection is unusable while
+  // unreachable or signed out: it may list the chat but cannot open it.
+  const gateway = useMemo(() => {
+    const ids = new Map<string, string>()
+    const unusable = new Set<string>()
+
+    for (const connection of connectionsRegistry?.connections ?? []) {
+      if (connection.installId) {
+        ids.set(connection.id, connection.installId)
+      }
+    }
+
+    for (const source of fleetRoster?.sources ?? []) {
+      if (source.installId) {
+        ids.set(source.connectionId, source.installId)
+      }
+
+      if (!source.reachable || source.needsSignIn) {
+        unusable.add(source.connectionId)
+      }
+    }
+
+    // Only an open chat (a tile or the main chat) is held to one route.
+    const open = new Set(sessionTiles.map(tile => tile.storedSessionId))
+
+    if (selectedPinnedId) {
+      open.add(selectedPinnedId)
+    }
+
+    return {
+      installIdOf: (connectionId: string) => ids.get(connectionId),
+      // The click's own guard (simplified-session-list.tsx), so the kept copy is one it accepts.
+      openable: (row: SessionInfo) => !open.has(row.id) || sessionOwnerOpenable(row.id, sessionOwnerRouteFromRow(row)),
+      unusable
+    }
+  }, [connectionsRegistry, fleetRoster, selectedPinnedId, sessionTiles])
 
   // Hidden agents drop out before the copies collapse, so a chat whose kept copy would sit under a
   // hidden agent still shows through its visible one.
   const pinned = useMemo(
     () =>
-      oneRowPerChat(
+      onePinnedRowPerChat(
         pinnedBase.filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner)))),
         gateway,
         owner

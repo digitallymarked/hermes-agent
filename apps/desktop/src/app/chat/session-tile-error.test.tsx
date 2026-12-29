@@ -6,7 +6,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { resolveTranslations } from '@/i18n'
 import { I18nProvider } from '@/i18n/context'
 import { $gatewayState } from '@/store/session'
-import { $shownChat } from '@/store/session-focus'
 import {
   $sessionTiles,
   type SessionTileDelegate,
@@ -14,7 +13,6 @@ import {
   setSessionTileDelegate
 } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
-import { showProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 
 import { SessionTilePane } from './session-tile'
 
@@ -64,11 +62,4 @@ it('reads a failed tile in fixed English in classic, and wholly in the app langu
   expect(screen.getByText(de.desktop.sessionOpenFailed)).toBeTruthy()
   expect(screen.getByRole('button', { name: de.common.retry })).toBeTruthy()
   expect(de.common.retry).not.toBe('Retry')
-})
-
-it('is still the chat of its pane where it failed over an earlier transcript, with nothing to read', () => {
-  $sessionTiles.set([{ storedSessionId: 'broken', error: 'boom' }])
-  showProvisionalTileMessages('broken', [{ id: 'm1', parts: [], role: 'user' }])
-  render(<SessionTilePane storedSessionId="broken" />)
-  expect($shownChat.get()).toEqual({ id: 'broken', readable: false })
 })

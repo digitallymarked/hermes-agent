@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
@@ -24,7 +24,6 @@ import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import { $simpleChatChipHosts } from '@/lib/simple-chat-chip-host'
-import { setInboxSidebar } from '@/store/chat-inbox'
 import { setInterfaceMode } from '@/store/interface-mode'
 import {
   $sidebarOpen,
@@ -50,9 +49,6 @@ import { $portalConversationZones, classifyPortalZone, isPortalZoneStripless } f
 
 // The contrib controller installs this at boot; TreeGroup alone draws only the shared strip.
 beforeAll(() => provideZoneHeader(usePortalZoneHeader))
-
-// The chat bar and its tabs go with the sidebar by agent; the tests of the Inbox's header turn it on.
-beforeEach(() => setInboxSidebar(false))
 
 const panes = () => {
   const disposers = [
@@ -1379,63 +1375,6 @@ it('recomputes the conversation zones when a persisted pane registers late, with
     expect($portalConversationZones.get().count).toBe(1)
   } finally {
     $layoutTree.set(null)
-    dispose()
-  }
-})
-
-it('Inbox: a stacked chat column draws no tabs and keeps the chats, side panel and View controls', () => {
-  const dispose = panes()
-  const disposeTile = registry.register({
-    area: 'panes',
-    data: { placement: 'main' },
-    id: 'session-tile:x',
-    render: () => null,
-    title: 'Side chat'
-  })
-  $shellChoice.set(true)
-  setInboxSidebar(true)
-
-  try {
-    const { container } = renderZone(group(['workspace', 'session-tile:x'], { active: 'workspace', id: 'main' }))
-
-    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
-    expect(screen.queryByRole('tab')).toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-chats-toggle"]')).not.toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
-    expect(screen.getByRole('button', { name: 'View' })).toBeTruthy()
-
-    // On a phone the list is a sheet, and the menu here is the way to it.
-    act(() => $widthClass.set('compact'))
-    expect(container.querySelector('[data-slot="compact-nav-toggle"]')).not.toBeNull()
-  } finally {
-    disposeTile()
-    dispose()
-  }
-})
-
-it('Inbox: a chat pane beside a full page keeps its title and close button', () => {
-  const dispose = panes()
-  const disposeTile = registry.register({
-    area: 'panes',
-    data: { placement: 'main' },
-    id: 'session-tile:x',
-    render: () => null,
-    title: 'Side chat'
-  })
-  const chat = group(['session-tile:x'], { active: 'session-tile:x', id: 'grp-chat' })
-  $shellChoice.set(true)
-  setInboxSidebar(true)
-  $workspaceIsPage.set(true)
-  $layoutTree.set(split('row', [group(['workspace'], { active: 'workspace', id: 'grp-main' }), chat], [1, 1], 'root'))
-
-  try {
-    const { container } = renderZone(chat)
-
-    expect(screen.getByRole('tab', { name: /Side chat/ })).toBeTruthy()
-    expect(container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
-  } finally {
-    $layoutTree.set(null)
-    disposeTile()
     dispose()
   }
 })

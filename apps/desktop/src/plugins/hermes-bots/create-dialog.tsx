@@ -1485,8 +1485,6 @@ export function GroupDialog({ bot, onClose, onCreated }: GroupDialogProps) {
 
 interface CreateGroupChatDialogProps {
   onClose: () => void
-  /** Create was pressed: its gateway has yet to make the group chat. */
-  onCreate?: () => void
   onCreated?: (group: string, origin: CanonicalGroupOrigin) => void
   open: boolean
   roster: RosterRow[]
@@ -1561,7 +1559,7 @@ function GroupPickerUnseated({
       <ul className="grid gap-0.5">
         {bots.map(bot => (
           <li key={botRosterKey(bot)}>
-            <span className="text-(--ui-text-secondary)">{displayName(bot, botRosterMeta(bot, allMeta), true)}</span>
+            <span className="text-(--ui-text-secondary)">{displayName(bot, botRosterMeta(bot, allMeta))}</span>
             {' — '}
             {botOnConnection(bot, connectionId) ? b.group.unseatableHere : b.crossGateway.peerRouteMissing}
           </li>
@@ -1634,7 +1632,7 @@ function GroupPickedRow({
         >
           <Tip label={b.group.removeFromSelection}>
             <RowButton onClick={() => onRemove(bot)}>
-              {displayName(bot, botRosterMeta(bot, allMeta), portal)}
+              {displayName(bot, botRosterMeta(bot, allMeta))}
               <Codicon className="text-[0.6rem]" name="close" />
             </RowButton>
           </Tip>
@@ -1660,31 +1658,14 @@ function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId
   return { machines, machineName, scope, inScope }
 }
 
-/** The bots in the order that the open dialog found them in: the roster goes by who was active last, anew every few
- *  seconds, and its rows would trade places under the pointer. */
-function useSteadyRoster(roster: RosterRow[], open: boolean): RosterRow[] {
-  const [order, setOrder] = useState<string[]>([])
-  const place = (bot: RosterRow) => order.indexOf(botRosterKey(bot))
-  const added = open ? roster.filter(bot => place(bot) < 0) : []
-
-  if (added.length) {
-    setOrder([...order, ...added.map(botRosterKey)])
-  } else if (!open && order.length) {
-    setOrder([])
-  }
-
-  return [...roster].sort((a, b) => place(a) - place(b))
-}
-
 /** Discord-style group chat creation: pick 2+ routable bots via checkboxes
  *  (with search), name the group, create. Every group chat is created on and run
  *  by this connection's gateway, which keeps it running with Desktop closed; bots
  *  on other computers are seated through their own gateways. When that is not
  *  possible the dialog says what is missing on which computer and offers Retry. */
-export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCreate, onCreated, seed }: CreateGroupChatDialogProps) {
+export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }: CreateGroupChatDialogProps) {
   const { t } = useI18n()
   const b = useBots()
-  const roster = useSteadyRoster(activeFirst, open)
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const [peerCheck, setPeerCheck] = useState(0)
   const { capability, connectionId, mode, observedRoute, seatable, source } = useGroupCapability(open, peerCheck)
@@ -1700,9 +1681,6 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
   const [notice, setNotice] = useState('')
   // A notice speaks for the draft that asked; a late answer must not land on a newer one.
   const draft = useRef(0)
-
-  // The creation under way, which is given up with the dialog, however that closes.
-  const submission = useRef<null | symbol>(null)
 
   const newDraft = () => {
     draft.current += 1
@@ -1720,15 +1698,10 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
       setChecked(Object.fromEntries((seed?.bots ?? []).map(bot => [botRosterKey(bot), true])))
       setName(seed?.name ?? '')
     }
-
-    return () => {
-      submission.current = null
-    }
     // The seed is read once per open: a re-render must not wipe the person's picks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const nameOf = (bot: RosterRow) => displayName(bot, botRosterMeta(bot, allMeta), portal)
   // An outage placeholder or a bot the authority will not seat is never offered.
   const selectableRoster = seatableGroupBots(roster, { connectionId, mode, seatable })
 
@@ -1746,7 +1719,9 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
   const unseated = unseatedGroupBots(roster, selectableRoster, allMeta, query).filter(inScope)
   const atCap = selected.length >= GROUP_CHAT_MAX_MEMBERS
 
-  const placeholder = selected.map(nameOf).join(', ') || b.group.nameLabel
+  const placeholder = selected.length
+    ? selected.map(bot => displayName(bot, botRosterMeta(bot, allMeta))).join(', ')
+    : b.group.nameLabel
 
   const canCreate = selected.length >= 2 && Boolean(name.trim() || selected.length) &&
     ['gateway', 'gateway-peer'].includes(engine)
@@ -1756,16 +1731,11 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
     setChecked(prev => ({ ...prev, [botRosterKey(bot)]: value }))
   }
 
-  const dismiss = () => {
-    submission.current = null
-    onClose()
-  }
+  const creating = useRef(false)
 
   const create = async () => {
-    if (submission.current) {return}
-    const own = Symbol('submission')
-    submission.current = own
-    const wanted = () => submission.current === own
+    if (creating.current) {return}
+    creating.current = true
     const submitted = draft.current
     setNotice('')
 
@@ -1776,7 +1746,6 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
       return
     }
 
-    onCreate?.()
     const route = observedRoute
 
     if (!route) {
@@ -1791,8 +1760,6 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
 
     if (!sourceCurrent()) {throw new Error(b.canonical.driverUnavailable)}
 
-    if (!wanted()) {return}
-
     const members = durableGroupChatMembers(selected)
 
     // Keyed on the name as entered, blank included: the Bots' names that fill a blank one change
@@ -1800,20 +1767,12 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
     const fallback = placeholder.slice(0, 64)
 
     const created = fresh.engine === 'gateway-peer'
-      ? await createGroupAcrossConnections(route, entered, members, freshTargets, intent.current, typed => typed || fallback, wanted)
+      ? await createGroupAcrossConnections(route, entered, members, freshTargets, intent.current, typed => typed || fallback)
       : { ...await createCanonicalGroup(route, entered, members, intent.current,
         typed => uniqueGroupChatName(typed || fallback, new Set(liveGroupChatNames()))), unjoined: [] }
 
     // Creation already succeeded; leave it on its owner without adopting a stale result.
     if (!sourceCurrent()) {return}
-
-    // Nor one that was given up meanwhile: the list says that it is there.
-    if (!wanted()) {
-      refreshGatewayGroupRooms()
-
-      return
-    }
-
     intent.current = {}
 
     const key = registerCanonicalGroup(route, created.room, { created: true })
@@ -1827,7 +1786,6 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
         .replace('{names}', created.unjoined.map(({ member }) => canonicalMemberName(member)).join(', ')) })
     }
     } catch (error) {
-      if (!wanted()) {return}
       const next = canonicalGroupCreateNotice(error, b.canonical)
 
       if (!next) {
@@ -1835,16 +1793,14 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
       } else if (draft.current === submitted) {
         setNotice(next)
       }
-    } finally {
-      if (wanted()) {submission.current = null}
-    }
+    } finally { creating.current = false }
   }
 
   return (
     <Dialog
       onOpenChange={value => {
         if (!value) {
-          dismiss()
+          onClose()
         }
       }}
       open={open}
@@ -1915,7 +1871,7 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
                       size={24}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs text-foreground">{nameOf(bot)}</div>
+                      <div className="truncate text-xs text-foreground">{displayName(bot, meta)}</div>
                       <div className="truncate text-[0.625rem] text-(--ui-text-quaternary)">
                         {currentGroups.length
                           ? `@${botHandle(bot.name, bot)} · ${b.group.memberGroups(currentGroups.map(group => `“${group}”`).join(', '))}`
@@ -1972,7 +1928,7 @@ export function CreateGroupChatDialog({ open, roster: activeFirst, onClose, onCr
         </div>
         {notice && <p className="text-xs text-(--ui-text-secondary)" role="status">{notice}</p>}
         <DialogFooter>
-          <Button onClick={dismiss} variant="secondary">
+          <Button onClick={onClose} variant="secondary">
             {t.common.cancel}
           </Button>
           <Button

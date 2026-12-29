@@ -22,9 +22,8 @@ import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { withTimeout } from '@/lib/with-timeout'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
-import { confirm, settleConfirm } from '@/store/confirm'
+import { confirm } from '@/store/confirm'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -102,10 +101,6 @@ const DRAGGING = 'opacity-60'
 
 const DEFAULT_PROJECT_ICON = 'folder'
 
-const DOUBLE_CLICK_MS = 500
-/** Nothing else can be done while a question waits for its gateway, whose connection may have to be opened first. */
-const ANSWER_WAIT_MS = 2_000
-
 interface ProjectRowProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
@@ -146,15 +141,14 @@ interface ProjectRowProps {
 }
 
 interface PortalProjectMenuProps {
-  moveDownDisabled?: boolean
-  moveUpDisabled?: boolean
+  moveDownDisabled: boolean
+  moveUpDisabled: boolean
   onAttachFolder: () => void
   onCloseAutoFocus?: (event: Event) => void
   onCopyPath: () => void
   onMove?: (delta: -1 | 1) => void
   onRequestDelete: () => void
   onRequestRename: () => void
-  onSetActive?: (projectId: null | string) => void
   onShare: () => void
   shareable: boolean
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
@@ -172,7 +166,6 @@ function PortalProjectMenuItems({
   onMove,
   onRequestDelete,
   onRequestRename,
-  onSetActive,
   onShare,
   shareable,
   onStartChat,
@@ -237,14 +230,14 @@ function PortalProjectMenuItems({
           {p.shareAgents}
         </kit.Item>
       ) : null}
-      {project.backend && onSetActive ? (
+      {project.backend ? (
         activeProjectId === project.id ? (
-          <kit.Item onSelect={() => onSetActive(null)}>
+          <kit.Item onSelect={() => void setActiveProject(null)}>
             <Codicon aria-hidden name="circle-slash" size="0.875rem" />
             {p.menuClearActive}
           </kit.Item>
         ) : (
-          <kit.Item onSelect={() => onSetActive(project.id)}>
+          <kit.Item onSelect={() => void setActiveProject(project.id)}>
             <Codicon aria-hidden name="target" size="0.875rem" />
             {p.menuSetActive}
           </kit.Item>
@@ -276,7 +269,7 @@ function PortalProjectMenuItems({
 
 /** The project row's ⋯ menu. Kept out of `PortalProjectRow` so the row stays a
  *  thin composition of header, actions, and chats. */
-export function PortalProjectMenu(props: PortalProjectMenuProps) {
+function PortalProjectMenu(props: PortalProjectMenuProps) {
   const copy = usePortalProjectsCopy()
 
   return (
@@ -297,93 +290,6 @@ export function PortalProjectMenu(props: PortalProjectMenuProps) {
         <MoreVertical aria-hidden />
       </Button>
     </ActionsMenu>
-  )
-}
-
-interface PortalProjectRenameInputProps {
-  draft: string
-  label: string
-  onCancel: () => void
-  onCommit: () => void
-  onDraftChange: (value: string) => void
-}
-
-/** The field a project is renamed in, where its name was. */
-export function PortalProjectRenameInput({
-  draft,
-  label,
-  onCancel,
-  onCommit,
-  onDraftChange
-}: PortalProjectRenameInputProps) {
-  const cancelMenuFocusRestoreRef = useRef<(() => void) | null>(null)
-
-  useEffect(
-    () => () => {
-      cancelMenuFocusRestoreRef.current?.()
-      cancelMenuFocusRestoreRef.current = null
-    },
-    []
-  )
-
-  return (
-    <input
-      aria-label={label}
-      autoFocus
-      className="portal-project-rename-input"
-      maxLength={PORTAL_PROJECT_NAME_MAX}
-      onBlur={event => {
-        const input = event.currentTarget
-        const openMenu = $contextMenu.get()
-
-        if (openMenu?.kind === 'dom' && openMenu.target.editable === input) {
-          cancelMenuFocusRestoreRef.current?.()
-          let frame: number | null = null
-
-          const unsubscribe = $contextMenu.listen(nextMenu => {
-            if (nextMenu) {
-              return
-            }
-
-            unsubscribe()
-            // AppContextMenu prevents Radix auto-focus on close, so return keyboard
-            // focus once its focus trap finishes unmounting (matching its edit-verb handoff).
-            frame = window.requestAnimationFrame(() => {
-              frame = null
-
-              if (input.isConnected && input.ownerDocument.activeElement !== input) {
-                input.focus()
-              }
-            })
-          })
-
-          cancelMenuFocusRestoreRef.current = () => {
-            unsubscribe()
-
-            if (frame !== null) {
-              window.cancelAnimationFrame(frame)
-              frame = null
-            }
-          }
-
-          return
-        }
-
-        onCommit()
-      }}
-      onChange={event => onDraftChange(event.target.value)}
-      onKeyDown={event => {
-        if (isSubmitEnter(event)) {
-          event.preventDefault()
-          onCommit()
-        } else if (event.key === 'Escape') {
-          event.preventDefault()
-          onCancel()
-        }
-      }}
-      type="text"
-      value={draft}
-    />
   )
 }
 
@@ -424,6 +330,7 @@ function ProjectRowHeader({
   truncated
 }: ProjectRowHeaderProps) {
   const { t } = useI18n()
+  const cancelMenuFocusRestoreRef = useRef<(() => void) | null>(null)
   const iconName = drawableProjectIcon(project.icon) ?? DEFAULT_PROJECT_ICON
   const iconStyle = project.color ? { color: project.color } : undefined
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
@@ -433,16 +340,74 @@ function ProjectRowHeader({
     </span>
   )
 
+  useEffect(
+    () => () => {
+      cancelMenuFocusRestoreRef.current?.()
+      cancelMenuFocusRestoreRef.current = null
+    },
+    [renaming]
+  )
+
   if (renaming) {
     return (
       <div className="portal-project-row is-renaming">
         <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
-        <PortalProjectRenameInput
-          draft={draft}
-          label={renameLabel}
-          onCancel={onCancelRename}
-          onCommit={onCommitRename}
-          onDraftChange={onDraftChange}
+        <input
+          aria-label={renameLabel}
+          autoFocus
+          className="portal-project-rename-input"
+          maxLength={PORTAL_PROJECT_NAME_MAX}
+          onBlur={event => {
+            const input = event.currentTarget
+            const openMenu = $contextMenu.get()
+
+            if (openMenu?.kind === 'dom' && openMenu.target.editable === input) {
+              cancelMenuFocusRestoreRef.current?.()
+              let frame: number | null = null
+
+              const unsubscribe = $contextMenu.listen(nextMenu => {
+                if (nextMenu) {
+                  return
+                }
+
+                unsubscribe()
+                // AppContextMenu prevents Radix auto-focus on close, so return keyboard
+                // focus once its focus trap finishes unmounting (matching its edit-verb handoff).
+                frame = window.requestAnimationFrame(() => {
+                  frame = null
+
+                  if (input.isConnected && input.ownerDocument.activeElement !== input) {
+                    input.focus()
+                  }
+                })
+              })
+
+              cancelMenuFocusRestoreRef.current = () => {
+                unsubscribe()
+
+                if (frame !== null) {
+                  window.cancelAnimationFrame(frame)
+                  frame = null
+                }
+              }
+
+              return
+            }
+
+            onCommitRename()
+          }}
+          onChange={event => onDraftChange(event.target.value)}
+          onKeyDown={event => {
+            if (isSubmitEnter(event)) {
+              event.preventDefault()
+              onCommitRename()
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              onCancelRename()
+            }
+          }}
+          type="text"
+          value={draft}
         />
       </div>
     )
@@ -590,28 +555,45 @@ function ProjectChats({
   )
 }
 
-interface PortalProjectActionsOptions extends Pick<
-  ProjectRowProps,
-  'agent' | 'allAgentSessionIds' | 'onNewSessionSplit' | 'owner' | 'project' | 'roster'
-> {
-  /** The name field, a question or the folder picker is through: none of them hands the focus on by itself. */
-  onClosed?: () => void
-}
-
-/** What the project's menu does, for each place that has it: its props, the name field's, and those of the
- *  questions it asks (`PortalProjectDialogs`). */
-export function usePortalProjectActions({
+function PortalProjectRow({
   agent,
   allAgentSessionIds,
-  onClosed,
-  onNewSessionSplit,
+  count,
+  failed,
+  gatewayOpen,
+  hasMore = false,
+  hydrated,
+  loading,
+  loadingMore = false,
+  localFiledKey = '',
+  open,
+  onToggleOpen,
   owner,
   project,
-  roster
-}: PortalProjectActionsOptions) {
+  renderChats,
+  roster,
+  searching,
+  sessions,
+  worktreeTags,
+  onNewSessionSplit,
+  dragging = false,
+  dropHover = false,
+  moveDownDisabled = false,
+  moveUpDisabled = false,
+  onDragEnd,
+  onDragLeave,
+  onDragOver,
+  onDragStart,
+  onDrop,
+  onLoadOlder,
+  onMove
+}: ProjectRowProps) {
   const { t } = useI18n()
   const p = t.sidebar.projects
   const copy = usePortalProjectsCopy()
+  const hasDraftHere = useStoreSelector($pendingPortalProjectForNewChat, pending => pending?.projectId === project.id)
+  const collapsedLive = useCollapsedLiveSummary(open, sessions)
+  const [truncated, setTruncated] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [draft, setDraft] = useState(project.name)
   const [shareOpen, setShareOpen] = useState(false)
@@ -620,15 +602,36 @@ export function usePortalProjectActions({
 
   const machineAgents = agentsOnMachine(roster.length ? roster : [agent], owner.connectionId)
   const shareable = Boolean(project.backend) && Array.isArray(project.agents) && machineAgents.length >= 2
-  const sharedWith = (agents: readonly string[]) => {
-    const sharedAgentNames = agents.map(
-      name =>
-        machineAgents.find(candidate => backendProfileOf(candidate).toLowerCase() === name.toLowerCase())?.label ?? name
-    )
+  const sharedAgentNames = (project.agents ?? []).map(
+    name =>
+      machineAgents.find(candidate => backendProfileOf(candidate).toLowerCase() === name.toLowerCase())?.label ?? name
+  )
+  const sharedLabel = isSharedProject(project) ? p.sharedWith(sharedAgentNames.join(', ')) : undefined
 
-    return p.sharedWith(sharedAgentNames.join(', '))
+  const checkTruncation = (node: HTMLSpanElement | null) => {
+    if (node) {
+      setTruncated(node.scrollWidth > node.clientWidth + 1)
+    }
   }
-  const sharedLabel = isSharedProject(project) ? sharedWith(project.agents ?? []) : undefined
+
+  useEffect(() => {
+    if (!open || !project.backend || searching || !gatewayOpen || hydrated || loading || failed) {
+      return
+    }
+
+    void fetchPortalProjectSessions(owner, project.id)
+  }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
+
+  // A remote owner still refreshing after its connect would answer lookups unreliably; wait for it.
+  const ownerConnecting = useStoreSelector($hydratingSecondaryConnections, ids =>
+    Boolean(owner.connectionId && ids.has(owner.connectionId))
+  )
+
+  useEffect(() => {
+    if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
+      void fetchLocalPortalProjectSessions(owner, project.id)
+    }
+  }, [gatewayOpen, localFiledKey, open, owner, ownerConnecting, project.backend, project.id, searching])
 
   const startChatInProject = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
@@ -671,8 +674,6 @@ export function usePortalProjectActions({
     } catch {
       // Picker cancelled or unavailable.
     }
-
-    onClosed?.()
   }
 
   const commitRename = () => {
@@ -684,7 +685,6 @@ export function usePortalProjectActions({
     }
 
     setRenaming(false)
-    onClosed?.()
   }
 
   // Git-GUI parity with classic rows: copy needs a folder, and the toast repeats it.
@@ -697,61 +697,33 @@ export function usePortalProjectActions({
     notify({ durationMs: 2_000, kind: 'success', message: project.path, title: t.common.copied })
   }
 
-  // For the agents that the question named: where the project has others by then its gateway leaves
-  // it as it is, and the question is asked again.
-  const confirmDelete = async (agents = project.agents, by = owner) => {
-    const outcome = await deletePortalProjectSynced(by, { ...project, agents }, undefined, agents)
-
-    if (outcome === 'done') {
-      notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
-    } else if (outcome !== 'refused') {
-      askNext(outcome, by)
-    }
-
-    return outcome === 'done'
+  const confirmDelete = async () => {
+    deletePortalProjectSynced(owner, project)
+    notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
   }
 
   // One shell-level confirm host keeps the question alive across the narrow
-  // breakpoint, where this row (and its sidebar) unmounts.
-  const askDelete = (agents = project.agents, by = owner) => {
-    const shared = agents && isSharedProject({ agents })
+  // breakpoint, where this row (and its sidebar) unmounts. A shared project
+  // instead opens a two-action dialog so it is never deleted for everyone by reflex.
+  const requestDelete = () => {
+    if (isSharedProject(project)) {
+      setSharedDeleteOpen(true)
+
+      return
+    }
 
     void confirm({
-      confirmLabel: shared ? p.deleteForAllAgents : p.menuDelete,
-      description: shared ? `${sharedWith(agents)}\n${p.deleteConfirm}` : p.deleteConfirm,
+      confirmLabel: p.menuDelete,
+      description: p.deleteConfirm,
       destructive: true,
-      onConfirm: async () => {
-        // Refused, or with no answer yet, the question closes, and not as done: a notice says how it went.
-        if (!(await withTimeout(confirmDelete(agents, by), ANSWER_WAIT_MS, 'projects.delete').catch(() => false))) {
-          window.setTimeout(() => settleConfirm(false))
-          throw new Error()
-        }
-      },
+      onConfirm: confirmDelete,
       title: copy.deleteConfirmTitle(project.name)
-    }).then(onClosed)
+    })
   }
 
-  // A question that follows another one does not come up under the second click of a double one.
-  const askNext = (agents: string[] | undefined, by: AgentSidebarOwner) =>
-    void window.setTimeout(() => askDelete(agents, by), DOUBLE_CLICK_MS)
-
-  // A shared project instead opens a two-action dialog so it is never deleted for everyone by reflex.
-  const requestDelete = (agents = project.agents) => {
-    if (isSharedProject({ agents })) {
-      setSharedDeleteOpen(true)
-    } else {
-      askDelete(agents)
-    }
-  }
-
-  const removeFromAgent = (from: { owner: AgentSidebarOwner; project: PortalProject }) => {
-    // To take it from the only one that has it is to delete it.
-    const onLast = (agents?: string[]) => askNext(agents, from.owner)
-
-    setSharedDeleteOpen(false)
-
-    if (!removePortalProjectAgentSynced(from.owner, from.project, onLast)) {
-      onLast(from.project.agents)
+  const removeFromThisAgent = () => {
+    if (removePortalProjectAgentSynced(owner, project)) {
+      setSharedDeleteOpen(false)
     }
   }
 
@@ -764,7 +736,6 @@ export function usePortalProjectActions({
     suppressCloseFocusRef.current = false
     setDraft(project.name)
     setRenaming(false)
-    onClosed?.()
   }
   const onMenuCloseAutoFocus = (event: Event) => {
     if (suppressCloseFocusRef.current) {
@@ -772,117 +743,23 @@ export function usePortalProjectActions({
       event.preventDefault()
     }
   }
+  const dragHandlers = renaming ? {} : { onDragEnd, onDragLeave, onDragOver, onDragStart, onDrop }
+  const rowTooltip = project.path ? `${project.name} — ${project.path}` : project.name
   const menuProps: PortalProjectMenuProps = {
+    moveDownDisabled,
+    moveUpDisabled,
     onAttachFolder: attachFolder,
     onCloseAutoFocus: onMenuCloseAutoFocus,
     onCopyPath: copyProjectPath,
-    onRequestDelete: () => requestDelete(),
+    onMove,
+    onRequestDelete: requestDelete,
     onRequestRename: requestRename,
-    onSetActive: projectId => void setActiveProject(projectId),
     onShare: () => setShareOpen(true),
     onStartChat: startChatInProject,
     owner,
     project,
     shareable
   }
-
-  return {
-    cancelRename,
-    commitRename,
-    dialogs: {
-      deleteSharedBody: p.deleteSharedBody,
-      machineAgents,
-      onClosed,
-      onDelete: () => void confirmDelete(),
-      onRemove: removeFromAgent,
-      onShare: (agents: string[]) => setPortalProjectAgentsSynced(owner, project, agents),
-      owner,
-      project,
-      removable: [{ label: agent.label, owner, project }],
-      setShareOpen,
-      setSharedDeleteOpen,
-      shareOpen,
-      sharedDeleteOpen,
-      sharedLabel
-    },
-    draft,
-    menuProps,
-    renaming,
-    requestDelete,
-    setDraft
-  }
-}
-
-function PortalProjectRow({
-  agent,
-  allAgentSessionIds,
-  count,
-  failed,
-  gatewayOpen,
-  hasMore = false,
-  hydrated,
-  loading,
-  loadingMore = false,
-  localFiledKey = '',
-  open,
-  onToggleOpen,
-  owner,
-  project,
-  renderChats,
-  roster,
-  searching,
-  sessions,
-  worktreeTags,
-  onNewSessionSplit,
-  dragging = false,
-  dropHover = false,
-  moveDownDisabled = false,
-  moveUpDisabled = false,
-  onDragEnd,
-  onDragLeave,
-  onDragOver,
-  onDragStart,
-  onDrop,
-  onLoadOlder,
-  onMove
-}: ProjectRowProps) {
-  const { t } = useI18n()
-  const copy = usePortalProjectsCopy()
-  const hasDraftHere = useStoreSelector($pendingPortalProjectForNewChat, pending => pending?.projectId === project.id)
-  const collapsedLive = useCollapsedLiveSummary(open, sessions)
-  const [truncated, setTruncated] = useState(false)
-  const actions = usePortalProjectActions({ agent, allAgentSessionIds, onNewSessionSplit, owner, project, roster })
-  const { cancelRename, commitRename, dialogs, draft, renaming, setDraft } = actions
-  const { onCloseAutoFocus: onMenuCloseAutoFocus, onStartChat: startChatInProject } = actions.menuProps
-
-  const checkTruncation = (node: HTMLSpanElement | null) => {
-    if (node) {
-      setTruncated(node.scrollWidth > node.clientWidth + 1)
-    }
-  }
-
-  useEffect(() => {
-    if (!open || !project.backend || searching || !gatewayOpen || hydrated || loading || failed) {
-      return
-    }
-
-    void fetchPortalProjectSessions(owner, project.id)
-  }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
-
-  // A remote owner still refreshing after its connect would answer lookups unreliably; wait for it.
-  const ownerConnecting = useStoreSelector($hydratingSecondaryConnections, ids =>
-    Boolean(owner.connectionId && ids.has(owner.connectionId))
-  )
-
-  useEffect(() => {
-    if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
-      void fetchLocalPortalProjectSessions(owner, project.id)
-    }
-  }, [gatewayOpen, localFiledKey, open, owner, ownerConnecting, project.backend, project.id, searching])
-
-  const dragHandlers = renaming ? {} : { onDragEnd, onDragLeave, onDragOver, onDragStart, onDrop }
-  const rowTooltip = project.path ? `${project.name} — ${project.path}` : project.name
-  const menuProps: PortalProjectMenuProps = { ...actions.menuProps, moveDownDisabled, moveUpDisabled, onMove }
 
   return (
     <div className="portal-project-group" data-open={open || undefined} data-slot="portal-project-group">
@@ -915,7 +792,7 @@ function PortalProjectRow({
             renameLabel={copy.renameLabel(project.name)}
             renaming={renaming}
             rowTooltip={rowTooltip}
-            sharedLabel={dialogs.sharedLabel}
+            sharedLabel={sharedLabel}
             truncated={truncated}
           />
 
@@ -958,49 +835,12 @@ function PortalProjectRow({
         worktreeTags={worktreeTags}
       />
 
-      <PortalProjectDialogs {...dialogs} />
-    </div>
-  )
-}
-
-/** Which agents share the project, and what deleting a shared one takes it from: `removable` are the agents it can be
- *  taken from alone. */
-export function PortalProjectDialogs({
-  deleteSharedBody,
-  machineAgents,
-  onClosed,
-  onDelete,
-  onRemove,
-  onShare,
-  owner,
-  project,
-  removable,
-  setShareOpen,
-  setSharedDeleteOpen,
-  shareOpen,
-  sharedDeleteOpen
-}: ReturnType<typeof usePortalProjectActions>['dialogs']) {
-  const { t } = useI18n()
-  const p = t.sidebar.projects
-
-  // It names the agents that have the project as it is asked, and a yes is for those, whoever this window reads of
-  // while it is open.
-  const question = { body: deleteSharedBody, name: project.name, onDelete, onRemove, removable }
-  const [asked, setAsked] = useState({ ...question, open: false })
-
-  if (asked.open !== sharedDeleteOpen) {
-    setAsked({ ...(sharedDeleteOpen ? question : asked), open: sharedDeleteOpen })
-  }
-
-  return (
-    <>
       <ShareAgentsDialog
         agents={machineAgents}
         hint={p.shareAgentsHint}
         onClose={() => setShareOpen(false)}
-        onCloseAutoFocus={onClosed}
         onSave={nextAgents => {
-          onShare(nextAgents)
+          setPortalProjectAgentsSynced(owner, project, nextAgents)
           setShareOpen(false)
         }}
         open={shareOpen}
@@ -1009,30 +849,23 @@ export function PortalProjectDialogs({
       />
 
       <Dialog onOpenChange={next => !next && setSharedDeleteOpen(false)} open={sharedDeleteOpen}>
-        <DialogContent className="sm:max-w-md" data-slot="portal-shared-delete-dialog" onCloseAutoFocus={onClosed}>
+        <DialogContent className="sm:max-w-md" data-slot="portal-shared-delete-dialog">
           <DialogHeader>
-            <DialogTitle>{p.deleteSharedTitle(asked.name)}</DialogTitle>
-            <DialogDescription>{asked.body}</DialogDescription>
+            <DialogTitle>{p.deleteSharedTitle(project.name)}</DialogTitle>
+            <DialogDescription>{p.deleteSharedBody}</DialogDescription>
           </DialogHeader>
-          <DialogFooter className={asked.removable.length > 1 ? 'sm:flex-wrap' : undefined}>
+          <DialogFooter>
             <Button onClick={() => setSharedDeleteOpen(false)} type="button" variant="outline">
               {t.common.cancel}
             </Button>
-            {asked.removable.map(from => (
-              <Button
-                key={agentSidebarKey(from.owner)}
-                onClick={() => asked.onRemove(from)}
-                type="button"
-                variant="outline"
-              >
-                <Codicon aria-hidden name="debug-disconnect" size="0.875rem" />
-                {p.removeFromAgent(from.label)}
-              </Button>
-            ))}
+            <Button onClick={removeFromThisAgent} type="button" variant="outline">
+              <Codicon aria-hidden name="debug-disconnect" size="0.875rem" />
+              {p.removeFromAgent(agent.label)}
+            </Button>
             <Button
               onClick={() => {
                 setSharedDeleteOpen(false)
-                asked.onDelete()
+                void confirmDelete()
               }}
               type="button"
               variant="destructive"
@@ -1043,7 +876,7 @@ export function PortalProjectDialogs({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </div>
   )
 }
 

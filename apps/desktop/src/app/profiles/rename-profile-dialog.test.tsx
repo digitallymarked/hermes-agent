@@ -1,11 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { sessionOwnerKey } from '@/app/chat/sidebar/simplified-session-identity'
 import { renameProfile } from '@/hermes'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
 import { gatewayRouteState, requestGatewayForAgent, retireLocalProfileGateways } from '@/store/gateway'
-import { $inboxOutcomes } from '@/store/inbox-outcomes'
 import {
   $portalNonExplicitShelfSessions,
   $portalProjectSessions,
@@ -139,29 +137,6 @@ it('moves a remote hidden preference and rekeys Portal project/shelf state witho
   expect($portalProjectSessions.get()[portalProjectCacheKey(remote, 'p_r')]).toBeUndefined()
   expect($portalProjectSessions.get()[portalProjectCacheKey({ ...remote, profile: 'renamed' }, 'p_r')]).toBeUndefined()
   expect(isPortalSyncCurrent(remote, syncEpoch)).toBe(false)
-})
-
-const REMOTE = { connectionId: 'remote', profile: 'selena' }
-
-it.each([
-  { named: 'its owner', target: { owner: REMOTE } },
-  { named: 'its scope', target: { scope: REMOTE } }
-])('takes the Finished and Failed labels of an agent on another gateway along, named by $named', async ({ target }) => {
-  const labelOf = (connectionId: string, profile: string) =>
-    $inboxOutcomes.get()[sessionOwnerKey({ connection_id: connectionId, id: 's1', profile })]?.kind
-  $inboxOutcomes.set({
-    [sessionOwnerKey({ connection_id: 'remote', id: 's1', profile: 'selena' })]: { at: 2, kind: 'failed', session: 'a' },
-    [sessionOwnerKey({ connection_id: 'local', id: 's1', profile: 'selena' })]: { at: 1, kind: 'finished', session: 'b' }
-  })
-
-  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open {...target} />)
-  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
-  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
-
-  await waitFor(() => expect(labelOf('remote', 'renamed')).toBe('failed'))
-  expect(labelOf('remote', 'selena')).toBeUndefined()
-  // The agent of that name on this computer is another one.
-  expect(labelOf('local', 'selena')).toBe('finished')
 })
 
 it('treats any scope as another gateway: nothing local retired, migrated or moved', async () => {

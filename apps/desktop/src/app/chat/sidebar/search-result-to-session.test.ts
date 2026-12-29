@@ -83,26 +83,4 @@ describe('searchResultToSession', () => {
 
     expect(s.archived).toBe(false)
   })
-
-  it('keeps the counts by which Settle and Reopen name the chat as it was found', () => {
-    const counts = {
-      last_message_id: 90,
-      runtime_generation: 3,
-      runtime_revision: 7,
-      settle_revision: 2,
-      settled_at: 1753450000
-    }
-    const s = searchResultToSession({
-      ...counts,
-      model: null,
-      project_id: null,
-      role: 'user',
-      session_id: '20261110_101009',
-      session_started: null,
-      snippet: 'hello',
-      source: 'desktop'
-    })
-
-    expect(s).toMatchObject(counts)
-  })
 })

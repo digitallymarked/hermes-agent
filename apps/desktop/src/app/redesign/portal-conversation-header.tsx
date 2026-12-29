@@ -1,12 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useCallback } from 'react'
+import { useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
-import { closeWorkspaceTab } from '@/app/chat/close-tab'
-import { canMoveIntoMain, mainHasUnsentText, tileHasUnsentText } from '@/app/chat/reuse-draft-tab'
-import { useInboxCopy } from '@/app/chat/sidebar/inbox/inbox-copy'
 import { hudTargetSessionId } from '@/app/hud/handoff'
-import { hidesChatTabs, type OpenSessionNavigate, opensOneChat, promoteSessionToMain } from '@/app/open-session'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { CompactNavButton, CompactNavRow } from '@/app/shell/compact-nav'
@@ -14,7 +10,7 @@ import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
-import { findGroupOfPane, type GroupNode } from '@/components/pane-shell/tree/model'
+import type { GroupNode } from '@/components/pane-shell/tree/model'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderChrome, ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -26,8 +22,7 @@ import {
   closeTabPane,
   displayedPaneInGroup,
   moveTreePanes,
-  noteActiveTreeGroup,
-  revealTreePane
+  noteActiveTreeGroup
 } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -47,17 +42,13 @@ import {
   SIMPLE_CHAT_CHIP_HOST_SLOT,
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { TILE_PANE_PREFIX } from '@/store/session-focus'
-import { $sessionTiles, closeSessionTile } from '@/store/session-states'
 import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
-import { isAuxiliaryWindow } from '@/store/windows'
 
 import { $widthClass } from './breakpoints'
 import {
@@ -85,48 +76,9 @@ export function usePortalConversation(paneId: string) {
   return portal && isConversationPane(paneId) && (paneId !== 'workspace' || !page)
 }
 
-const tileOf = (paneId: string) =>
-  $sessionTiles.get().find(tile => paneId === `${TILE_PANE_PREFIX}${tile.storedSessionId}`)
-
-const groupOf = (paneId: string): GroupNode | null => {
-  const tree = $layoutTree.get()
-
-  return tree && findGroupOfPane(tree, paneId)
-}
-
-/** With one chat open at a time (`opensOneChat`) no tab would show these chats in the other pane, so they close. A turn
- *  of theirs goes on, as of any chat that is left. One that was never sent stays open with what was typed in it, as
- *  where another chat takes its tab's place (`keepSessionTab`): that tab is its only row in the list. */
-function closeChats(paneIds: readonly string[]) {
-  for (const paneId of paneIds) {
-    const tile = tileOf(paneId)
-
-    if (tile && !tileHasUnsentText(tile)) {
-      closeSessionTile(tile.storedSessionId)
-    } else if (!tile && paneId !== 'workspace' && isConversationPane(paneId)) {
-      closeTabPane(paneId)
-    }
-  }
-}
-
-/** Main cannot leave the tree, so the chat beside it takes its place there. A group chat cannot, nor one that was never
- *  sent, nor can any where main has something unsent: main's chat stays under it, as under a group chat that is opened. */
-function moveIntoMain(paneId: string, navigate: OpenSessionNavigate): boolean {
-  const tile = tileOf(paneId)
-
-  if (!tile || !canMoveIntoMain(tile) || mainHasUnsentText()) {
-    return false
-  }
-
-  closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner), tile.storedSessionId)
-  revealTreePane('workspace')
-
-  return true
-}
-
-/** Close the split, not its conversations, but for the Inbox (`closeChats`). Resolve both groups at click time: a
- *  stale button must never close the last chat or move a tab out of a newly focused page. */
-function closeConversationPane(groupId: string, navigate: OpenSessionNavigate) {
+/** Close the split, not its conversations. Resolve both groups at click time: a stale
+ *  button must never close the last chat or move a tab out of a newly focused page. */
+function closeConversationPane(groupId: string) {
   const groups = visibleConversationGroups($layoutTree.get())
   const source = groups.find(group => group.id === groupId)
   const target =
@@ -137,38 +89,22 @@ function closeConversationPane(groupId: string, navigate: OpenSessionNavigate) {
     return
   }
 
-  const ofMain = source.panes.includes('workspace')
-  let active = displayedPaneInGroup(target)
+  const active = displayedPaneInGroup(target)
+  const before = source.panes.includes('workspace') ? target.panes[0] : null
 
-  if (opensOneChat() && !ofMain) {
-    closeChats(source.panes)
-  } else if (opensOneChat() && moveIntoMain(active, navigate)) {
-    active = 'workspace'
-  }
-
-  // What is still open of the two goes on as one pane.
-  const before = ofMain ? target.panes.find(groupOf) : null
-
-  moveTreePanes(source.panes.filter(groupOf), { before, groupId: target.id, pos: 'center' }, active)
-
-  if (ofMain && hidesChatTabs()) {
-    closeChats(target.panes.filter(paneId => paneId !== active && groupOf(paneId)))
-  }
-
-  noteActiveTreeGroup(groupOf(active)?.id ?? target.id)
+  moveTreePanes(source.panes, { before, groupId: target.id, pos: 'center' }, active)
+  noteActiveTreeGroup(target.id)
   rememberSessionTileStack(active)
 }
 
-function CloseConversationPane({ groupId, inbox }: { groupId: string; inbox: boolean }) {
+function CloseConversationPane({ groupId }: { groupId: string }) {
   const { t } = useI18n()
-  const copy = useInboxCopy()
-  const navigate = useNavigate()
 
   return (
     <PaneStripGlyph
       icon={<Codicon name="close" size="0.875rem" />}
-      label={inbox ? copy.closePane : t.zones.closePane}
-      onSelect={() => closeConversationPane(groupId, navigate)}
+      label={t.zones.closePane}
+      onSelect={() => closeConversationPane(groupId)}
     />
   )
 }
@@ -183,39 +119,24 @@ function CloseConversationPane({ groupId, inbox }: { groupId: string; inbox: boo
 function conversationZoneChrome(opts: {
   active: string
   compact: boolean
-  /** One chat on screen: the sidebar is the only list of them, so a lone chat column draws no tabs. */
-  inbox: boolean
   isAdvanced: boolean
   node: GroupNode
   overflowTabs: () => OverflowTabEntry[]
   shown: readonly string[]
   zones: PortalConversationZones
 }): ZoneHeaderChrome {
-  const { active, compact, inbox, isAdvanced, node, overflowTabs, shown, zones } = opts
+  const { active, compact, isAdvanced, node, overflowTabs, shown, zones } = opts
   const isSplit = zones.count > 1
   const isLeading = !isSplit || zones.leadingId === node.id
   const isTrailing = !isSplit || zones.trailingId === node.id
   // Outside the scroller: a single tab, overflow and the compact picker all keep the same exit.
   const conversationHeader = (
     <>
-      {isSplit && <CloseConversationPane groupId={node.id} inbox={inbox} />}
+      {isSplit && <CloseConversationPane groupId={node.id} />}
       {isTrailing &&
         (isAdvanced ? <PortalConversationHeader paneId={active} /> : <PortalSimpleStackedTools paneId={active} />)}
     </>
   )
-
-  // A chat pane beside a full page is not in that column: its bar is the only way to name and close it.
-  if (inbox && !isSplit && shown.includes('workspace')) {
-    return {
-      conversationBar: false,
-      conversationHeader: (
-        <PortalSimpleFloatingToggle groupId={node.id} paneId={active} trailing={isAdvanced && <PortalViewMenu />} />
-      ),
-      hideNewTab: true,
-      stripless: true,
-      stripVisible: false
-    }
-  }
 
   if (!isAdvanced) {
     // One chat keeps the lone floating toggle: no top bar, no tabs — but only the workspace
@@ -285,8 +206,6 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const panelMenuItems = usePortalPanelMoreItems(options.shown)
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
-  // A chat popped out in its own window has no list beside it to name it, so it keeps its bar.
-  const inbox = useStore($inboxShowing) && !isAuxiliaryWindow()
   const compact = useStore($widthClass) === 'compact'
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
@@ -375,7 +294,6 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   if (zoneKind === 'conversation') {
     return conversationZoneChrome({
       compact,
-      inbox,
       isAdvanced: advanced,
       node,
       overflowTabs: toOverflowEntries,
@@ -454,15 +372,7 @@ function simplePageTabChrome(zone: {
  *  the list can be folded and restored without the rail), the agent chip host, and the 32px
  *  right-sidebar toggle at the trailing edge (Figma M0/J1/N1). Below wide the chat list is a sheet;
  *  the same control is that sheet's one button (HADESK-318, HADESK-602). */
-function PortalSimpleFloatingToggle({
-  groupId,
-  paneId,
-  trailing
-}: {
-  groupId: string
-  paneId: string
-  trailing?: ReactNode
-}) {
+function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const hostId = simpleChatChipHostId(groupId)
@@ -490,7 +400,6 @@ function PortalSimpleFloatingToggle({
       />
       {!compact && <PortalChatsToggle variant="simple" />}
       <PortalSimplePanelToggle />
-      {trailing}
     </div>
   )
 }

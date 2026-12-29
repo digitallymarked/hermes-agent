@@ -1,6 +1,5 @@
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
-import { $inboxShowing } from './chat-inbox'
 import { $clarifyRequest, $clarifyRequests } from './clarify'
 import { $deviceConsents, dropDeviceConsents } from './device-consents'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
@@ -9,7 +8,7 @@ import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
 import { setSessionsWaitingOnCard } from './session-card-wait'
 import { ambientRequestFor } from './session-gone-latch'
-import { requestForOwnedSession, writeSessionState } from './session-states'
+import { requestForOwnedSession } from './session-states'
 
 // Blocking interactive prompts the gateway raises mid-turn. Each is a
 // server→client JSON-RPC request (`tui_gateway/server_requests.py`) the Python
@@ -542,23 +541,6 @@ export interface VaultCodeRequest extends KeyedPrompt {
 }
 
 const vaultCode = keyedPromptStore<VaultCodeRequest>()
-
-const $sessionsAsking = computed(
-  [$deviceConsentSessions, approval.$all, sudo.$all, secret.$all, vaultUnlock.$all, vaultSave.$all, vaultCode.$all],
-  (consents, ...prompts) => new Set([...consents, ...prompts.flatMap(all => Object.keys(all))])
-)
-let asking = $sessionsAsking.get()
-
-// The turn goes on once its last prompt is answered or withdrawn. Its own flag falls only with the next
-// finished tool, and an approved command can run for minutes: the Inbox would keep asking for the user.
-$sessionsAsking.listen(next => {
-  const answered = [...asking].filter(id => id && !next.has(id) && !$clarifyRequests.get()[id])
-  asking = next
-
-  if ($inboxShowing.get()) {
-    answered.forEach(id => writeSessionState(id, state => (state.needsInput ? { ...state, needsInput: false } : state)))
-  }
-})
 
 export const $approvalRequests = approval.$all
 export const $approvalRequest = computed(

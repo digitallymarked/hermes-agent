@@ -1,6 +1,5 @@
 import { computed } from 'nanostores'
 
-import { hidesChatTabs } from '@/app/open-session'
 import { $workspaceIsPage } from '@/app/routes'
 import {
   collectGroups,
@@ -78,14 +77,6 @@ export function classifyPortalZone(node: GroupNode, opts: PortalZoneClassificati
   }
 
   return 'standard'
-}
-
-/** The chats of main's column that have no tab while `front` is on top (`registerUntabbedPanes`). A page opened there as
- *  a tab brings the strip back, with all of them in it. */
-export function chatsWithoutTab(node: GroupNode, front: string): string[] {
-  const hidden = node.panes.includes('workspace') && isConversationPane(front) && hidesChatTabs()
-
-  return hidden ? node.panes.filter(id => id !== front && isConversationPane(id)) : []
 }
 
 /** True when the redesign fixes this zone's strip itself (or draws none for a full page) and

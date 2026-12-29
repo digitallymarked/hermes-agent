@@ -130,7 +130,7 @@ const en: DiscoveryCopy = {
     listLabel: 'What was renamed',
     renamed: (classic, current) => `${classic}, now ${current}`,
     lines: {
-      chats: 'Your conversations with every agent',
+      chats: 'Each chat sits under the agent that ran it',
       agents: 'Your experts, with their settings and memory',
       library: 'Everything your agents make',
       routines: 'Tasks that keep running on a schedule',
@@ -196,7 +196,7 @@ const fr: DiscoveryCopy = {
     listLabel: 'Ce qui a été renommé',
     renamed: (classic, current) => `${classic}, désormais ${current}`,
     lines: {
-      chats: 'Vos conversations avec tous vos agents',
+      chats: 'Chaque discussion se range sous l’agent qui l’a menée',
       agents: 'Vos experts, avec leurs réglages et leur mémoire',
       library: 'Tout ce que créent vos agents',
       routines: 'Des tâches qui tournent selon un planning',
@@ -262,7 +262,7 @@ const de: DiscoveryCopy = {
     listLabel: 'Was umbenannt wurde',
     renamed: (classic, current) => `${classic}, jetzt ${current}`,
     lines: {
-      chats: 'Deine Unterhaltungen mit allen Agenten',
+      chats: 'Jeder Chat liegt unter dem Agenten, der ihn geführt hat',
       agents: 'Deine Experten, mit ihren Einstellungen und Erinnerungen',
       library: 'Alles, was deine Agenten erstellen',
       routines: 'Aufgaben, die nach Zeitplan weiterlaufen',
@@ -328,7 +328,7 @@ const es: DiscoveryCopy = {
     listLabel: 'Qué cambió de nombre',
     renamed: (classic, current) => `${classic}, ahora ${current}`,
     lines: {
-      chats: 'Tus conversaciones con todos tus agentes',
+      chats: 'Cada chat está bajo el agente que lo llevó',
       agents: 'Tus expertos, con su configuración y su memoria',
       library: 'Todo lo que crean tus agentes',
       routines: 'Tareas que siguen funcionando según un horario',
@@ -394,7 +394,7 @@ const ja: DiscoveryCopy = {
     listLabel: '名前が変わったもの',
     renamed: (classic, current) => `${classic} は ${current} になりました`,
     lines: {
-      chats: 'すべてのエージェントとの会話',
+      chats: '各チャットは、それを実行したエージェントの下に並びます',
       agents: '設定とメモリーを持つ、あなたのエキスパート',
       library: 'エージェントが作ったものすべて',
       routines: 'スケジュールに沿って動き続けるタスク',
@@ -460,7 +460,7 @@ const zh: DiscoveryCopy = {
     listLabel: '改名的内容',
     renamed: (classic, current) => `${classic}，现在叫 ${current}`,
     lines: {
-      chats: '你与所有智能体的对话',
+      chats: '每个对话都归在运行它的智能体下面',
       agents: '你的专家，带着各自的设置和记忆',
       library: '智能体做出的一切',
       routines: '按计划持续运行的任务',
@@ -526,7 +526,7 @@ const zhHant: DiscoveryCopy = {
     listLabel: '改名的內容',
     renamed: (classic, current) => `${classic}，現在叫 ${current}`,
     lines: {
-      chats: '你與所有智慧體的對話',
+      chats: '每個對話都歸在執行它的智慧體底下',
       agents: '你的專家，帶著各自的設定和記憶',
       library: '智慧體做出的一切',
       routines: '依排程持續執行的工作',
@@ -593,7 +593,7 @@ const ru: DiscoveryCopy = {
     listLabel: 'Что переименовано',
     renamed: (classic, current) => `${classic}, теперь ${current}`,
     lines: {
-      chats: 'Ваши разговоры со всеми агентами',
+      chats: 'Каждый чат находится под агентом, который его вёл',
       agents: 'Ваши эксперты, с их настройками и памятью',
       library: 'Всё, что создают ваши агенты',
       routines: 'Задачи, которые работают по расписанию',
@@ -659,7 +659,7 @@ const ar: DiscoveryCopy = {
     listLabel: 'ما الذي تغيّر اسمه',
     renamed: (classic, current) => `${classic}، أصبحت ${current}`,
     lines: {
-      chats: 'محادثاتك مع جميع وكلائك',
+      chats: 'كل محادثة تحت الوكيل الذي أجراها',
       agents: 'خبراؤك، بإعداداتهم وذاكرتهم',
       library: 'كل ما يصنعه وكلاؤك',
       routines: 'مهام تستمر في العمل وفق جدول',

@@ -92,8 +92,6 @@ export const arChrome = {
       'session.slot.9': 'الانتقال إلى الجلسة الأخيرة 9',
       'session.focusSearch': 'البحث في الجلسات',
       'session.togglePin': 'تثبيت / إلغاء تثبيت الجلسة الحالية',
-      'session.settle': 'إنهاء المحادثات أو إعادة فتحها',
-      'session.undoSettle': 'التراجع عن الإنهاء',
       'conversation.scrollPageUp': 'تمرير المحادثة صفحة إلى الأعلى',
       'conversation.scrollPageDown': 'تمرير المحادثة صفحة إلى الأسفل',
       'workspace.newWorktree': 'worktree جديد',

@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated, Any, Callable, Optional
+from typing import Annotated, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -393,7 +393,7 @@ def get_sessions(
             include_subagents, exclude_list = subagent_listing_scope(
                 home, source=source or None, sources=source_list or None,
                 exclude_sources=_csv(exclude_sources) or None)
-            scope: dict[str, Any] = dict(
+            scope = dict(
                 source=source or None, sources=source_list or None,
                 exclude_sources=exclude_list or None, cwd_prefix=(cwd_prefix or None),
                 min_message_count=min_message_count, include_archived=include_archived,
@@ -474,61 +474,25 @@ def _is_compression_edge(child, parent) -> bool:
         and started_at >= parent_ended_at)
 
 
-def _search_listing_fields(entry) -> dict:
-    """What the desktop files a listed row by, and names it by in a settle: its project, its branch parent, whether it
-    is settled, how many turns it has run, and its last message."""
-    listed = entry.as_list_row()
-    keys = ("cwd", "git_repo_root", "project_id", "settled_at", "settle_revision", "runtime_revision", "runtime_generation",
-            "last_message_id", "_branched_from", "_reset_from")
-    return {**{key: listed[key] for key in keys if key in listed}, "pinned": entry.session.pinned}
-
-
-def _hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
-    # `last_active` rides only on id-match rows (sessions table); FTS
-    # hits have no row recency and leave it null so the desktop can
-    # fall back to session_started instead of inventing one.
-    return {
-        "snippet": snippet, "role": role, "source": source,
-        "model": model, "session_started": session_started,
-        "last_active": last_active}
-
-
-def _entry_hit(entry, fallback: str) -> tuple[str, dict]:
+def _search_filing_fields(entry) -> dict:
+    """What a listed row tells of where its chat is filed, and what a settle or reopen names it by."""
     row = entry.session
-    return row.session_id, _hit_payload(
-        entry.preview.strip() or fallback, None, row.source, row.model, row.started_at, entry.last_active)
-
-
-def _fill_from_lane(read_lane: Callable, fetch: int, *, add: Callable, short: Callable[[], bool], grow: bool) -> None:
-    """Add a search lane's first ``fetch`` hits, as far as the answer is ``short``: each costs reads of its own. To
-    ``grow`` is to read the lane again from the top with a larger limit while it still is: hits collapse into
-    conversations, so an offset into them would mean nothing."""
-    while short():
-        hits = read_lane(fetch)
-        for sid, payload in hits:
-            if not short():
-                return
-            add(sid, payload)
-        if not grow or len(hits) < fetch:
-            return
-        fetch *= 4
+    return {
+        "cwd": row.cwd, "git_repo_root": row.git_repo_root, "project_id": row.project_id, "pinned": row.pinned,
+        "settled_at": row.settled_at, "settle_revision": row.settle_revision, "last_message_id": entry.last_message_id,
+        "_branched_from": row.branched_from, "_reset_from": row.reset_from}
 
 
 @search_router.get("/api/sessions/search")
 async def search_sessions(
     q: str = "", limit: int = 20, profile: Optional[str] = None, source: str | None = None,
-    sources: str | None = None, exclude_sources: str | None = None,
-    offset: Annotated[Optional[int], Query(ge=0)] = None):
+    sources: str | None = None, exclude_sources: str | None = None):
     """Search sessions by ID (first) plus FTS5 message content.
 
     Results are deduped by compression lineage, not raw ``session_id``:
     auto-compression rotates a chat onto a fresh id and leaves the old segment
     in the FTS index.  Branches also use ``parent_session_id`` but are real
     alternate conversations — they are NOT collapsed into the parent.
-
-    ``offset`` pages the whole history: it counts conversations, the answer adds ``has_more``, and
-    title and ID matches lead, so no number of content matches can hold them back. Without it the
-    answer is one page.
     """
     if not q or not q.strip():
         return {"results": []}
@@ -542,11 +506,6 @@ async def search_sessions(
             include_sources = [source_filter] if source_filter else (source_list or None)
             exclude_list = _csv(exclude_sources)
             now = time.time()
-            paged = offset is not None
-            start = offset or 0
-            end = start + safe_limit
-            # One conversation past the page tells whether there is more.
-            wanted = end + 1 if paged else end
 
             def get_session(sid):
                 try:
@@ -594,24 +553,15 @@ async def search_sessions(
             # One keyspace for id-hits and content-hits, keyed by lineage root;
             # first hit wins, and ID matches run first.
             seen: dict = {}
-            tips: set = set()
 
             def add_lineage_result(raw_sid: str, payload: dict) -> None:
                 if not raw_sid:
                     return
                 root = compression_root(raw_sid)
-                if root in seen or len(seen) >= wanted:
+                if root in seen or len(seen) >= safe_limit:
                     return
-                sid = lineage_tip(raw_sid)
-                if paged:
-                    # A continuation stamped before its parent ended reads as its own root, but both open one chat.
-                    if sid in tips:
-                        return
-                    tips.add(sid)
-                    if not start <= len(seen) < end:
-                        seen[root] = None  # holds its place; only the page's own rows are read in full
-                        return
                 payload = dict(payload)
+                sid = lineage_tip(raw_sid)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root
                 payload["profile"] = row_profile
@@ -640,65 +590,79 @@ async def search_sessions(
                         "preview": entry.preview or None,
                         "parent_session_id": row.parent_session_id,
                         "profile": _serving_profile(profile),
-                        "archived": row.archived})
-                    payload.update(_search_listing_fields(entry) if paged else {})
+                        "archived": row.archived,
+                        **_search_filing_fields(entry)})
                 else:
                     payload["id"] = sid
                 seen[root] = payload
 
-            fill = functools.partial(
-                _fill_from_lane, add=add_lineage_result, short=lambda: len(seen) < wanted, grow=paged)
+            def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
+                # `last_active` rides only on id-match rows (sessions table); FTS
+                # hits have no row recency and leave it null so the desktop can
+                # fall back to session_started instead of inventing one.
+                return {
+                    "snippet": snippet, "role": role, "source": source,
+                    "model": model, "session_started": session_started,
+                    "last_active": last_active}
 
-            def id_lane(fetch: int) -> list:
-                return [_entry_hit(entry, f"Session ID: {entry.session.session_id}")
-                        for entry in store.sessions.search_by_id(
-                            q, limit=fetch, include_archived=True, sources=include_sources,
-                            exclude_sources=exclude_list)]
+            # Direct ID matches first (pasted ids never appear in message text).
+            for entry in store.sessions.search_by_id(
+                q, limit=safe_limit, include_archived=True, sources=include_sources,
+                exclude_sources=exclude_list):
+                row = entry.session
+                sid = row.session_id
+                preview = entry.preview.strip()
+                snippet = preview or f"Session ID: {sid}"
+                add_lineage_result(sid, hit_payload(
+                    snippet, None, row.source, row.model, row.started_at, entry.last_active))
 
             # Prefix wildcards so partial words match ("nimb" -> "nimb*");
             # quoted phrases and existing wildcards are kept as-is.
             prefix_query = " ".join(
                 tok if tok.startswith('"') or tok.endswith("*") else tok + "*"
                 for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
+            # Over-fetch so lineage dedup can still surface `limit` distinct
+            # conversations when several hits collapse onto one root.
+            matches = store.search.search_messages(
+                prefix_query, source_filter=include_sources,
+                exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
+                fields=("session_id", "role", "snippet", "source", "model", "session_started"))
+            for m in matches:
+                if len(seen) >= safe_limit:
+                    break
+                add_lineage_result(
+                    m.session_id,
+                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
 
-            def content_lane(fetch: int) -> list:
-                return [(m.session_id, _hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
-                        for m in store.search.search_messages(
-                            prefix_query, source_filter=include_sources,
-                            exclude_sources=exclude_list or None, limit=fetch,
-                            fields=("session_id", "role", "snippet", "source", "model", "session_started"))]
-
-            # Titles have their own lane (#66242): the FTS index
+            # Title matches fill any remaining slots (#66242): the FTS index
             # only covers message content, so a term that lives solely in a
             # manually-set sessions.title would otherwise return nothing. The
             # DB layer already knows how to LIKE-match titles across the whole
             # compression chain (the listing's ``search_text``, the same
             # helper the sidebar listing uses), so reuse it rather than adding
-            # a second title query path here.
-            def title_lane(fetch: int) -> list:
-                return [_entry_hit(entry, f"Session title matched: {q.strip()}")
-                        for entry in store.sessions.list_sessions(
-                            SessionQuery(search_text=q.strip(), include_archived=True, order=SessionOrder.LAST_ACTIVE,
-                                         sources=tuple(include_sources) if include_sources else None,
-                                         exclude_sources=tuple(exclude_list)),
-                            SessionWindow(limit=fetch))]
-
-            # Over-fetch so lineage dedup can still surface `limit` distinct
-            # conversations when several hits collapse onto one root.
-            content_fetch = max(wanted * 5, 50)
-            if paged:
-                # ``search_text`` matches ids too. A lane that fails here fails the page: skipping it
-                # would shift every later offset.
-                fill(title_lane, wanted)
-                fill(content_lane, content_fetch)
-                return {"results": [row for row in seen.values() if row], "has_more": len(seen) > end}
-            # Direct ID matches first (pasted ids never appear in message text), titles in what is left.
-            fill(id_lane, safe_limit)
-            fill(content_lane, content_fetch)
-            try:
-                fill(title_lane, safe_limit)
-            except Exception:  # health: allow BLE001 -- best-effort supplement lane: an old/odd store that rejects the search_query read must not fail the id+content results already collected
-                _log.debug("Title-match supplement skipped for %r", q[: 200])
+            # a second title query path here. Best-effort: an old/odd store
+            # that rejects the call just skips the lane.
+            if len(seen) < safe_limit:
+                try:
+                    title_rows = store.sessions.list_sessions(
+                        SessionQuery(search_text=q.strip(), include_archived=True, order=SessionOrder.LAST_ACTIVE,
+                                     sources=tuple(include_sources) if include_sources else None,
+                                     exclude_sources=tuple(exclude_list)),
+                        SessionWindow(limit=safe_limit))
+                except Exception:  # health: allow BLE001 -- best-effort supplement lane: an old/odd store that rejects the search_query read must not fail the id+content results already collected
+                    _log.debug("Title-match supplement skipped for %r", q[: 200])
+                    title_rows = []
+                for entry in title_rows:
+                    if len(seen) >= safe_limit:
+                        break
+                    row = entry.session
+                    sid = row.session_id
+                    if not sid:
+                        continue
+                    preview = entry.preview.strip()
+                    add_lineage_result(
+                        sid, hit_payload(preview or f"Session title matched: {q.strip()}",
+                                         None, row.source, row.model, row.started_at, entry.last_active))
             return {"results": list(seen.values())}
 
         # FTS over a large state.db is the slowest read here; keep it (and the uninitialized-store

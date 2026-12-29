@@ -19,7 +19,7 @@ import * as path from 'node:path'
 
 import { expect, type Page, test } from '@playwright/test'
 
-import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences, SIDEBAR_BY_AGENT } from '../ui-preferences-seed'
+import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-seed'
 
 import {
   backendProcesses,
@@ -86,8 +86,8 @@ test('remote backend: first chat, image bytes not client paths, rename across a 
   const clientBox = createCoreSandbox('remote-client')
   writeProviderHome(backendBox.hermesHome, provider.url, 'agent:\n  image_input_mode: native\n')
   // Desktop reads ui-preferences.json from its own machine's home, never the remote backend's, so the
-  // client needs what writeProviderHome seeds too (and no local provider).
-  seedUiPreferences(clientBox.hermesHome, { ...DISCOVERY_SPLASHES_SEEN, ...SIDEBAR_BY_AGENT }, { overwrite: false })
+  // client needs the seen splash marks too (and no local provider).
+  seedUiPreferences(clientBox.hermesHome, DISCOVERY_SPLASHES_SEEN, { overwrite: false })
   // The client-only folder is hidden from the backend (private mount
   // namespace), so a path attach would really miss like on another machine.
   const picturesDir = path.join(clientBox.root, 'client-only-pictures')

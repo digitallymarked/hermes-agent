@@ -4,8 +4,8 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
-import { $inboxSidebarChoice, setInboxSidebar, setInboxSidebarFromConfig } from '@/store/chat-inbox'
 import { $gateway } from '@/store/gateway'
+import { $inboxSidebar } from '@/store/inbox-view'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -93,67 +93,30 @@ describe('ChatRoutesSurface', () => {
   })
 })
 
-describe('SidebarSurface in the redesign', () => {
-  beforeEach(() => $shellChoice.set(true))
-
-  afterEach(() => {
-    $inboxSidebarChoice.set(null)
-    setInboxSidebarFromConfig(true)
-  })
-
+describe('SidebarSurface', () => {
   const shown = () => ['by-agent', 'one-list'].filter(id => screen.queryByTestId(id))
 
-  it('draws the one list from the first paint, the sidebar by agent where it is turned off, and swaps at once', () => {
+  const mount = () =>
     render(
       <MemoryRouter>
         <SidebarSurface actions={{} as SidebarActions} currentView="chat" />
       </MemoryRouter>
     )
 
-    expect(shown()).toEqual(['one-list'])
+  afterEach(() => $inboxSidebar.set(false))
 
-    act(() => setInboxSidebarFromConfig(false))
+  it('is the sidebar by agent until the one list is chosen, and swaps at once', () => {
+    $shellChoice.set(true)
+    mount()
     expect(shown()).toEqual(['by-agent'])
 
-    act(() => setInboxSidebar(true))
+    act(() => $inboxSidebar.set(true))
     expect(shown()).toEqual(['one-list'])
-
-    act(() => setInboxSidebar(false))
-    expect(shown()).toEqual(['by-agent'])
   })
 
-  it('draws the one list where nobody has chosen, and once it is switched off the sidebar by agent, after a reload too', async () => {
-    /** What a reload keeps is what this browser has stored. */
-    const reload = async () => {
-      cleanup()
-      vi.resetModules()
-      const [surfaces, inbox] = await Promise.all([import('./surfaces'), import('@/store/chat-inbox')])
-      render(
-        <MemoryRouter>
-          <surfaces.SidebarSurface actions={{} as SidebarActions} currentView="chat" />
-        </MemoryRouter>
-      )
-
-      return inbox
-    }
-
-    const { setInboxSidebar: choose } = await reload()
-    expect(shown()).toEqual(['one-list'])
-
-    act(() => choose(false))
-    expect(shown()).toEqual(['by-agent'])
-    await reload()
-    expect(shown()).toEqual(['by-agent'])
-  })
-
-  it('leaves a return to the classic shell its own sidebar', () => {
-    $shellChoice.set(false)
-    render(
-      <MemoryRouter>
-        <SidebarSurface actions={{} as SidebarActions} currentView="chat" />
-      </MemoryRouter>
-    )
-
+  it('leaves the classic shell its own sidebar, whatever was chosen', () => {
+    $inboxSidebar.set(true)
+    mount()
     expect(shown()).toEqual([])
   })
 })

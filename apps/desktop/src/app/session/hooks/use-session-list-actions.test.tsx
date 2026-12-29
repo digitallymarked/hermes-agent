@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesConnection } from '@/global'
 import { type SessionInfo, setApiRequestConnection, type SidebarSessionsResponse } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $cronJobs, setCronJobs } from '@/store/cron'
 import {
@@ -16,13 +15,14 @@ import {
   recoverActiveSourceAfterFailedGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
-import { $portalProjectSessions } from '@/store/portal-projects'
+import { $inboxSidebar } from '@/store/inbox-view'
 import { ALL_PROFILES } from '@/store/profile'
 import {
   $cronSessions,
   $messagingPlatformTotals,
   $messagingSessions,
   $messagingTruncated,
+  $selectedStoredSessionId,
   $sessionProfilesFailed,
   $sessionProfilesTruncated,
   $sessionProfilesUsage,
@@ -42,16 +42,14 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
-import { unsettleSessions } from '@/store/session-settled'
 import {
   $workingSessionIds,
   clearAllSessionStates,
   publishSessionState,
   recordSessionEventScope
 } from '@/store/session-states'
-import { $shellChoice } from '@/store/shell-variant'
+import { setPortalPreferred } from '@/store/shell-variant'
 import { resetSidebarSnapshotLiveState } from '@/store/sidebar-snapshot'
-import { settleBackend } from '@/test/settle-backend'
 
 import { deferred } from '../../../test/deferred'
 
@@ -1576,235 +1574,58 @@ describe('a sidebar refresh keeps messaging rows paged in with Load more', () =>
   })
 })
 
-// The Inbox keeps them on a shelf of its own; to every other sidebar they are chats like any other.
-describe('settled chats in the lists', () => {
-  const recents = [row('new'), row('settled', { settled_at: 2000 }), row('old')]
-  const signal = recents.map(chat => ({ ...chat, id: `signal-${chat.id}`, source: 'signal' }))
-  const ids = (chats: readonly SessionInfo[]) => chats.map(chat => chat.id)
+describe('a switch between the Inbox and the sidebar by agent', () => {
+  const chats = Array.from({ length: 180 }, (_, i) =>
+    row(`tg-${i}`, { last_active: 1000 - i, settled_at: i % 60 === 0 ? 1 : null, source: 'telegram' })
+  )
 
-  /** The backend's own rule: `settled=exclude` leaves them out, and a request without it lists them. */
-  const listing = (chats: SessionInfo[], asked: unknown) =>
-    (asked as { settled?: string }).settled === 'exclude' ? chats.filter(chat => !chat.settled_at) : chats
+  const listed = (settled?: string) => chats.filter(chat => settled !== 'exclude' || !chat.settled_at)
+  const ids = () => $messagingSessions.get().map(session => session.id)
 
-  const messagingPage =
-    (chats: SessionInfo[]) =>
-    async (...args: unknown[]) => {
-      const sessions = listing(chats, args[5])
-
-      return { sessions, total: sessions.length }
-    }
-
-  const mount = () => renderHook(() => useSessionListActions({ profileScope: 'default' })).result.current
-
-  beforeEach(() => {
-    listAllProfileSessions.mockImplementation(messagingPage(signal))
-    listSidebarSessions.mockImplementation(async asked =>
-      sidebar({ sessions: listing(recents, asked) }, [], listing(signal, asked))
+  /** The Inbox, with every chat that is not settled paged in. */
+  const pagedInbox = async () => {
+    listSidebarSessions.mockImplementation(async ({ settled }) =>
+      sidebar({ sessions: [] }, [], listed(settled).slice(0, MESSAGING_SECTION_LIMIT))
     )
-  })
+    listAllProfileSessions.mockImplementation(async (limit, _min, _archived, _order, _profile, { settled }) => ({
+      sessions: listed(settled).slice(0, limit),
+      total: listed(settled).length
+    }))
+    setPortalPreferred(true)
+    $inboxSidebar.set(true)
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    await act(() => result.current.refreshSessions())
+    await act(() => result.current.loadMoreMessagingForPlatform('telegram'))
+    await act(() => result.current.loadMoreMessagingForPlatform('telegram'))
+    expect(ids()).toHaveLength(177)
+
+    return result
+  }
 
   afterEach(() => {
-    $shellChoice.set(null)
-    $inboxSidebarChoice.set(null)
+    $inboxSidebar.set(false)
+    $selectedStoredSessionId.set(null)
   })
 
-  it.each([
-    { inbox: true, open: true, portal: true, sidebar: 'the Inbox lists open chats alone' },
-    { inbox: false, open: false, portal: true, sidebar: 'the sidebar by agent lists every chat in its place' },
-    { inbox: true, open: false, portal: false, sidebar: 'the classic sidebar lists every chat in its place' }
-  ])('$sidebar, on a refresh and on a further page', async ({ inbox, open, portal }) => {
-    const only = (chats: SessionInfo[]) => ids(open ? chats.filter(chat => !chat.settled_at) : chats)
-    $shellChoice.set(portal)
-    setInboxSidebar(inbox)
-    const actions = mount()
+  it('starts paging over, with nothing left of what the other list knew', async () => {
+    const result = await pagedInbox()
+    await act(async () => $inboxSidebar.set(false))
 
-    await act(() => actions.refreshSessions())
-    expect(ids($sessions.get())).toEqual(only(recents))
-    expect(ids($messagingSessions.get())).toEqual(only(signal))
-
-    setMessagingSessions([])
-    await act(() => actions.refreshMessagingSessions())
-    expect(ids($messagingSessions.get())).toEqual(only(signal))
-
-    await act(() => actions.loadMoreMessagingForPlatform('signal'))
-    expect(ids($messagingSessions.get())).toEqual(only(signal))
-  })
-
-  it('are read again at once when the Inbox and the sidebar by agent change places', async () => {
-    const actions = mount()
-    await act(() => actions.refreshSessions())
-    // A project's chats, paged in for the Inbox.
-    $portalProjectSessions.set({
-      web: { failed: false, loading: false, sessionCount: 2, sessionIds: ['new'], sessions: [row('new')] }
-    })
-
-    await act(async () => setInboxSidebar(false))
-    expect(ids($sessions.get())).toEqual(ids(recents))
-    expect(ids($messagingSessions.get())).toEqual(ids(signal))
-    expect($portalProjectSessions.get().web.sessions).toBeNull()
-
-    await act(async () => setInboxSidebar(true))
-    expect(ids($sessions.get())).toEqual(['new', 'old'])
-    expect(ids($messagingSessions.get())).toEqual(['signal-new', 'signal-old'])
-  })
-
-  it('one that another window brought back is open with the next refresh, though nothing else on its row has moved', async () => {
-    const settled = (chats: SessionInfo[]) => chats.map(chat => ({ ...chat, settled_at: 2000 }))
-    const open = [row('back', { settled_at: null })]
-    const openSignal = open.map(chat => ({ ...chat, id: 'signal-back', source: 'signal' }))
-    listSidebarSessions.mockResolvedValue(sidebar({ sessions: open }, [], openSignal))
-    listAllProfileSessions.mockImplementation(messagingPage(openSignal))
-    const actions = mount()
-    setSessions(settled(open))
-    setMessagingSessions(settled(openSignal))
-
-    await act(() => actions.refreshSessions())
-    expect([...$sessions.get(), ...$messagingSessions.get()]).toEqual([...open, ...openSignal])
-
-    setMessagingSessions(settled(openSignal))
-    await act(() => actions.refreshMessagingSessions())
-    expect($messagingSessions.get()).toEqual(openSignal)
-  })
-
-  describe.each([
-    { list: () => $sessions.get(), read: (on: ReturnType<typeof mount>) => on.refreshSessions(), what: 'the list' },
-    {
-      list: () => $messagingSessions.get(),
-      read: (on: ReturnType<typeof mount>) => on.refreshMessagingSessions(),
-      what: 'the messaging chats'
-    },
-    {
-      list: () => $messagingSessions.get(),
-      read: (on: ReturnType<typeof mount>) => on.loadMoreMessagingForPlatform('signal'),
-      what: 'a further page of them'
-    }
-  ])('of which one is reopened while $what are on their way', ({ list, read, what }) => {
-    const chat = (what === 'the list' ? recents : signal)[1]
-    const bridge = window.hermesDesktop
-    let firstAnswer = deferred<void>()
-
-    beforeEach(async () => {
-      const real = await vi.importActual<Record<string, (...args: unknown[]) => never>>('@/hermes')
-      const server = settleBackend(() => 3000)
-      let asked = 0
-      server.change(chat.id, { settledAt: 2000 })
-      firstAnswer = deferred<void>()
-      listAllProfileSessions.mockImplementation(real.listAllProfileSessions)
-      listSidebarSessions.mockImplementation(real.listSidebarSessions)
-
-      window.hermesDesktop = {
-        ...bridge,
-        api: async ({ body, method, path }: { body?: object; method?: string; path: string }) => {
-          if (method === 'PATCH' || path.includes('/mutation-snapshot')) {
-            return method === 'PATCH' ? server.patch(chat.id, body ?? {}) : server.snapshot(chat.id)
-          }
-
-          // A page is what the gateway had when it was asked, however long it is on its way.
-          const open = (rows: SessionInfo[]) => rows.filter(({ id }) => server.chat(id).settledAt === null)
-          const page = { ...sidebar({ sessions: open(recents) }, [], open(signal)), sessions: open(signal), total: 3 }
-          asked += 1
-
-          if (asked === 1) {
-            await firstAnswer.promise
-          }
-
-          return page
-        }
-      } as typeof window.hermesDesktop
-    })
-
-    afterEach(() => {
-      window.hermesDesktop = bridge
-    })
-
-    it.each([
-      { again: false, how: 'that answer' },
-      { again: true, how: 'a read made after it, which that answer could have served' }
-    ])('$how does not take the chat away again', async ({ again }) => {
-      const actions = mount()
-      await act(async () => {
-        const reading = [read(actions)]
-        await unsettleSessions([chat])
-
-        if (again) {
-          reading.push(read(actions))
-        }
-
-        firstAnswer.resolve()
-        await Promise.all(reading)
-      })
-
-      expect(ids(list())).toContain(chat.id)
-    })
-  })
-
-  it('a messaging page asked for before the change is not published after it', async () => {
-    const pending = deferred<{ sessions: SessionInfo[]; total: number }>()
-    const actions = mount()
-    await act(() => actions.refreshSessions())
-    listAllProfileSessions.mockReturnValue(pending.promise)
-    const asked = [actions.refreshMessagingSessions(), actions.loadMoreMessagingForPlatform('signal')]
-
-    await act(async () => setInboxSidebar(false))
-    await act(async () => {
-      pending.resolve({ sessions: listing(signal, { settled: 'exclude' }), total: 2 })
-      await Promise.all(asked)
-    })
-
-    expect(ids($messagingSessions.get())).toEqual(ids(signal))
+    expect(ids()).toEqual(chats.slice(0, MESSAGING_SECTION_LIMIT).map(chat => chat.id))
     expect($messagingPlatformTotals.get()).toEqual({})
-  })
-
-  it('messaging chats the Inbox paged in are paged in anew, with the settled ones among them', async () => {
-    // A seed at its cap says nothing of older chats, so a refresh carries the paged-in ones forward.
-    const seed = Array.from({ length: MESSAGING_SECTION_LIMIT }, (_, i) =>
-      row(`seed-${i}`, { last_active: 5000 - i, source: 'signal' })
-    )
-    const older = [
-      row('older', { last_active: 100, source: 'signal' }),
-      row('older-settled', { last_active: 90, settled_at: 6000, source: 'signal' }),
-      row('oldest', { last_active: 80, source: 'signal' })
-    ]
-    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], seed))
-    listAllProfileSessions.mockImplementation(messagingPage([...seed, ...older]))
-    const actions = mount()
-    await act(() => actions.refreshSessions())
-    await act(() => actions.loadMoreMessagingForPlatform('signal'))
-    await act(() => actions.refreshSessions())
-    expect(ids($messagingSessions.get())).toEqual([...ids(seed), 'older', 'oldest'])
-
-    await act(async () => setInboxSidebar(false))
-    expect(ids($messagingSessions.get())).toEqual(ids(seed))
-    // Nothing says every chat is loaded, so more are on offer.
     expect($messagingTruncated.get()).toBe(true)
-    expect($messagingPlatformTotals.get()).toEqual({})
 
-    await act(() => actions.loadMoreMessagingForPlatform('signal'))
-    await act(() => actions.refreshSessions())
-    expect(ids($messagingSessions.get())).toEqual(ids([...seed, ...older]))
+    await act(() => result.current.loadMoreMessagingForPlatform('telegram'))
+    await act(() => result.current.refreshSessions())
+    expect(ids()).toEqual(chats.slice(0, 150).map(chat => chat.id))
   })
-})
 
-// None of it shows on the row, but the Inbox files the chat by it.
-describe('a refresh that says only that a chat was read, marked unread or done with a turn', () => {
-  const quiet = { last_read_at: 40, runtime_revision: 4, unread: false }
+  it('keeps the row of the chat that is open', async () => {
+    await pagedInbox()
+    $selectedStoredSessionId.set('tg-170')
+    await act(async () => $inboxSidebar.set(false))
 
-  afterEach(() => $inboxSidebarChoice.set(null))
-
-  it.each([
-    ['read', { last_read_at: 50 }],
-    ['marked unread', { last_read_at: 0, unread: true }],
-    ['done with a turn', { runtime_revision: 5 }]
-  ])('%s: reaches the list with the Inbox on, and leaves it alone otherwise', async (_what, marks) => {
-    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
-    listSidebarSessions.mockImplementation(async () => sidebar({ sessions: [row('chat', { ...quiet, ...marks })] }))
-
-    for (const inbox of [true, false]) {
-      await act(async () => setInboxSidebar(inbox))
-      setSessions([row('chat', quiet)])
-      await act(() => result.current.refreshSessions())
-      expect($sessions.get()).toEqual([row('chat', inbox ? { ...quiet, ...marks } : quiet)])
-    }
+    expect(ids().slice(MESSAGING_SECTION_LIMIT)).toEqual(['tg-170'])
   })
 })
 

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -20,7 +20,7 @@ vi.mock('./canonical-group-labels', () => ({
     removeAttachment: 'Remove', uploadFailed: 'Attachment failed' })
 }))
 
-import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
+import { CanonicalGroupAttachments } from './canonical-group-attachments'
 
 const binding = { connectionId: 'remote-owner', profile: 'reviewer', roomId: 'room' }
 const originalDesktop = window.hermesDesktop
@@ -110,29 +110,4 @@ it('lets the room attach several files from one picker without dropping the firs
   expect(request).toHaveBeenCalledTimes(2)
   expect(changed).toHaveBeenCalledWith([uploaded[0]])
   expect(submit).not.toHaveBeenCalled()
-})
-
-it('tells whoever brought a file that the room has it, and nobody of the files of another', async () => {
-  request.mockImplementation(async (_route, _method, params) => {
-    if (params.name === 'too-large.zip') {throw new Error('too large')}
-
-    return { attachment_id: params.name, kind: params.kind, name: params.name, mime: params.mime, size: 1 }
-  })
-
-  const room: { current: CanonicalGroupUploader | null } = { current: null }
-  const fromDraft: string[] = []
-  const dropped: string[] = []
-
-  const bring = (hears: string[], ...names: string[]) =>
-    room.current!.upload(names.map(name => new File(['x'], name)), ({ name }) => hears.push(name))
-
-  render(<CanonicalGroupAttachments attachments={[]} binding={binding} disabled={false} onChange={vi.fn()} ref={room} />)
-  act(() => {
-    bring(fromDraft, 'route.gpx', 'notes.md')
-    bring(dropped, 'peak.png', 'too-large.zip', 'last.txt')
-  })
-  await screen.findByRole('alert')
-
-  expect(fromDraft).toEqual(['route.gpx', 'notes.md'])
-  expect(dropped).toEqual(['peak.png'])
 })

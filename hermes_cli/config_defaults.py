@@ -2548,9 +2548,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # of the active theme's own sans stack so missing glyphs still fall through. Empty = the
         # theme's face. The terminal pane is terminal.font_family.
         "font_family": "",
-        "inbox_sidebar": True,  # One list of chats in the redesigned sidebar; false = a list per agent. A choice in Settings outranks it.
-        # Git repo discovery for the Projects sidebar. Empty roots are a safe no-op; users must explicitly
-        # configure roots for filesystem scanning. Session-derived projects remain available.
+        # Git repo discovery for the Projects sidebar. Empty roots are a safe
+        # no-op; users must explicitly configure roots for filesystem scanning.
+        # Session-derived projects remain available.
         "repo_scan_enabled": True,
         "repo_scan_roots": [],
         "repo_scan_exclude_paths": [],

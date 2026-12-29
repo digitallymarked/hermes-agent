@@ -3,10 +3,9 @@ import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { useRef } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 const testOverrides = vi.hoisted(() => ({
-  gatewayRouteState: null as null | ((...args: unknown[]) => unknown),
   requestGatewayForAgent: null as null | ((...args: unknown[]) => Promise<unknown>),
   resolveSessionOwner: null as null | ((id: null | string) => Promise<unknown>)
 }))
@@ -26,8 +25,6 @@ vi.mock('@/store/gateway', async importOriginal => {
 
   return {
     ...actual,
-    gatewayRouteState: (...args: unknown[]) =>
-      testOverrides.gatewayRouteState ? testOverrides.gatewayRouteState(...args) : actual.gatewayRouteState(...args),
     requestGatewayForAgent: (...args: unknown[]) =>
       testOverrides.requestGatewayForAgent
         ? testOverrides.requestGatewayForAgent(...args)
@@ -42,18 +39,11 @@ import { captureSubmissionDestination } from '@/app/session/hooks/use-prompt-act
 import { useSessionStateCache } from '@/app/session/hooks/use-session-state-cache'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import { setInboxSidebar } from '@/store/chat-inbox'
-import { $clarifyRequests, setClarifyRequest } from '@/store/clarify'
-import { $backgroundStatusBySession, reconcileBackgroundProcesses } from '@/store/composer-status'
-import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
-import { $inboxOutcomes } from '@/store/inbox-outcomes'
-import { $inboxTurns, watchInboxTurns } from '@/store/inbox-turns'
+import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $sessionsChangeTick } from '@/store/live-sync'
-import { $approvalRequests, clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import {
   $activeSessionId,
   $connection,
-  $gatewayState,
   $selectedStoredSessionId,
   $sessions,
   $unreadFinishedSessionIds,
@@ -62,20 +52,15 @@ import {
   setMessages
 } from '@/store/session'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
-import { isLiveChat } from '@/store/session-settled'
 import {
   $sessionStates,
   $sessionTiles,
   clearAllSessionStates,
-  LIVE_TURN_EVENT_SILENCE_MS,
   parkedReconnects,
   reconcileBusyStatesOnReconnect,
-  recordSessionEventScope,
-  writeSessionState
+  recordSessionEventScope
 } from '@/store/session-states'
 import { $sessionSeenCounts, $unreadFinishedMarkers } from '@/store/session-unread'
-import { $shellChoice, setPortalPreferred } from '@/store/shell-variant'
-import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { createSessionRpcDispatcher } from '../session-rpc-dispatcher'
@@ -164,12 +149,11 @@ function setup(profile = 'default') {
     const sessions = status === 'absent' ? [] : [{ id, session_key: id, status }]
     act(() => rehydrateLiveSessionStatuses({ sessions }, Date.now(), 'default', baseline, connectionId))
   }
-  const mark = () => container.querySelector('.portal-row-mark')?.getAttribute('data-state')
   const check = (step: string, row: 'working' | 'needs-input' | 'unread' | 'idle', cold = false) => {
     const busy = row === 'working' || row === 'needs-input'
     const unread = row === 'unread'
     const actual = {
-      row: mark(),
+      row: container.querySelector('.portal-row-mark')?.getAttribute('data-state'),
       busy: $sessionStates.get()[id]?.busy,
       cached: cached()?.busy,
       unread: $unreadFinishedSessionIds.get().includes(id),
@@ -177,7 +161,7 @@ function setup(profile = 'default') {
     }
     expect.soft(actual, step).toEqual({ row, busy, cached: cold ? undefined : busy, unread, marker: unread })
   }
-  return { cache: result.current.cache, cached, check, event, mark, poll, start }
+  return { cache: result.current.cache, cached, check, event, poll, start }
 }
 
 /** Mount the hook that owns the live-status poll on the production dispatcher, and let its first poll settle. */
@@ -209,19 +193,7 @@ async function mountBackgroundSync(
   await settlePolls()
 }
 
-let timersFaked = false
-let stopDock = () => {}
-
-/** Fake every timer, for a test that waits out the app's own (a silent turn's check). */
-function fakeTimers() {
-  vi.useFakeTimers()
-  timersFaked = true
-}
-
-/** Let `ms` pass on the faked timers, with everything that is due in it. */
-const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
-
-const settlePolls = () => (timersFaked ? wait(0) : act(async () => new Promise<void>(resolve => setTimeout(resolve))))
+const settlePolls = () => act(async () => new Promise<void>(resolve => setTimeout(resolve)))
 
 /** The gateway broadcast that makes the window read its live statuses again. */
 async function pollAgain() {
@@ -229,25 +201,13 @@ async function pollAgain() {
   await settlePolls()
 }
 
-// The sidebar by agent, unless a test turns the Inbox on.
-beforeEach(() => setInboxSidebar(false))
-
 afterEach(() => {
-  stopDock()
-  stopDock = () => {}
-  timersFaked = false
   cleanup()
-  vi.useRealTimers()
-  $shellChoice.set(null)
-  $inboxOutcomes.set({})
-  testOverrides.gatewayRouteState = null
   testOverrides.requestGatewayForAgent = null
   testOverrides.resolveSessionOwner = null
   setPrimaryGateway(null)
   setPrimaryGatewayConnectionId(null)
   vi.unstubAllGlobals()
-  clearAllPrompts()
-  $clarifyRequests.set({})
   clearAllSessionStates()
   resetLiveRuntimeTracking()
   $sessions.set([])
@@ -258,10 +218,6 @@ afterEach(() => {
   $unreadFinishedMarkers.set({})
   $sessionSeenCounts.set({})
   $unreadFinishedSessionIds.set([])
-  $backgroundStatusBySession.set({})
-  $subagentsBySession.set({})
-  $gateway.set(null)
-  $gatewayState.set('idle')
   // Submit records outlive all of the above; one that names no gateway forgets the last.
   recordSessionSubmitScope(id, { connectionId: '', profile: '' })
 })
@@ -649,545 +605,6 @@ it('ignores a late answer about a turn the next reconnect parked', async () => {
   answers[1]({ sessions: [] })
   await settlePolls()
   check('answer about this turn', 'unread')
-})
-
-/** A turn of a second gateway that the Inbox holds through that gateway's own reconnect. */
-function parkOnHomelab() {
-  const mounted = setup()
-  act(() => {
-    setInboxSidebar(true)
-    recordSessionEventScope({ session_id: id, connectionId: 'homelab', profile: 'default' })
-  })
-  mounted.start()
-
-  return { ...mounted, reconnect: () => act(() => reconcileBusyStatesOnReconnect('conn:homelab::default')) }
-}
-
-it('asks a second gateway about the turn its own reconnect parked, as soon as it is back', async () => {
-  const { cache, check, reconnect } = parkOnHomelab()
-  const lists = vi.fn(async (connectionId: unknown, _profile: unknown, method: unknown) => ({
-    sessions:
-      connectionId === 'homelab' && method === 'session.active_list' ? [{ id, session_key: id, status: 'working' }] : []
-  }))
-  testOverrides.requestGatewayForAgent = lists
-  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-
-  reconnect()
-  check('parked for its own gateway', 'idle')
-  await settlePolls()
-  expect(lists).toHaveBeenCalledWith('homelab', 'default', 'session.active_list', {})
-  check('its own gateway answered', 'working')
-})
-
-describe('a turn that asked for the user as its gateway went away', () => {
-  /** Its approval is on screen and its answer is due when the socket drops. */
-  function parkAsking(kind?: 'access') {
-    const mounted = parkOnHomelab()
-    mounted.poll('waiting', $sessionStates.get(), 'homelab')
-    act(() => {
-      setApprovalRequest({ command: 'make', description: '', kind, requestId: 'q1', sessionId: id, target })
-      setClarifyRequest({ questions: [], requestId: 'c1', sessionId: id })
-    })
-    mounted.check('asks', 'needs-input')
-
-    return mounted
-  }
-
-  const target = { path: '/srv' }
-  const listed = (status: string) => [{ id, session_key: id, status }]
-
-  it.each([
-    { cards: 0, row: 'unread', rows: [], said: 'no longer lists it' },
-    { cards: 0, row: 'unread', rows: listed('idle'), said: 'lists it as idle' },
-    { cards: 1, row: 'needs-input', rows: listed('waiting'), said: 'says that it still asks' }
-  ] as const)('stops asking only once the gateway, back again, $said', async ({ cards, row, rows }) => {
-    const { cache, check, reconnect } = parkAsking()
-    const homelab = homelabAway(rows)
-    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-    reconnect()
-    await settlePolls()
-    // Nobody has answered for it: it may ask still.
-    expect($sessionStates.get()[id]?.needsInput).toBe(true)
-
-    homelab.away = false
-    await pollAgain()
-    check('its gateway answered', row)
-    expect(Object.keys($approvalRequests.get())).toHaveLength(cards)
-    expect(Object.keys($clarifyRequests.get())).toHaveLength(cards)
-  })
-
-  it('stops asking where no poll had ever listed the turn, the window’s own gateway included', () => {
-    const { check, poll, start } = setup()
-    act(() => setInboxSidebar(true))
-    start()
-    act(() => void writeSessionState(id, state => ({ ...state, needsInput: true })))
-    check('asks', 'needs-input')
-
-    act(() => reconcileBusyStatesOnReconnect())
-    poll('absent')
-    check('its gateway answered', 'unread')
-  })
-
-  it('goes on asking for a folder, which outlives the turn that needed it', async () => {
-    const { cache, mark, reconnect } = parkAsking('access')
-    const homelab = homelabAway([])
-    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-    reconnect()
-    homelab.away = false
-    await pollAgain()
-
-    expect($sessionStates.get()[id]?.needsInput).toBe(false)
-    expect(mark()).toBe('needs-input')
-  })
-
-  it('goes on asking what it asked after the list was asked for: the answer is older than that', () => {
-    const { mark, poll, reconnect } = parkAsking()
-    reconnect()
-    const asked = $sessionStates.get()
-    act(() => void writeSessionState(id, state => ({ ...state })))
-    poll('absent', asked, 'homelab')
-    expect(mark()).toBe('needs-input')
-  })
-
-  it('is asked about again after an answer that was too old to count, and stops asking with the next', async () => {
-    const { cache, mark, reconnect } = parkAsking()
-    const answers: ((list: unknown) => void)[] = []
-    testOverrides.requestGatewayForAgent = vi.fn((connectionId: unknown) =>
-      connectionId === 'homelab' ? new Promise(resolve => answers.push(resolve)) : Promise.resolve({ sessions: [] })
-    )
-    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-    reconnect()
-    await settlePolls()
-
-    act(() => void writeSessionState(id, state => ({ ...state })))
-    answers.shift()?.({ sessions: [] })
-    await settlePolls()
-    expect(mark()).toBe('needs-input')
-
-    await pollAgain()
-    answers.shift()?.({ sessions: [] })
-    await settlePolls()
-    expect(mark()).toBe('unread')
-    expect([$approvalRequests.get(), $clarifyRequests.get()]).toEqual([{}, {}])
-  })
-
-  it('without the Inbox keeps its mark until its own events say otherwise, as it always did', () => {
-    const { mark, poll, start } = setup()
-    start()
-    act(() => void writeSessionState(id, state => ({ ...state, needsInput: true })))
-    act(() => reconcileBusyStatesOnReconnect())
-    poll('absent')
-    expect(mark()).toBe('needs-input')
-  })
-})
-
-/** The Inbox's Working dock over the same stores: whether it holds the chat. */
-function dockWorking() {
-  stopDock = watchInboxTurns()
-
-  return () => $inboxTurns.get().has(id)
-}
-
-const labelled = () => Object.values($inboxOutcomes.get()).filter(outcome => outcome.kind)
-
-/** `homelab` answers its live list with `rows` once `away` is false; until then it cannot be reached. */
-function homelabAway(rows: readonly object[] = []) {
-  const gateway = { away: true }
-  testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown) => {
-    if (connectionId === 'homelab' && gateway.away) {
-      throw new Error('Hermes gateway unavailable')
-    }
-
-    return { sessions: connectionId === 'homelab' ? rows : [] }
-  })
-
-  return gateway
-}
-
-it.each([
-  { row: 'working', rows: [{ id, session_key: id, status: 'working' }], said: 'is still running' },
-  { row: 'unread', rows: [], said: 'has ended' }
-] as const)(
-  'lets go of a parked turn whose gateway stays away, and takes its word once it says the turn $said',
-  async ({ row, rows }) => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const { cache, check, reconnect } = parkOnHomelab()
-    const inWorking = dockWorking()
-    const homelab = homelabAway(rows)
-    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-
-    reconnect()
-    await settlePolls()
-    await pollAgain()
-    check('unanswered', 'idle')
-    expect(inWorking()).toBe(true)
-
-    // Removed, signed out or parked for good. Nobody said how the turn ended, so the chat leaves Working
-    // with no dot (it reads "Finished") and no label.
-    vi.setSystemTime(Date.now() + 61_000)
-    await pollAgain()
-    check('let go', 'idle')
-    expect(inWorking()).toBe(false)
-    expect(labelled()).toEqual([])
-
-    homelab.away = false
-    await pollAgain()
-    check('its gateway answered', row)
-  }
-)
-
-it.each([
-  { backend: 'its own backend, which this window does not poll', polled: 'remote-a' },
-  { backend: 'the backend this window polls', polled: 'local' }
-])('lets go of a turn the primary reconnect parked once $backend has not answered for it', async ({ polled }) => {
-  vi.useFakeTimers({ toFake: ['Date'] })
-  const { cache, check, start } = setup()
-  act(() => {
-    setInboxSidebar(true)
-    recordSessionEventScope({ session_id: id, connectionId: 'local', profile: 'default' })
-    $selectedStoredSessionId.set('hidden')
-  })
-  start()
-  const inWorking = dockWorking()
-  act(() => reconcileBusyStatesOnReconnect({ connectionId: 'local', primary: true }))
-
-  // The window's poll goes to `polled`. The turn's own gateway, `local`, answers nothing.
-  testOverrides.resolveSessionOwner = vi.fn(async () => ({ connectionId: polled, profile: 'default' }))
-  testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown) => {
-    if (connectionId === 'local') {
-      throw new JsonRpcGatewayError('Internal error', { code: -32603 })
-    }
-
-    return { sessions: [] }
-  })
-  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-  await pollAgain()
-  check('unanswered', 'idle')
-  expect(inWorking()).toBe(true)
-
-  vi.setSystemTime(Date.now() + 61_000)
-  await pollAgain()
-  check('let go', 'idle')
-  expect(inWorking()).toBe(false)
-})
-
-it('does not call a parked turn finished because its gateway is too old to list its turns', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] })
-  const { cache, check, reconnect } = parkOnHomelab()
-  const inWorking = dockWorking()
-  testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown) => {
-    if (connectionId === 'homelab') {
-      throw new JsonRpcGatewayError('Method not found', { code: -32601 })
-    }
-
-    return { sessions: [] }
-  })
-  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-
-  reconnect()
-  await settlePolls()
-  await pollAgain()
-  // It said nothing about the turn. Without the Inbox that lights the dot at once, as it always did.
-  check('refused', 'idle')
-  expect(inWorking()).toBe(true)
-
-  vi.setSystemTime(Date.now() + 61_000)
-  await pollAgain()
-  check('let go', 'idle')
-  expect(inWorking()).toBe(false)
-})
-
-it('gives a turn that is parked again its whole patience, however long ago an earlier park went unanswered', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] })
-  const { cache, check, reconnect, start } = parkOnHomelab()
-  const inWorking = dockWorking()
-  homelabAway()
-  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-
-  reconnect()
-  await settlePolls()
-  // No answer ever came: the chat's own stream carried on, with its next turn.
-  start()
-  check('next turn', 'working')
-
-  vi.setSystemTime(Date.now() + 10 * 60_000)
-  reconnect()
-  await settlePolls()
-  await pollAgain()
-  check('parked again', 'idle')
-  expect(inWorking()).toBe(true)
-})
-
-const homelabChat = makeSessionInfo({ connection_id: 'homelab', id, profile: 'default' })
-
-it('lets go of a running turn whose gateway stops answering for it, and takes it back once it answers', async () => {
-  fakeTimers()
-  const { cache, check, start } = setup()
-  act(() => {
-    setInboxSidebar(true)
-    recordSessionEventScope({ session_id: id, connectionId: 'homelab', profile: 'default' })
-  })
-  start()
-  const inWorking = dockWorking()
-  const homelab = homelabAway([{ id, session_key: id, status: 'working' }])
-  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-  expect(inWorking()).toBe(true)
-
-  // Its socket dropped and never reopened, or its connection was removed: no reconnect ever retires the
-  // claim, and each check on the silent turn goes unanswered.
-  await wait(LIVE_TURN_EVENT_SILENCE_MS + 30_000)
-  check('within the patience', 'working')
-  expect(inWorking()).toBe(true)
-
-  await wait(LIVE_TURN_EVENT_SILENCE_MS * 2)
-  check('let go', 'idle')
-  expect(inWorking()).toBe(false)
-  // Settle no longer refuses the chat as still running.
-  expect(isLiveChat(homelabChat)).toBe(false)
-  expect(labelled()).toEqual([])
-
-  homelab.away = false
-  await pollAgain()
-  check('its gateway answered', 'working')
-  expect(inWorking()).toBe(true)
-})
-
-it('keeps a silent turn in Working without a flicker when its gateway answers within the patience', async () => {
-  fakeTimers()
-  const { cache, check, start } = setup()
-  act(() => {
-    setInboxSidebar(true)
-    recordSessionEventScope({ session_id: id, connectionId: 'homelab', profile: 'default' })
-  })
-  start()
-  dockWorking()
-  const homelab = homelabAway([{ id, session_key: id, status: 'working' }])
-  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-  const docked: boolean[] = []
-  const unsubscribe = $inboxTurns.listen(turns => docked.push(turns.has(id)))
-
-  await wait(LIVE_TURN_EVENT_SILENCE_MS + 30_000)
-  homelab.away = false
-  await wait(LIVE_TURN_EVENT_SILENCE_MS * 4)
-  check('answered in time', 'working')
-  expect(docked).toEqual([])
-  unsubscribe()
-})
-
-it('keeps a silent turn in Working on a gateway that is connected but too old to say how it is doing', async () => {
-  fakeTimers()
-  const { cache, check, start } = setup()
-  act(() => {
-    setInboxSidebar(true)
-    recordSessionEventScope({ session_id: id, connectionId: 'homelab', profile: 'default' })
-  })
-  start()
-  const inWorking = dockWorking()
-  // Its socket is open; it only lacks the method the check asks with.
-  testOverrides.gatewayRouteState = (connectionId: unknown) => ({
-    key: `${connectionId}`,
-    open: connectionId === 'homelab'
-  })
-  testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown) => {
-    if (connectionId === 'homelab') {
-      throw new JsonRpcGatewayError('Method not found', { code: -32601 })
-    }
-
-    return { sessions: [] }
-  })
-  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-
-  await wait(LIVE_TURN_EVENT_SILENCE_MS * 6)
-  check('still running', 'working')
-  expect(inWorking()).toBe(true)
-})
-
-const child = { goal: 'Look it up', status: 'running', subagent_id: 'child', task_index: 0 }
-
-/** Work a chat runs outside its turn: the mark its row shows for it, and how its own event feed told of it. */
-const outsideWork = {
-  'a background process': {
-    mark: 'background',
-    tell: () => reconcileBackgroundProcesses(id, [{ command: 'serve', session_id: 'serve', status: 'running' }])
-  },
-  'a subagent': { mark: 'delegating', tell: () => upsertSubagent(id, child, true, 'subagent.start') }
-}
-type OutsideWork = keyof typeof outsideWork
-const kindsOfWork = Object.keys(outsideWork) as OutsideWork[]
-
-/** The chat's turn is over and `work` of it goes on, on a gateway that then answers or does not. The gateway is
- *  the window's own, or a second one its row names. */
-async function leaveWorkRunning(work: OutsideWork, gateway: 'its own' | 'homelab') {
-  const mounted = setup()
-  const reach = { away: false }
-  const listed = { [work === 'a subagent' ? 'subagents' : 'background']: 1, session_id: id }
-  const answer = async (method: unknown) => {
-    if (reach.away) {
-      throw new Error('Hermes gateway unavailable')
-    }
-
-    return { sessions: method === 'subagent.roster' ? [listed] : [] }
-  }
-  testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown, _profile: unknown, method: unknown) =>
-    connectionId === 'homelab' ? answer(method) : { sessions: [] }
-  )
-  const own = { connectionState: 'open', request: gateway === 'homelab' ? async () => ({ sessions: [] }) : answer }
-  act(() => {
-    setPrimaryGateway(own as never, 'default')
-    $gateway.set(own as never)
-    $gatewayState.set('open')
-
-    if (gateway === 'homelab') {
-      $sessions.set($sessions.get().map(row => ({ ...row, connection_id: 'homelab' })))
-      recordSessionEventScope({ session_id: id, connectionId: 'homelab', profile: 'default' })
-    }
-  })
-  mounted.start()
-  mounted.event('message.complete', { text: 'Done' })
-  await mountBackgroundSync(mounted.cache, { activeConnectionId: 'local' })
-  act(outsideWork[work].tell)
-
-  return { ...mounted, reach }
-}
-
-describe.each(kindsOfWork)('a chat whose turn is over with %s left running', work => {
-  it('leaves Working once its gateway has stopped answering for it, and is back when the gateway is', async () => {
-    fakeTimers()
-    act(() => setInboxSidebar(true))
-    const { mark, reach } = await leaveWorkRunning(work, 'homelab')
-    const inWorking = dockWorking()
-    expect(inWorking()).toBe(true)
-
-    // The roster asks a gateway with no open socket once a minute: the first miss is within the patience.
-    reach.away = true
-    await wait(70_000)
-    expect(inWorking()).toBe(true)
-    expect(mark()).toBe(outsideWork[work].mark)
-
-    await wait(120_000)
-    expect(inWorking()).toBe(false)
-    // The gateway did say how the turn itself ended, and the row says no more than that.
-    expect(mark()).toBe('unread')
-    expect(labelled().map(outcome => outcome.kind)).toEqual(['finished'])
-    expect(isLiveChat(homelabChat)).toBe(false)
-
-    reach.away = false
-    await wait(5 * 60_000)
-    expect(inWorking()).toBe(true)
-  })
-
-  it('leaves Working once the window’s own gateway has been gone for as long', async () => {
-    fakeTimers()
-    act(() => setInboxSidebar(true))
-    const { reach } = await leaveWorkRunning(work, 'its own')
-    const inWorking = dockWorking()
-    expect(inWorking()).toBe(true)
-
-    reach.away = true
-    act(() => $gatewayState.set('closed'))
-    await wait(30_000)
-    expect(inWorking()).toBe(true)
-    await wait(40_000)
-    expect(inWorking()).toBe(false)
-
-    reach.away = false
-    act(() => $gatewayState.set('open'))
-    await wait(3_000)
-    expect(inWorking()).toBe(true)
-  })
-
-  it('stays in Working on a gateway too old to say while that one is connected, and no longer', async () => {
-    fakeTimers()
-    act(() => setInboxSidebar(true))
-    await leaveWorkRunning(work, 'homelab')
-    const inWorking = dockWorking()
-    let connected = true
-    testOverrides.gatewayRouteState = (connectionId: unknown) => ({
-      key: `${connectionId}`,
-      open: connectionId === 'homelab' && connected
-    })
-    testOverrides.requestGatewayForAgent = vi.fn(async () => {
-      throw new JsonRpcGatewayError('Method not found', { code: -32601 })
-    })
-
-    await wait(5 * 60_000)
-    expect(inWorking()).toBe(true)
-
-    // It is not asked again once it refused, so its socket is all there is to go by.
-    connected = false
-    await wait(40_000)
-    expect(inWorking()).toBe(true)
-    await wait(40_000)
-    expect(inWorking()).toBe(false)
-
-    connected = true
-    await wait(60_000)
-    expect(inWorking()).toBe(true)
-  })
-})
-
-// The Inbox's setting outlives a return to the classic sidebar, which has no Working dock to hold a chat in
-// and no Finished label: its running mark and its dot are all it can say.
-describe.each([
-  { classic: false, inbox: false, sidebar: 'the Inbox off' },
-  { classic: true, inbox: true, sidebar: 'the Inbox on in Settings and the classic sidebar on screen' }
-])('with $sidebar everything reads as it always did', ({ classic, inbox }) => {
-  function onHomelab() {
-    const mounted = setup()
-    act(() => {
-      setPortalPreferred(!classic)
-      setInboxSidebar(inbox)
-      recordSessionEventScope({ session_id: id, connectionId: 'homelab', profile: 'default' })
-    })
-    mounted.start()
-
-    return mounted
-  }
-
-  it('a turn whose gateway stops answering keeps its running mark', async () => {
-    fakeTimers()
-    const { cache, check } = onHomelab()
-    homelabAway()
-    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-
-    await wait(LIVE_TURN_EVENT_SILENCE_MS * 6)
-    check('still claimed', 'working')
-  })
-
-  it.each(kindsOfWork)('a chat with %s left running keeps its mark while its gateway is away', async work => {
-    fakeTimers()
-    act(() => {
-      setPortalPreferred(!classic)
-      setInboxSidebar(inbox)
-    })
-    const { mark, reach } = await leaveWorkRunning(work, 'homelab')
-
-    reach.away = true
-    await wait(5 * 60_000)
-    expect(mark()).toBe(outsideWork[work].mark)
-    expect(isLiveChat(homelabChat)).toBe(true)
-  })
-
-  it('a second gateway’s own reconnect lights the dot of the turn it retires', () => {
-    const { check } = onHomelab()
-    act(() => reconcileBusyStatesOnReconnect('conn:homelab::default'))
-    check('retired', 'unread')
-  })
-
-  it('a gateway too old to list its turns lights the dot of the one that waited for its list', async () => {
-    const { cache, check } = onHomelab()
-    act(() => reconcileBusyStatesOnReconnect({ connectionId: 'homelab', primary: true }))
-    check('parked', 'idle')
-    testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown) => {
-      if (connectionId === 'homelab') {
-        throw new JsonRpcGatewayError('Method not found', { code: -32601 })
-      }
-
-      return { sessions: [] }
-    })
-    await mountBackgroundSync(cache, { activeConnectionId: 'local' })
-    check('refused', 'unread')
-  })
 })
 
 it('does not reap a runtime rebound to another busy chat before an empty poll', () => {

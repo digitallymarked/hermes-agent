@@ -409,11 +409,6 @@ export class JsonRpcGatewayClient {
     return this.channel.projectSessionsPaging
   }
 
-  /** The connected backend can settle chats and leave them out of project reads (`client.capabilities`). */
-  get settledSessions(): boolean {
-    return this.channel.settledSessions
-  }
-
   /** Resolves once the connected backend's `client.capabilities` handshake has settled. */
   waitForCapabilities(): Promise<void> {
     return this.channel.waitForCapabilities()

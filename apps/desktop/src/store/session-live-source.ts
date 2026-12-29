@@ -1,17 +1,10 @@
 import { backendScopePrefix, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 
-import { ambientOwnerConnectionId } from '@/api/client'
-import type { SessionInfo } from '@/types/hermes'
-
-import { $inboxShowing } from './chat-inbox'
-import { connectionsAlike } from './fleet-roster'
-import { $sessions, lineageAliases, ownerLookupSessionRows, sessionMatchesStoredId } from './session'
+import { $sessions, lineageAliases } from './session'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-router'
 import { liveSnapshotScope } from './session-runtime-owners'
 import {
-  $deferringReconcileUnread,
   $sessionStates,
-  $workingSessionIds,
   knownOwnerForSession,
   type ParkedReconnect,
   parkedReconnects,
@@ -44,47 +37,6 @@ const parkedSource = ({ runtimeId, snapshotScope }: ParkedReconnect) => liveSour
 
 export const ownsParkedReconnect = (scope: string) => (parked: ParkedReconnect) => ranOn(parkedSource(parked), scope)
 
-export function matchesParkedReconnect(
-  runtimeId: string,
-  storedId: string,
-  owns: (parked: ParkedReconnect) => boolean
-): boolean {
-  return [...parkedReconnects].every(([id, entry]) => (id !== storedId && entry.runtimeId !== runtimeId) || owns(entry))
-}
-
-/** A chat's live state is kept under its bare id, which a chat of another agent can share (an imported one). False
- *  where such a listed chat is the one whose agent ran it. Short of that it is this row's: what nothing has
- *  attributed to a backend can be anyone's, and a backend can go by another name than the row's agent does. */
-export function liveStateIsOf(row: SessionInfo): boolean {
-  const runtimes = Object.entries($sessionStates.get()).filter(([runtimeId, state]) =>
-    sessionMatchesStoredId(row, state.storedSessionId ?? runtimeId)
-  )
-
-  const live = runtimes.filter(([, state]) => state.busy || state.needsInput)
-
-  const sources = [
-    ...(live.length > 0 ? live : runtimes).map(([id, state]) => liveSource(id) ?? liveSnapshotScope(state)),
-    ...[...parkedReconnects].flatMap(([id, turn]) => (sessionMatchesStoredId(row, id) ? [parkedSource(turn)] : []))
-  ]
-
-  // Over any connection to its gateway: one that is saved twice lists the chat under both.
-  const ran = (chat: SessionInfo) =>
-    connectionsAlike(chat.connection_id || ambientOwnerConnectionId()).some(connectionId => {
-      const scope = registryBackendScopeKey(connectionId, chat.profile)
-
-      return sources.some(source => ranOn(source, scope))
-    })
-
-  return ran(row) || !ownerLookupSessionRows().some(other => sessionMatchesStoredId(other, row.id) && ran(other))
-}
-
-/** The chats that run or wait by the word of a gateway's list: no event of theirs has come here since, so only its next
- *  list says that this is over. */
-export const listedTurns = (): string[] =>
-  Object.entries($sessionStates.get()).flatMap(([runtimeId, state]) =>
-    (state.busy || state.needsInput) && liveSnapshotScope(state) ? [state.storedSessionId ?? runtimeId] : []
-  )
-
 export function coldLiveSnapshot(runtimeId: string) {
   const state = $sessionStates.get()[runtimeId]
   const scope = state?.busy && liveSnapshotScope(state)
@@ -99,26 +51,6 @@ function ownerForScope(scope: string): SessionOwnerRoute | string {
   return separator < 0
     ? scope
     : { connectionId: scope.slice('conn:'.length, separator), profile: scope.slice(separator + 2) }
-}
-
-/** The gateways whose word parked turns wait for, in the pruner's keys (`liveSessionScopes`). A question the turn
- *  asks, or how it ended, comes over that gateway's own socket. None without the Inbox: parked, a turn is out of
- *  Working and holds no socket, as it always was. */
-export const parkedReconnectScopes = (): string[] =>
-  $inboxShowing.get() ? [...parkedReconnects.values()].flatMap(parked => parkedSource(parked) ?? []) : []
-
-/** Run `look` now, and whenever a turn starts, ends or is parked, once that is through: a busy claim is retired
- *  a moment before its turn is parked, and in between nothing says that the turn may still run. */
-export function watchLiveTurns(look: () => void): () => void {
-  const onceThrough = () => {
-    if (!$deferringReconcileUnread.get()) {
-      look()
-    }
-  }
-
-  const stops = [$workingSessionIds.subscribe(onceThrough), $deferringReconcileUnread.listen(onceThrough)]
-
-  return () => stops.forEach(stop => stop())
 }
 
 /** Whom to ask about the turns a reconnect parked, by backend. A turn no event,

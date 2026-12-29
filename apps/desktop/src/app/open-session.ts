@@ -13,11 +13,9 @@
  *     else open as a stacked session tab (never steals main from under you).
  *   - `window` (⇧⌘-click) — pop into its own window; falls back to `tab` when
  *     the bridge has no session-window support.
- * The Inbox has no tabs: there `stack` and `tab` mean `sidebar`.
  */
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { $activeSessionId, $selectedStoredSessionId, markSessionRead, requestSessionResume } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
@@ -32,12 +30,12 @@ import {
   reuseBlankDraftTile,
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
-import { focusSidebarSession, isCanvasSplit, isStackedWithMain } from '@/store/session-states/chat-splits'
+import { focusSidebarSession } from '@/store/session-states/chat-splits'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
-import { canOpenSessionWindow, isAuxiliaryWindow, openSessionInNewWindow } from '@/store/windows'
+import { canOpenSessionWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { $workspaceIsPage, sessionRoute } from './routes'
-import { noteSessionVisit, windowNavigate } from './shell/session-history'
+import { noteSessionVisit } from './shell/session-history'
 
 export type OpenSessionIntent = 'in-place' | 'main' | 'stack' | 'tab' | 'window'
 
@@ -61,16 +59,6 @@ export interface OpenSessionWorkspaceScope {
 export function mainChatOccupied(activeSessionId: null | string, selectedStoredSessionId: null | string): boolean {
   return Boolean(activeSessionId || selectedStoredSessionId)
 }
-
-/** Whether one chat is open at a time: with the Inbox, whose list is the only way from one to another. A chat popped
- *  out in a window of its own has no list beside it, and keeps its tabs. */
-export const opensOneChat = (): boolean => $inboxShowing.get() && !isAuxiliaryWindow()
-
-/** Whether the chats stacked with main, or with `anchor`, have no tabs to show them, as the Inbox draws none there
- *  unless the canvas is split. They are from before it and there again when it is turned off: until then none of them
- *  is closed, and none comes up by itself. */
-export const hidesChatTabs = (anchor?: string): boolean =>
-  opensOneChat() && !isCanvasSplit() && isStackedWithMain(anchor)
 
 /** Read modifiers the way session rows do — meta OR ctrl for tab, +shift for
  *  window. `base` is what an unmodified select means for the caller: the
@@ -119,8 +107,7 @@ export function openSessionFromPicker(
   // surface and re-focuses the composer through its normal path).
   requestSessionResume(storedSessionId)
 
-  // With one chat open at a time it takes the place of a bot's chat too, instead of a tab beside that.
-  const workspaceScope = opensOneChat() ? { workspaceMode: 'sessions' as const } : focusedSessionWorkspaceScope()
+  const workspaceScope = focusedSessionWorkspaceScope()
   const resolved = workspaceScope.workspaceMode === 'bots' && intent === 'in-place' ? 'stack' : intent
 
   openSession(storedSessionId, navigate, resolved, workspaceScope)
@@ -158,49 +145,16 @@ export function promoteSessionToMain(
   navigateToMainSession(storedSessionId, navigate, ownerRoute, true, true)
 }
 
-/** With one chat open at a time, a chat that asks for a tab takes the place of the open one, as a click in the list
- *  does. A bot's chat has its tab as ever. Whether that is how it was opened. */
-function openInOpenPlace(
-  storedSessionId: string,
-  navigate: OpenSessionNavigate,
-  intent: OpenSessionIntent | 'sidebar',
-  workspaceScope: OpenSessionWorkspaceScope
-): boolean {
-  const asksForTab = intent === 'stack' || intent === 'tab' || (intent === 'window' && !canOpenSessionWindow())
-
-  if (!asksForTab || workspaceScope.workspaceMode === 'bots' || !opensOneChat()) {
-    return false
-  }
-
-  if (canOpenSessionOwner(storedSessionId, workspaceScope.ownerRoute)) {
-    // The route names the chat alone, and another gateway can have one by the same id.
-    if (workspaceScope.ownerRoute) {
-      requestSessionResume(storedSessionId, workspaceScope.ownerRoute)
-    }
-
-    openByIntent(storedSessionId, windowNavigate(navigate), 'sidebar', workspaceScope)
-  }
-
-  return true
-}
-
 export function openSession(
   storedSessionId: string,
   navigate: OpenSessionNavigate,
   intent: OpenSessionIntent | 'sidebar' = 'in-place',
   workspaceScope: OpenSessionWorkspaceScope = { workspaceMode: 'sessions' }
 ): void {
-  if (storedSessionId && !openInOpenPlace(storedSessionId, navigate, intent, workspaceScope)) {
-    openByIntent(storedSessionId, navigate, intent, workspaceScope)
+  if (!storedSessionId) {
+    return
   }
-}
 
-function openByIntent(
-  storedSessionId: string,
-  navigate: OpenSessionNavigate,
-  intent: OpenSessionIntent | 'sidebar',
-  workspaceScope: OpenSessionWorkspaceScope
-): void {
   const popOut = intent === 'window' && canOpenSessionWindow()
 
   // A separate window has its own caches: the redesign's cross-profile list must

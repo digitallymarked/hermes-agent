@@ -70,19 +70,9 @@ export const $sessionColorById = computed(
 // that isn't in `$sessions` — e.g. a project-tree session older than the
 // paginated recents page, opened as a tab — misses the map, so fall back to the
 // same resolver the map is built from.
-//
-// `$projects` holds the active agent's projects alone. A list that knows each
-// chat's project, for every agent, passes that one's color; null is no color.
-export function sessionColorFor(
-  session: null | SessionInfo | undefined,
-  projectColor?: null | string
-): string | undefined {
+export function sessionColorFor(session: null | SessionInfo | undefined): string | undefined {
   if (!session) {
     return undefined
-  }
-
-  if (projectColor !== undefined) {
-    return $sessionColorOverrides.get()[sessionPinId(session)] ?? projectColor ?? undefined
   }
 
   return (

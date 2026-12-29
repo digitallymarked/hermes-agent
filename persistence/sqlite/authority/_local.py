@@ -337,6 +337,7 @@ def adopt_untracked_compression(holder, *, epoch, session_id, expected):
     """
     from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import _commit_local_target, validate_local_lineage
+    from ..conversation._store.settled import carry_mark
     def write(conn):
         _epoch(conn, epoch)
         saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
@@ -352,6 +353,8 @@ def adopt_untracked_compression(holder, *, epoch, session_id, expected):
         children, routed = adoptable
         receipt = with_adopted_compression(receipt, children)
         validate_local_lineage(conn, receipt)
+        parent = conn.execute('SELECT parent_session_id FROM sessions WHERE id=?', (children[0],)).fetchone()[0]
+        carry_mark(conn, parent, children)
         _commit_local_target(conn, receipt, dict(routed, session_id=children[-1]))
     holder._execute_write(write)
 

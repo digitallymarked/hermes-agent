@@ -56,7 +56,6 @@ class _SnapshotData:
     session_limit: int | None
     truncated: bool
     projects: dict[str, _ProjectEntry]
-    settled: str = "include"
 
 
 def _project_snapshot_id(
@@ -177,10 +176,7 @@ def _lookup_snapshot(
     project_id: str,
     snapshot_id: str,
     requested_session_limit: int | None,
-    settled: str,
 ) -> tuple[_ProjectEntry, str] | None:
-    """The kept pages a cursor resumes on. Ones read with another ``settled`` filter are not those: a miss, so the
-    request builds its own and goes on after the cursor's chat, as after an expiry."""
     now = time.monotonic()
     with _SNAPSHOT_LOCK:
         slot = _SNAPSHOTS.get(key)
@@ -188,7 +184,7 @@ def _lookup_snapshot(
             return None
         _SNAPSHOTS.move_to_end(key)
         for snap in (slot.active_project, slot.tree):
-            if snap is None or snap.settled != settled:
+            if snap is None:
                 continue
             if (now - snap.created_at) > SNAPSHOT_TTL_SECONDS:
                 continue
@@ -398,11 +394,9 @@ def build_paged_tree(
     pinned_ids: Any = None,
     running_ids: set[str] | None = None,
     fetch_previews: Callable[[list[str]], dict[str, str]] | None = None,
-    settled: str = "include",
 ) -> tuple[dict[str, Any], str | None]:
     """Run one authoritative hydrated build, cache one bounded snapshot per profile, and slice
-    every project to its newest ``per_project_limit`` chats + shelf + cursor. ``settled`` is the
-    filter ``build_fn`` reads with, kept with the snapshot."""
+    every project to its newest ``per_project_limit`` chats + shelf + cursor."""
     limit = clamp_page_size(per_project_limit)
     pinned_set = _normalize_id_set(pinned_ids)
     running_set = set(running_ids or ())
@@ -435,7 +429,6 @@ def build_paged_tree(
         session_limit=session_limit,
         truncated=session_limit is not None and fetched_count[0] >= session_limit,
         projects=entries,
-        settled=settled,
     )
     _store_snapshot(_profile_key(profile_home, profile_name), snapshot, is_tree=True)
 
@@ -484,10 +477,8 @@ def build_paged_project_sessions(
     pinned_ids: Any = None,
     running_ids: set[str] | None = None,
     fetch_previews: Callable[[list[str]], dict[str, str]] | None = None,
-    settled: str = "include",
 ) -> dict[str, Any] | None:
-    """Return one cursor-paged hydrated ``ProjectTreeNode`` for ``project_id`` (or None). ``settled`` as in
-    :func:`build_paged_tree`."""
+    """Return one cursor-paged hydrated ``ProjectTreeNode`` for ``project_id`` (or None)."""
     page_size = clamp_page_size(limit)
     parsed_cursor = decode_cursor(cursor, project_id) if cursor is not None else None
     pinned_set = _normalize_id_set(pinned_ids)
@@ -497,7 +488,7 @@ def build_paged_project_sessions(
     entry: _ProjectEntry | None = None
     snapshot_id = ""
     if parsed_cursor is not None:
-        hit = _lookup_snapshot(key, project_id, parsed_cursor.snapshot_id, session_limit, settled)
+        hit = _lookup_snapshot(key, project_id, parsed_cursor.snapshot_id, session_limit)
         if hit is not None:
             entry, snapshot_id = hit
 
@@ -527,7 +518,6 @@ def build_paged_project_sessions(
             session_limit=session_limit,
             truncated=session_limit is not None and fetched_count[0] >= session_limit,
             projects={project_id: entry},
-            settled=settled,
         )
         _store_snapshot(key, snapshot, is_tree=False)
 
@@ -605,10 +595,8 @@ def handle_projects_tree_paged(rid: Any, params: dict[str, Any], db: Any) -> dic
     build_tree = _server_build_project_tree(server)
     raw_session_limit = params.get("session_limit")
     session_limit = int(raw_session_limit) if raw_session_limit is not None else None
-    settled = params.get("settled") or "include"
     tree, active_id = build_paged_tree(
-        lambda **kw: build_tree(db, settled=settled, **kw),
-        settled=settled,
+        lambda **kw: build_tree(db, **kw),
         profile_home=profile_home,
         profile_name=profile_name,
         per_project_limit=int(params["per_project_limit"]),
@@ -638,11 +626,9 @@ def handle_project_sessions_paged(
     build_tree = _server_build_project_tree(server)
     raw_session_limit = params.get("session_limit")
     session_limit = int(raw_session_limit) if raw_session_limit is not None else None
-    settled = params.get("settled") or "include"
     try:
         node = build_paged_project_sessions(
-            lambda **kw: build_tree(db, settled=settled, **kw),
-            settled=settled,
+            lambda **kw: build_tree(db, **kw),
             profile_home=profile_home,
             profile_name=profile_name,
             project_id=project_id,

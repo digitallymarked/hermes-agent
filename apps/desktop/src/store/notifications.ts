@@ -22,9 +22,6 @@ import {
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 
 export interface NotificationAction {
-  /** Which action it is, where the notice of another can take its place: its button then goes with it, and a press
-   *  that began on the one does not run the other. */
-  key?: string
   label: string
   onClick: () => void
 }
@@ -608,11 +605,6 @@ export function notifyError(
     },
     category
   )
-}
-
-/** Change a notice in its place, where another `notify` under its id would put it first. */
-export function reviseNotification(id: string, change: Partial<AppNotification>) {
-  $notifications.set($notifications.get().map(item => (item.id === id ? { ...item, ...change } : item)))
 }
 
 export function dismissNotification(id: string) {

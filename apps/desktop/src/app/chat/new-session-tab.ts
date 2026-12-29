@@ -1,11 +1,8 @@
 import { atom } from 'nanostores'
 
-import { hidesChatTabs, mainChatOccupied } from '@/app/open-session'
 import type { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import { $workspaceMode, $workspaceNewSessionTarget, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { type AgentProfileRoute, normalizeProfileKey } from '@/store/profile'
-import { $selectedStoredSessionId } from '@/store/session'
-import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 
 import type { NewSessionSplitHandler } from './new-session-drag'
 import { frontUntouchedDraftTab } from './reuse-draft-tab'
@@ -38,12 +35,12 @@ export function newSessionTabKey(target?: TabTarget): string {
   ])
 }
 
-const pendingCreates = new Map<string, Promise<unknown>>()
+const pendingCreates = new Map<string, Promise<void>>()
 
 /** Run `create` unless one for `key` is still in flight. Clicks made while the first create waits
  *  on the gateway belong to that pending tab (the create fronts it when it lands) rather than each
  *  minting a twin "Untitled chat". Clears on success or failure, so a failed create never latches. */
-function singleFlight(key: string, create: () => Promise<unknown>): void {
+function singleFlight(key: string, create: () => Promise<void>): void {
   if (pendingCreates.has(key)) {
     return
   }
@@ -75,16 +72,8 @@ function singleFlight(key: string, create: () => Promise<unknown>): void {
  * falls THROUGH to the ordinary session rather than refusing: the main strip
  * carries plain session tabs alongside bot chats, so a "+" there must never
  * be dead just because the sidebar's current selection has nowhere to route.
- *
- * Where no strip would show the tab (`hidesChatTabs`) it is the sidebar's New chat.
  */
 export function openNewSessionTab(openNewSessionTile: OpenNewSessionTile): void {
-  if (hidesChatTabs()) {
-    requestSimplifiedNewSession()
-
-    return
-  }
-
   const workspaceOwnerKey = $workspaceOwnerKey.get()
   const workspaceNewSessionTarget = $workspaceNewSessionTarget.get()
 
@@ -109,23 +98,6 @@ export function openNewSessionTab(openNewSessionTile: OpenNewSessionTile): void 
   singleFlight(DEFAULT_TAB_KEY, () => openNewSessionTile('center', { listed: false }))
 }
 
-/** A new chat asked for from outside the workspace (⌘K, ⌘O, "New session in Home", a folder's "+"): it is stacked as a
- *  tab over the chat that main holds, where a strip would show the tab (`hidesChatTabs`). Answers whether it was; if
- *  not, it is to start in main. */
-export function stackNewChat(
-  openNewSessionTile: OpenNewSessionTile,
-  activeSessionId: null | string,
-  target: TabTarget
-): boolean {
-  if (hidesChatTabs() || !mainChatOccupied(activeSessionId, $selectedStoredSessionId.get())) {
-    return false
-  }
-
-  void openNewSessionTile('center', { ...target, listed: false })
-
-  return true
-}
-
 /**
  * A sidebar New chat that stacks a tab (an agent card's "+" while main holds a chat, or a center
  * drop): the same unlisted draft tab, single-flight per target like the tab-strip "+", so a
@@ -134,16 +106,8 @@ export function stackNewChat(
  * A project's "+" is not latched: each click arms its own pending project claim before it gets
  * here, and only the create that carries a claim clears it, so a joined click would strand its
  * claim (a phantom "New chat" row), and folderless projects of one agent share a key.
- *
- * Where no strip would show the tab (`hidesChatTabs`) it is the sidebar's New chat, like ⌘T.
  */
 export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, target?: TabTarget): void {
-  if (hidesChatTabs(target?.anchor)) {
-    requestSimplifiedNewSession()
-
-    return
-  }
-
   const create = () => openNewSessionTile('center', { ...target, listed: false })
 
   if (target?.claimPendingProject) {

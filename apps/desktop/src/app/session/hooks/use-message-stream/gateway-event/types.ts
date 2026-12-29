@@ -4,7 +4,6 @@ import type { MutableRefObject } from 'react'
 
 import type { GatewayEventPayload } from '@/lib/chat-messages'
 import type { ErrorSurface } from '@/lib/error-surface'
-import type { InboxOutcomeKind } from '@/store/inbox-outcomes'
 
 import type { ClientSessionState } from '../../../../types'
 import type { SegmentStamp } from '../segment-identity'
@@ -28,7 +27,7 @@ export interface GatewayEventDeps {
     status?: string,
     responseReused?: boolean,
     failureReason?: string
-  ) => InboxOutcomeKind
+  ) => void
   failAssistantMessage: (
     sessionId: string,
     errorMessage: string,

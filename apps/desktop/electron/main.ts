@@ -504,7 +504,7 @@ import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
-import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, sendProfileApiRequest, staysLocal } from './profile-api-redial'
+import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
@@ -622,7 +622,7 @@ import {
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
-import { assembleSidebarSessionSlices, sessionListSortField, withProfileTruncatedFlag } from './session-slice-assembly'
+import { assembleSidebarSessionSlices, sessionListSortKey, withProfileTruncatedFlag } from './session-slice-assembly'
 import {
   buildInstanceWindowUrl,
   buildSessionWindowUrl,
@@ -14730,7 +14730,6 @@ async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registryS
 async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registrySourcesOverride: RegistrySessionSource[] | null = null, pinned: string | null = null) {
   const limit = Math.max(1, Number(searchParams.get('limit')) || 20)
   const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
-  const order = sessionListSortField(searchParams)
 
   const base = (await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
     prefixForMerge: true,
@@ -14789,10 +14788,10 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
     const getRegistryJson = (descriptor, path) => fetchJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
     // RT-42: count each backend (install_id) once; remote-override profiles are another backend.
     const identity = { primaryBackendId: await primaryBackendInstallId(), unknownPrimaryProfiles: remoteProfiles }
-    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals, remoteErrors)
+    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals)
   }
 
-  const recency = s => s?.[order] ?? s?.started_at ?? 0
+  const recency = sessionListSortKey(searchParams)
   merged.sort((a, b) => recency(b) - recency(a))
   const archivedOnly = searchParams.get('archived') === 'only'
   const ownerScope = ownerSessionScope(primaryProfileTotals, remoteOutcomes, pinned, primaryOwner, registryTotals)
@@ -14958,7 +14957,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   // each profile's on-disk state.db — fine for local profiles, but a remote
   // profile's sessions live on its remote host, so the UI's IDs 404 (or mutations
   // no-op) the moment they run there. Route reads + mutations to the remote.
-  const rerouted = staysLocal(request, primaryProfileKey(), profileHasRemoteOverride) ? undefined : await interceptSessionRequestForRemote(request)
+  const rerouted = await interceptSessionRequestForRemote(request)
 
   if (rerouted !== undefined) {
     return rerouted

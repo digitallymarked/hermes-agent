@@ -1,7 +1,5 @@
 import { atom } from 'nanostores'
 
-import type { GroupNode } from './model'
-
 // Pane visibility owners register their Close and Open handlers here for the tree store to invoke.
 const paneClosers: Record<string, () => void> = {}
 const paneOpeners: Record<string, () => void> = {}
@@ -54,15 +52,3 @@ export function onTabPaneClose(hook: TabCloseHook) {
 
 export const runTabPaneClose = (paneId: string, close: () => void): void =>
   tabCloseHook ? tabCloseHook(paneId, close) : close()
-
-type UntabbedPanes = (group: GroupNode, front: string) => readonly string[]
-
-let findUntabbedPanes: undefined | UntabbedPanes
-
-/** The app shell draws the zone headers (renderer/zone-header-provider.ts), so it says which panes of a zone go
- *  without a tab while `front` is on top. No tab key picks one of them, and none comes up by itself when a tab closes. */
-export function registerUntabbedPanes(find?: UntabbedPanes) {
-  findUntabbedPanes = find
-}
-
-export const untabbedPanes: UntabbedPanes = (group, front) => findUntabbedPanes?.(group, front) ?? []

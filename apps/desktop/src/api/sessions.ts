@@ -175,14 +175,12 @@ export async function listSessions(
 // recents pass `excludeSources: ['cron']`, the cron-jobs section passes
 // `source: 'cron'`. Without this a burst of (always-newest) cron sessions
 // consumes the whole recents page and starves real conversations.
-/** Whether a listing carries settled chats. An older backend ignores it and lists them all. */
-export type SettledFilter = 'exclude' | 'include' | 'only'
-
 export interface SessionSourceFilter {
   source?: string
   excludeSources?: string[]
-  settled?: SettledFilter
-  /** Not the answer of a read already on its way: it may predate a write (`hermesApiFresh`). */
+  /** Leave settled chats out, or list them alone. A gateway older than settling ignores it. */
+  settled?: 'exclude' | 'only'
+  /** Never join a read already on its way, which may predate a write. */
   fresh?: true
 }
 
@@ -284,10 +282,8 @@ export interface SidebarSessionsRequest {
   cronLimit: number
   messagingLimit: number
   messagingExclude: string[]
-  /** Applies to recents and messaging. */
-  settled?: SettledFilter
-  /** As in `SessionSourceFilter`. */
-  fresh?: true
+  /** Leave settled chats out of recents and messaging. */
+  settled?: 'exclude'
 }
 
 // The batched /sidebar endpoint shipped later than the per-slice route, so a
@@ -317,13 +313,11 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
   const [recents, cron, messaging] = await Promise.all([
     listAllProfileSessions(req.recentsLimit, 1, 'exclude', 'recent', req.recentsProfile, {
       excludeSources: req.recentsExclude,
-      fresh: req.fresh,
       settled: req.settled
     }),
     listAllProfileSessions(req.cronLimit, 1, 'exclude', 'recent', req.recentsProfile, { source: 'cron' }),
     listAllProfileSessions(req.messagingLimit, 1, 'exclude', 'recent', req.recentsProfile, {
       excludeSources: req.messagingExclude,
-      fresh: req.fresh,
       settled: req.settled
     })
   ])
@@ -408,7 +402,7 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
   let result: SidebarSessionsResponse
 
   try {
-    result = await (req.fresh ? hermesApiFresh : hermesApi)<SidebarSessionsResponse>({
+    result = await hermesApi<SidebarSessionsResponse>({
       ...listProfileScoped(req.recentsProfile),
       path: `/api/profiles/sessions/sidebar?${params.toString()}`,
       timeoutMs: SESSION_LIST_REQUEST_TIMEOUT_MS
@@ -491,12 +485,12 @@ export function mutateSessionFenced<T>(
 }
 
 function sessionMutationScope(id: string, profile?: ProfileScope) {
-  const pinned = profile && typeof profile === 'object' && profile.pinnedRoute ? profile : null
-  const expectedTransferSource = pinned?.expectedTransferSource
+  const pinned = Boolean(profile && typeof profile === 'object' && profile.pinnedRoute)
 
   return {
-    connectionId: pinned ? (pinned.connectionId ?? null) : getApiRequestConnection(),
-    ...(expectedTransferSource ? { expectedTransferSource } : {}),
+    connectionId: pinned
+      ? ((profile as { connectionId?: null | string }).connectionId ?? null)
+      : getApiRequestConnection(),
     ...sessionScoped(profile),
     ...sessionMutationOwnerPin(id, profile)
   }
@@ -578,92 +572,94 @@ export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: Pr
   )
 }
 
-/** A settle or reopen, and the chat as it was seen. The gateway checks all of that with the write, and changes nothing of
- *  a chat that has moved on since. */
+/** A settle or reopen, with the chat as the user saw it: the gateway changes nothing of one that has moved on. */
 export interface SettleEdit {
-  /** A pin goes off with the settle, and back on with the reopen that takes it back, in the one write. */
-  pinned?: boolean
-  /** Its newest message, 0 for none. Only a settle asks: a message ends one by itself. */
+  /** Its newest message, 0 for none; only a settle asks. */
   seen_message_id?: number
-  /** Where it was filed, if it was picked among the chats of a project. */
+  /** Where it was filed, when it was picked among a project's chats. */
   seen_project?: ProjectMembershipEdit
-  /** The number of its last settle or reopen, or of the one to take back; absent where its row had none. */
+  /** The number of its last settle or reopen. */
   settle_revision?: number
   settled: boolean
 }
 
-/** What a settle or reopen did. */
 export interface SettleReceipt {
-  /** Names the chat's last settle or reopen, this one or a later one, for taking it back. */
   settle_revision: number
-  /** When the chat is settled as of now, whoever settled it; null while it is open. */
   settled_at: null | number
-  /** Whether this write is what made it so. */
+  /** False when the chat was as asked already, or had moved on and was left as it is. */
   settled_changed: boolean
-  /** Whether this write took its pin off. */
-  unpinned: boolean
 }
 
-/** Settles or reopens a chat by one write, which is never made twice: where its answer is lost, the chat is read instead.
- *  `stands` is asked right before it leaves, and none does where that is false. */
+/** `unconfirmed`: the write went out and no answer says what came of it. */
+export type SettleRefusal = 'busy' | 'changed' | 'failed' | 'pinned' | 'unconfirmed'
+
+const SETTLE_REFUSALS = [
+  [/\b(session_busy|unknown_execution)\b/, 'busy'],
+  [/\bsession_pinned\b/, 'pinned'],
+  [/\b(session_archived|revision_conflict|stale_generation)\b/, 'changed']
+] as const
+
+const SETTLE_ATTEMPTS = 3
+
+const isSettleReceipt = (value: unknown): value is SettleReceipt => {
+  const receipt = value as null | Partial<SettleReceipt>
+
+  return typeof receipt?.settle_revision === 'number' && typeof receipt.settled_changed === 'boolean'
+}
+
+type SettleRoute = { connectionId: null | string; pinnedRoute: true; profile: string }
+type GatewayPin = { expectedTransferSource?: string; expectedTransferUrl?: string }
+
+/** Settle or reopen one chat. A conflict with an unrelated edit is tried again on a new revision: what the user saw is in
+ *  `edit`, and checked there. Any other write goes out once. `stands` is asked right before each. */
 export async function setSessionSettledRemote(
   id: string,
   edit: SettleEdit,
-  profile: ProfileScope,
+  route: SettleRoute,
+  pin: GatewayPin,
   stands: () => boolean
-): Promise<SettleReceipt> {
-  const scope = sessionMutationScope(id, profile)
-  const path = `/api/sessions/${encodeURIComponent(id)}`
+): Promise<SettleReceipt | SettleRefusal> {
+  const scope = sessionMutationScope(id, route)
 
-  const {
-    settle_revision,
-    settled_at = null,
-    settled_changed,
-    unpinned = false
-  } = await mutateSessionFenced<Partial<SettleReceipt>>(
-    // A name of its own: the next one asked for is not this one tried again, whatever became of this.
-    JSON.stringify([scope, id, randomUuid()]),
-    () => getSessionMutationSnapshot(id, profile),
-    async identity => {
-      if (!stands()) {
-        throw new Error('stale_generation: the chat is on a gateway that is no longer in use')
-      }
+  for (let attempt = 1; ; attempt += 1) {
+    const snapshot = await getSessionMutationSnapshot(id, route).catch(() => null)
 
-      const body = { ...edit, ...identity, profile: scope.profile }
-
-      try {
-        return await hermesApi({ ...scope, body, method: 'PATCH', path })
-      } catch (error) {
-        if (isDefinitiveSessionMutationRejection(error)) {
-          throw error
-        }
-
-        const query = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
-
-        // Failing here would have its name kept for another try, and there is none.
-        return hermesApiFresh<SessionInfo>({ ...scope, path: path + query }).then(
-          row => receiptFrom(row, edit),
-          () => ({})
-        )
-      }
+    if (!stands()) {
+      return 'changed'
     }
-  )
 
-  if (typeof settle_revision !== 'number' || typeof settled_changed !== 'boolean') {
-    throw new Error('The gateway did not say what became of the chat')
+    if (!snapshot?.exists) {
+      return 'failed'
+    }
+
+    try {
+      const receipt = await hermesApi<unknown>({
+        ...scope,
+        ...pin,
+        body: {
+          ...edit,
+          expected_generation: snapshot.runtime_generation ?? undefined,
+          expected_revision: snapshot.runtime_revision,
+          profile: scope.profile,
+          request_id: randomUuid()
+        },
+        method: 'PATCH',
+        path: `/api/sessions/${encodeURIComponent(id)}`
+      })
+
+      return isSettleReceipt(receipt) ? receipt : 'unconfirmed'
+    } catch (error) {
+      const text = String(error)
+
+      if (attempt < SETTLE_ATTEMPTS && text.includes('revision_conflict')) {
+        continue
+      }
+
+      const refusal = SETTLE_REFUSALS.find(([reason]) => reason.test(text))?.[1]
+
+      return refusal ?? (isDefinitiveSessionMutationRejection(error) ? 'failed' : 'unconfirmed')
+    }
   }
-
-  return { settle_revision, settled_at, settled_changed, unpinned }
-}
-
-/** What a chat's own row tells of a settle or reopen: that made the next number after the one it named, if it was saved.
- *  Nothing where the chat is as it was. No row tells whether a pin went with it. */
-function receiptFrom(row: SessionInfo, { settle_revision: named = 0, settled }: SettleEdit): Partial<SettleReceipt> {
-  const { settle_revision = 0, settled_at = null } = row
-  const isSo = settled === (settled_at !== null)
-  const settled_changed = isSo && settle_revision === Math.abs(named) + 1
-
-  return isSo || settle_revision !== named ? { settle_revision, settled_at, settled_changed } : {}
 }
 
 export function setSessionUnreadRemote(

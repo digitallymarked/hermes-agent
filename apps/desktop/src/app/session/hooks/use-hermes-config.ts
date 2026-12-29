@@ -7,9 +7,7 @@ import { BUILTIN_PERSONALITIES, normalizePersonalityValue, personalityNamesFromC
 import { composerServiceTier } from '@/lib/model-status-label'
 import { normalize } from '@/lib/text'
 import { noteLiveGrantConfig } from '@/lib/voice-live-grant'
-import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/store/busy-input-mode'
-import { setInboxSidebarFromConfig } from '@/store/chat-inbox'
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
 import { $activeGatewayProfile } from '@/store/profile'
 import { localShowReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
@@ -37,7 +35,6 @@ import {
   applyVoiceStopPhraseFromConfig,
   rememberVoiceMaxRecordingSeconds
 } from '@/store/voice-prefs'
-import { isMainWindow } from '@/store/windows'
 import { setChatFontFamilyFromConfig } from '@/themes/chat-font'
 
 /** config.yaml hands back whatever the user wrote — `reasoning_effort: false`
@@ -57,33 +54,6 @@ function normalizeConfigEffort(value: unknown): string {
   return effort === 'false' || effort === 'disabled' ? 'none' : effort
 }
 
-/** The agent this window started on, and which of the reads of its config was the last to answer. */
-interface StartedOn {
-  agent: string
-  answered: number
-  asked: number
-}
-
-/** `desktop.inbox_sidebar` is that of the agent this window started on: the first one whose config it asks for, whatever
- *  comes of that read. The sidebar lists every agent's chats, so opening one with another agent, which reads that
- *  agent's config too, must not swap it. Nor does a window beside the main one decide what the next start opens with.
- *  Called as a config is asked for; returns what takes the value from the answer, whichever agent is shown by then. */
-function inboxSidebarDefaultFor(
-  startedOnRef: MutableRefObject<null | StartedOn>,
-  { connectionId = null, profile }: { connectionId?: null | string; profile: string }
-): (value: unknown) => void {
-  const agent = agentSidebarKey({ connectionId, profile })
-  const startedOn = (startedOnRef.current ??= { agent, answered: 0, asked: 0 })
-  const read = ++startedOn.asked
-
-  return value => {
-    if (agent === startedOn.agent && read > startedOn.answered && isMainWindow()) {
-      startedOn.answered = read
-      setInboxSidebarFromConfig(value)
-    }
-  }
-}
-
 interface HermesConfigOptions {
   activeSessionIdRef: MutableRefObject<string | null>
 }
@@ -91,7 +61,6 @@ interface HermesConfigOptions {
 export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
   const [sttEnabled, setSttEnabled] = useState(true)
   const profileRefreshEpochRef = useRef(0)
-  const startedOnRef = useRef<null | StartedOn>(null)
 
   const refreshHermesConfig = useCallback(
     async (force = false, shouldPublish: () => boolean = () => true) => {
@@ -106,14 +75,9 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
 
       // The ambient owner the unscoped config read below goes to.
       const owner = resolveOwnerNow()
-      const takeInboxSidebarDefault = inboxSidebarDefaultFor(startedOnRef, {
-        connectionId: connection?.connectionId,
-        profile
-      })
 
       try {
         const [config, defaults] = await Promise.all([getHermesConfig(), getHermesConfigDefaults().catch(() => ({}))])
-        takeInboxSidebarDefault(config.desktop?.inbox_sidebar)
 
         const canPublish = () => profileRefreshEpochRef.current === profileRefreshEpoch && shouldPublish()
 

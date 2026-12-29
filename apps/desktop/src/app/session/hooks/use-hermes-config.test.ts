@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { resolveOwnerNow } from '@/api/client'
 import { $terminalFontFamily, setTerminalFontFamilyFromConfig } from '@/app/right-sidebar/terminal/terminal-font'
 import { getHermesConfig } from '@/hermes'
 import { persistString } from '@/lib/storage'
-import { $inboxSidebar, $inboxSidebarChoice, setInboxSidebar, setInboxSidebarFromConfig } from '@/store/chat-inbox'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $showReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import {
   $currentCwd,
@@ -33,13 +31,6 @@ vi.mock('@/hermes', () => ({
   getHermesConfig: vi.fn(),
   setApiRequestProfile: vi.fn(),
   getHermesConfigDefaults: vi.fn().mockResolvedValue({})
-}))
-
-const mainWindow = vi.hoisted(() => ({ is: true }))
-
-vi.mock('@/store/windows', async original => ({
-  ...(await original<object>()),
-  isMainWindow: () => mainWindow.is
 }))
 
 const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
@@ -244,103 +235,5 @@ describe('useHermesConfig refreshHermesConfig', () => {
     expect($currentReasoningEffort.get()).toBe('low')
     expect($currentFastMode.get()).toBe(false)
     expect($currentServiceTier.get()).toBe('normal')
-  })
-
-  describe('the sidebar default, desktop.inbox_sidebar', () => {
-    afterEach(() => {
-      mainWindow.is = true
-      $activeGatewayProfile.set('default')
-      $inboxSidebarChoice.set(null)
-      setInboxSidebarFromConfig(true)
-    })
-
-    /** A window's config reads, each answered with the config given. Its `first` one goes out as it opens. */
-    function openWindow(first?: Promise<unknown>) {
-      const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
-
-      if (first) {
-        vi.mocked(getHermesConfig).mockReturnValueOnce(first as ReturnType<typeof getHermesConfig>)
-        void result.current.refreshHermesConfig()
-      }
-
-      return async (config: Record<string, unknown>, force = false) => {
-        mockConfig(config)
-        await act(async () => {
-          await result.current.refreshHermesConfig(force)
-        })
-      }
-    }
-
-    it('comes with the read the window already makes, under the choice made here', async () => {
-      const read = openWindow()
-      vi.mocked(getHermesConfig).mockClear()
-      await read({ desktop: { inbox_sidebar: false } })
-      expect($inboxSidebar.get()).toBe(false)
-      expect(getHermesConfig).toHaveBeenCalledTimes(1)
-
-      await read({ desktop: { font_family: '' } })
-      expect($inboxSidebar.get()).toBe(true)
-
-      setInboxSidebar(true)
-      await read({ desktop: { inbox_sidebar: false } })
-      expect($inboxSidebar.get()).toBe(true)
-
-      setInboxSidebar(false)
-      await read({ desktop: { inbox_sidebar: true } })
-      expect($inboxSidebar.get()).toBe(false)
-    })
-
-    it('stays that of the agent the window started on when a chat with another agent is opened', async () => {
-      const read = openWindow()
-      await read({ desktop: { inbox_sidebar: false } })
-
-      // The other agent's config says nothing, so its gateway answers with the built-in default.
-      $activeGatewayProfile.set('scout')
-      await read({ desktop: { inbox_sidebar: true } })
-      expect($inboxSidebar.get()).toBe(false)
-
-      $activeGatewayProfile.set('default')
-      await read({ desktop: { inbox_sidebar: true } })
-      expect($inboxSidebar.get()).toBe(true)
-    })
-
-    it.each([
-      ['fails', () => Promise.reject(new Error('timed out'))],
-      ['has no answer yet', () => new Promise(() => {})]
-    ])('is nobody else’s where the first read of that agent’s config %s, and that agent’s again', async (_how, first) => {
-      setInboxSidebarFromConfig(false)
-      const shown: boolean[] = []
-      const stop = $inboxSidebar.listen(on => shown.push(on))
-      const read = openWindow(first())
-
-      $activeGatewayProfile.set('scout')
-      await read({ desktop: { inbox_sidebar: true } }, true)
-      $activeGatewayProfile.set('default')
-      await read({ desktop: { inbox_sidebar: false } }, true)
-      expect(shown).toEqual([])
-
-      await read({ desktop: { inbox_sidebar: true } })
-      expect(shown).toEqual([true])
-      stop()
-    })
-
-    it('comes with that agent’s first answer though the window has gone on to another one by then', async () => {
-      const first = deferred<unknown>()
-      const read = openWindow(first.promise)
-      $activeGatewayProfile.set('scout')
-      await read({ desktop: { inbox_sidebar: true } }, true)
-
-      await act(async () => first.resolve({ desktop: { inbox_sidebar: false } }))
-      expect($inboxSidebar.get()).toBe(false)
-    })
-
-    it('is left alone by a chat popped out in its own window, which starts on the agent of that chat', async () => {
-      setInboxSidebarFromConfig(false)
-      mainWindow.is = false
-      $activeGatewayProfile.set('scout')
-      await openWindow()({ desktop: { inbox_sidebar: true } })
-
-      expect($inboxSidebar.get()).toBe(false)
-    })
   })
 })

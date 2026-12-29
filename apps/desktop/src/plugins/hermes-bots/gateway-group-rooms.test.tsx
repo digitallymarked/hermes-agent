@@ -9,11 +9,9 @@
  */
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
-import type { ReactNode } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { translateBotsIn } from './i18n-test-helper'
 
@@ -41,8 +39,7 @@ import {
   $canonicalGroupBindings,
   $disbandedGatewayRooms,
   forgetCanonicalGroup,
-  refreshGatewayGroupRooms,
-  useGatewayGroupRoomRead
+  refreshGatewayGroupRooms
 } from './canonical-group-registry'
 import { canonicalGroupRequest } from './canonical-groups'
 import { renderGatewayRooms } from './gateway-group-rooms-test-harness'
@@ -190,77 +187,4 @@ it('a disbanded room never comes back: not from a slow read, a failed re-read or
 
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Launch crew' })).toBeNull())
   expect($canonicalGroupBindings.get()).toEqual({})
-})
-
-// A page that lists group chats says so when there are none: it has to know that from a read that is still out,
-// and from one that failed.
-describe('what the read says about itself', () => {
-  /** The read on a fresh query cache, and every state it was rendered in. */
-  function read() {
-    const client = new QueryClient()
-    const states: string[] = []
-
-    const { result } = renderHook(
-      () => {
-        const current = useGatewayGroupRoomRead()
-
-        if (states.at(-1) !== current.state) {states.push(current.state)}
-
-        return current
-      },
-      { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
-    )
-
-    return { result, states }
-  }
-
-  it('is loading until the first answer is in', async () => {
-    let answer: (page: { next_offset: null; rooms: [] }) => void = () => undefined
-    requestProfile.mockImplementation(() => new Promise(resolve => { answer = resolve }))
-    const { result } = read()
-    expect(result.current.state).toBe('loading')
-
-    await act(async () => { gatewayState().set('open') })
-    expect(requestProfile).toHaveBeenCalled()
-    expect(result.current.state).toBe('loading')
-
-    await act(async () => { answer({ next_offset: null, rooms: [] }) })
-    await waitFor(() => expect(result.current.state).toBe('read'))
-    expect(result.current.rooms).toEqual([])
-  })
-
-  it('is failed while nothing could be read, and read for good once something was', async () => {
-    gatewayState().set('open')
-    requestProfile.mockRejectedValue(new Error('offline'))
-    const { result, states } = read()
-    await waitFor(() => expect(result.current.state).toBe('failed'))
-
-    /** One more read, whatever comes of it, and the render that follows. */
-    const again = () => act(async () => {
-      await result.current.retry()
-      await new Promise(resolve => setTimeout(resolve))
-    })
-
-    await again()
-    requestProfile.mockResolvedValue({ next_offset: null, rooms: [room] })
-    await again()
-    expect(result.current.rooms.map(({ name }) => name)).toEqual(['Launch crew'])
-
-    requestProfile.mockRejectedValue(new Error('offline'))
-    await again()
-    expect(result.current.rooms.map(({ name }) => name)).toEqual(['Launch crew'])
-    // The polls between never flicker: a failure repeated is no news, and neither is one after a good read.
-    expect(states).toEqual(['loading', 'failed', 'read'])
-  })
-
-  it('is read, with none, on a connection that can list no group chats', async () => {
-    connectionId().set(null)
-    const { result } = read()
-    expect(result.current.state).toBe('loading')
-
-    await act(async () => { gatewayState().set('open') })
-    expect(result.current.state).toBe('read')
-    expect(result.current.rooms).toEqual([])
-    expect(requestProfile).not.toHaveBeenCalled()
-  })
 })

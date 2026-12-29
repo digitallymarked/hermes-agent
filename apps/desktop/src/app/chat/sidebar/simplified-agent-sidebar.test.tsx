@@ -28,7 +28,6 @@ import {
   agentSidebarKey,
   setSidebarAgentHidden
 } from '@/store/agent-sidebar-preferences'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import * as confirmStore from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -157,7 +156,6 @@ describe('Portal sidebar', () => {
     $sidebarAgentExpanded.set({})
     $sidebarAgentScroll.set(0)
     setPortalPreferred(true)
-    setInboxSidebar(false)
     $apiRequestScope.set({ connectionId: null, profile: null })
     $gatewayState.set('idle')
     $selectedStoredSessionId.set(null)
@@ -221,7 +219,6 @@ describe('Portal sidebar', () => {
     $worktreeDialog.set(null)
     vi.restoreAllMocks()
     setPortalPreferred(false)
-    $inboxSidebarChoice.set(null)
     $sessions.set([])
     $archivedSessions.set([])
     $sidebarShowArchived.set(false)

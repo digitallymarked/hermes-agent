@@ -848,12 +848,12 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     composer: composerInput,
     draft,
     locked: composerLocked,
-    methods,
     owner: { connectionId: binding.connectionId, profile: binding.profile },
     send,
     setDraft,
     target: `group-room:${canonicalGroupKey(binding, binding.roomId)}`,
-    upload: (files, onTaken) => uploader.current?.upload(files, onTaken)
+    upload: files => uploader.current?.upload(files),
+    uploads: offersGroupMethod(methods, 'groups.attachment.upload')
   })
   useRoomEscapeStop(roomSurface, composerInput, {
     canStop: visible && canStopRoom && roomWorking && !stopping,

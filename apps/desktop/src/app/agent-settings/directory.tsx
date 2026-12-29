@@ -20,7 +20,6 @@ import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { createBotSection, moveBotsToSection } from '@/plugins/hermes-bots/user-sections'
 import { SectionNameDialog } from '@/plugins/hermes-bots/user-sections-ui'
 import { $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { refreshFleetRoster } from '@/store/fleet-roster'
@@ -28,7 +27,6 @@ import { $profiles, refreshProfiles } from '@/store/profile'
 
 import { agentRosterRow, type AgentSectionBlock, useAgentSections } from '../chat/sidebar/agent-sections'
 import { AgentSectionSubmenu, CONTEXT_AGENT_MENU_KIT } from '../chat/sidebar/portal/portal-bot-agent-items'
-import { BotModeGroupChats, type GroupChatMatches } from '../chat/sidebar/portal/portal-group-chats'
 import { useBotModeLoaded } from '../chat/sidebar/simplified-bot-chat-row'
 import { useFleetRoster } from '../chat/sidebar/use-fleet-roster'
 import { type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from '../chat/sidebar/use-simplified-agents'
@@ -43,7 +41,6 @@ import { SETTINGS_ROUTE } from '../routes'
 
 import { isDefaultAgent } from './default-agent'
 import { useAgentDirectoryCopy } from './directory-copy'
-import { AgentDirectoryGroupChats } from './directory-group-chats'
 import { agentMachine } from './landing'
 import { NewAgentButton } from './new-agent-button'
 /** A short roster is scanned, not searched; the field appears once the list outgrows a glance. */
@@ -376,12 +373,9 @@ function NewSectionButton() {
  *  2-column Agents surface; selecting an agent opens its full-page view with an Agents / breadcrumb. */
 export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
-  const b = useBots()
   const copy = useAgentDirectoryCopy()
   const frame = usePageFrameCopy()
   const navigate = useNavigate()
-  const inbox = useStore($inboxShowing)
-  const botMode = useBotModeLoaded()
   const [query, setQuery] = useState('')
   const { agents, isDefault, failed, retry } = useAgentRoster()
   const sectionsOf = useAgentSections()
@@ -423,9 +417,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const needle = query.trim().toLocaleLowerCase()
   const visible = agents.filter(agent => `${agent.label} ${agent.gateway}`.toLocaleLowerCase().includes(needle))
 
-  // One search for both lists, so its field is there once either is long. `groups` are only the ones it matched:
-  // while something is typed, how many there are says nothing.
-  const page = (groups?: GroupChatMatches) => (
+  return (
     <Panel contentClassName="agent-directory page-stage" hideClose onClose={onClose}>
       <div className="agent-directory-scroll" data-scrolls="">
         <PageHeader
@@ -435,14 +427,13 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
           title={t.profiles.title}
         />
         <UnfinishedDeletesNotice className="mb-6" />
-        {(agents.length >= SEARCH_FROM ||
-          (groups && (query !== '' || groups.rooms.length + groups.names.length >= SEARCH_FROM))) && (
+        {agents.length >= SEARCH_FROM && (
           <SearchField
-            aria-label={groups ? b.roster.search : t.profiles.title}
+            aria-label={t.profiles.title}
             containerClassName="mb-6"
             escapeClears
             onChange={setQuery}
-            placeholder={groups ? b.roster.searchPlaceholder : t.titlebar.search}
+            placeholder={t.titlebar.search}
             value={query}
             variant="box"
           />
@@ -457,7 +448,6 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
               <AgentDirectoryGrid agents={visible} isDefault={isDefault} />
             )}
           </PageSection>
-          {groups && <AgentDirectoryGroupChats groups={groups} searching={Boolean(needle)} />}
           <PageSection title="All agents">
             <PageCard>
               <div className="agent-directory-shared-row">
@@ -479,7 +469,4 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
       </div>
     </Panel>
   )
-
-  // The one list of chats has no group chats: while it is the sidebar, this page has them.
-  return inbox && botMode ? <BotModeGroupChats query={query}>{page}</BotModeGroupChats> : page()
 }

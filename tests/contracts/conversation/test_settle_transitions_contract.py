@@ -251,7 +251,8 @@ def test_a_branch_of_a_settled_chat_is_a_chat_of_its_own(store, edit, marker):
     store.lineage.publish_compression_child(SessionId("origin"), child, [_message("copied")], require_compression_lease=False)
 
     branch = store.sessions.get(SessionId("branch"))
-    assert (branch.settled_at, branch.settle_revision) == (None, 0)
+    # CONTRACT: a reset goes on with the same chat, started over: under the next number, and used since.
+    assert (branch.settled_at, branch.settle_revision) == (None, -2 if marker == "_reset_from" else 0)
 
 
 # ── the number ────────────────────────────────────────────────────────────────
@@ -462,6 +463,91 @@ def test_a_chat_that_was_settled_and_reopened_since_it_was_seen_stays_open(store
     # CONTRACT: nothing was said in it since, and yet it is not the chat that was seen: someone took it back.
     assert (late["settled"], late["settled_changed"], _open(store)) == (False, False, {tip})
     assert edit(tip, **_ask(_row(store)))["settled_changed"] is True
+
+
+@pytest.mark.parametrize("named_by", ["the first segment", "the new one"])
+def test_a_chat_that_was_settled_and_reopened_since_it_was_seen_stays_open_past_a_reset_too(store, edit, named_by):
+    owner, binding = _local(store, edit.epoch, "req")
+    _say(store, owner)
+    asked = _ask(_row(store))
+    for settled in (True, False):
+        edit(owner, settled=settled)
+    _reset(store, edit.epoch, owner, "after-reset", binding)
+
+    late = edit(owner if named_by == "the first segment" else "after-reset", **asked)
+    # CONTRACT: the new segment is the same chat, and goes on with its number: no edit from before can name it again.
+    assert (late["settled"], late["settled_changed"], _shelf(store)) == (False, False, set())
+    _say(store, "after-reset")
+    assert edit(owner, **_ask(_row(store)))["settled_changed"] is True
+
+
+@pytest.mark.parametrize("resets", [1, 2])
+@pytest.mark.parametrize("before", ["never settled", "reopened", "reopened, then used", "reopened, then compressed"])
+def test_a_chat_that_was_started_over_since_it_was_seen_is_left_as_it_is(store, edit, before, resets):
+    owner, binding = _local(store, edit.epoch, "req")
+    _say(store, owner)
+    tip = owner
+    if before != "never settled":
+        edit(owner, settled=True)
+        edit(owner, settled=False)
+    if before == "reopened, then used":
+        _say(store, owner)
+    if before == "reopened, then compressed":
+        _compress(store, edit.epoch, owner, owner, "compressed", binding)
+        tip = "compressed"
+    asked = _ask(_row(store))
+    for index in range(resets):
+        _reset(store, edit.epoch, tip, f"reset-{index}", binding)
+        tip = f"reset-{index}"
+    edit(tip, pinned=True)
+
+    late = edit(owner, **asked, pinned=False)
+    # CONTRACT: nothing is said in the new segment yet, and still it is not what was seen: the reset has a number of its own.
+    assert (late["settled_changed"], late["unpinned"], _shelf(store)) == (False, False, set())
+    assert store.sessions.get(SessionId(tip)).pinned
+    _say(store, tip)
+    fresh = edit(owner, **_ask(_row(store)), pinned=False)
+    assert (fresh["settled_changed"], fresh["unpinned"]) == (True, True)
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("last_first", [False, True])
+def test_the_number_of_a_reset_stays_with_the_chat_that_is_restored(store, edit, backend, scope_b, last_first, compressed):
+    owner, binding = _local(store, edit.epoch, "req")
+    _say(store, owner)
+    edit(owner, settled=True)
+    _reset(store, edit.epoch, owner, "after-reset", binding)
+    _say(store, "after-reset")
+    segments = [owner, "after-reset"]
+    if compressed:
+        _compress(store, edit.epoch, owner, "after-reset", "tip", binding)
+        segments.append("tip")
+    assert _row(store).session.settle_revision == -2
+    exports = [store.maintenance.export_session(SessionId(name)) for name in segments]
+    copy = backend.open(scope_b)
+    _restore(copy, exports[::-1] if last_first else exports)
+
+    # CONTRACT: whichever segment comes last, the next settle has a number that neither the settle nor the reset had.
+    assert Editor(copy)(segments[-1], settled=True)["settle_revision"] == 3
+
+
+def test_the_same_request_again_is_told_what_it_did_and_never_does_it_late(store, edit):
+    def settle(request, revision):
+        return store.runtime.mutate(
+            edit.epoch, principal_id="p", session_id="chat", request_id=request, expected_revision=revision,
+            command=rt.Sidebar(settled=True, settle_revision=0, seen_message_id=seen, pinned=False), owner=None).result
+
+    _chat(store, "chat")
+    edit("chat", pinned=True)
+    seen, revision = _look(store), store.sessions.get(SessionId("chat")).runtime_revision
+    first = settle("mine", revision)
+    # CONTRACT: a window whose answer was lost learns from this that the settle and the pin that went with it are its own.
+    assert (first["settled_changed"], first["unpinned"]) == (True, True)
+    assert settle("mine", revision) == first
+    # CONTRACT: one that never arrived is refused by then, and the settle that someone else has made stays theirs.
+    with pytest.raises(AuthorityRefusal, match="^revision_conflict$"):
+        settle("theirs came first", revision)
+    assert _shelf(store) == {"chat"}
 
 
 @pytest.mark.parametrize(("was", "now"), [("web", "other"), ("web", None), ("web", ""), (None, "web"), (None, "")])

@@ -4,7 +4,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import * as api from '@/api/client'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $inboxSidebar } from '@/store/inbox-view'
 import { $profiles } from '@/store/profile'
+import { setPortalPreferred } from '@/store/shell-variant'
 
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -14,6 +16,23 @@ afterEach(() => {
   vi.restoreAllMocks()
   $fleetRoster.set(null)
   $profiles.set([])
+  $inboxSidebar.set(false)
+})
+
+it.each([
+  [true, { cwd: '/work', project_id: 'web', settle_revision: 1, settled_at: 10 }],
+  [false, { cwd: null }]
+])('files a hit by its project and settling for the Inbox alone (%s)', async (inbox, filed) => {
+  setPortalPreferred(true)
+  $inboxSidebar.set(inbox)
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  vi.spyOn(api, 'hermesApi').mockResolvedValue({
+    results: [{ ...hit, cwd: '/work', project_id: 'web', settle_revision: 1, settled_at: 10 }]
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.rows).toHaveLength(1))
+  const { cwd, project_id, settle_revision, settled_at } = result.current.rows[0]
+  expect({ cwd, project_id, settle_revision, settled_at }).toEqual(filed)
 })
 
 it('searches the ambient local backend once, even when the roster spells the same owner `local`', async () => {
@@ -280,103 +299,4 @@ it('skips cached $profiles when the active owner connection is deferred or unrea
 
   expect(result.current.failed).toBe(false)
   expect(search).not.toHaveBeenCalled()
-})
-
-/** A backend whose profiles hold these chats, answering in pages like `/api/sessions/search`. */
-const pagedBackend = (chats: Record<string, string[]>) =>
-  vi.spyOn(api, 'hermesApi').mockImplementation(async request => {
-    const params = new URL(String(request.path), 'http://backend').searchParams
-    const ids = chats[params.get('profile')!]
-    const offset = Number(params.get('offset'))
-    const end = offset + Number(params.get('limit'))
-
-    return { has_more: end < ids.length, results: ids.slice(offset, end).map(id => ({ ...hit, session_id: id })) }
-  })
-
-const idsOf = (profile: string, count: number) => Array.from({ length: count }, (_, n) => `${profile}-${n}`)
-
-const serve = (...names: string[]) => {
-  $apiRequestScope.set({ connectionId: null, profile: 'default' })
-  $profiles.set(names.map(name => ({ is_default: name === 'default', name })) as typeof $profiles.value)
-}
-
-it('pages every profile to its end, each chat once and under the profile that answered', async () => {
-  serve('default', 'research')
-  const chats = { default: idsOf('default', 120), research: idsOf('research', 7) }
-  const search = pagedBackend(chats)
-  const { result } = renderHook(() => useSimplifiedSessionSearch('found', {}))
-  await waitFor(() => expect(result.current.pending).toBe(false))
-  expect(result.current.rows.length).toBeLessThan(127)
-
-  while (result.current.hasMore) {
-    await act(() => result.current.loadMore())
-  }
-
-  const found = (profile: string) => result.current.rows.filter(row => row.profile === profile).map(row => row.id)
-  expect(found('default')).toEqual(chats.default)
-  expect(found('research')).toEqual(chats.research)
-  // The short profile was read once; only the long one was paged.
-  expect(search.mock.calls.filter(([request]) => String(request.path).includes('profile=research'))).toHaveLength(1)
-})
-
-it('an older backend that ignores paging gives its one page and offers no more', async () => {
-  serve('default')
-  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [hit] })
-  const { result } = renderHook(() => useSimplifiedSessionSearch('found', {}))
-  await waitFor(() => expect(result.current.rows).toHaveLength(1))
-
-  expect(result.current.hasMore).toBe(false)
-  await act(() => result.current.loadMore())
-  expect(search).toHaveBeenCalledTimes(1)
-})
-
-it('a page that lands after the query changed is dropped', async () => {
-  serve('default')
-  let land = (_page: object) => {}
-  const late = new Promise<object>(resolve => (land = resolve))
-  vi.spyOn(api, 'hermesApi').mockImplementation(request => {
-    const params = new URL(String(request.path), 'http://backend').searchParams
-
-    return params.get('offset') === '0'
-      ? Promise.resolve({ has_more: true, results: [{ ...hit, session_id: `${params.get('q')}-first` }] })
-      : late
-  })
-  const { rerender, result } = renderHook(({ query }) => useSimplifiedSessionSearch(query, {}), {
-    initialProps: { query: 'old' }
-  })
-  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['old-first']))
-
-  act(() => void result.current.loadMore())
-  rerender({ query: 'new' })
-  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['new-first']))
-  await act(async () => land({ has_more: false, results: [{ ...hit, session_id: 'old-second' }] }))
-
-  expect(result.current.rows.map(row => row.id)).toEqual(['new-first'])
-  expect(result.current).toMatchObject({ hasMore: true, loadingMore: false })
-})
-
-it('a failed page keeps what was found and can be asked for again', async () => {
-  serve('default')
-  const search = pagedBackend({ default: idsOf('default', 60) })
-  const { result } = renderHook(() => useSimplifiedSessionSearch('found', {}))
-  await waitFor(() => expect(result.current.pending).toBe(false))
-  const first = result.current.rows.length
-
-  search.mockRejectedValueOnce(new Error('offline'))
-  await act(() => result.current.loadMore())
-  expect(result.current).toMatchObject({ failed: true, hasMore: true })
-  expect(result.current.rows).toHaveLength(first)
-
-  await act(() => result.current.loadMore())
-  expect(result.current).toMatchObject({ failed: false, hasMore: false })
-  expect(result.current.rows).toHaveLength(60)
-})
-
-it('a search narrowed to some agents asks only those', async () => {
-  serve('default', 'research')
-  const search = pagedBackend({ default: ['a'], research: ['b'] })
-  const paging = { owners: [{ connectionId: 'local', profile: 'research' }] }
-  const { result } = renderHook(() => useSimplifiedSessionSearch('found', paging))
-  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['b']))
-  expect(search).toHaveBeenCalledTimes(1)
 })

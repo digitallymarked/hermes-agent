@@ -13,7 +13,6 @@ import { $interfaceMode } from '@/store/interface-mode'
 
 import { AttachmentList } from '../attachments'
 import { COMPOSER_AREAS } from '../contrib'
-import { DraftAgentPicker } from '../draft-agent-picker'
 import { ModelPill } from '../model-pill'
 import { ReasoningPill } from '../reasoning-pill'
 import { type ComposerScope, useComposerScope } from '../scope'
@@ -285,7 +284,6 @@ export function PortalComposer(props: PortalComposerProps) {
           {/* Mic · `…` · primary move as one unit: when the lane wraps, the model pill keeps a line
               of its own instead of stranding Send under it. */}
           <div className="portal-composer-actions">
-            {!hideModelPill && !queued && <DraftAgentPicker />}
             <div className="portal-composer-voice" data-slot="portal-composer-voice">
               <PortalMicButton
                 disabled={disabled}

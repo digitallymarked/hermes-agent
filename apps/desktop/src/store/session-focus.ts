@@ -1,6 +1,5 @@
-import { atom, computed, map } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
-import { NO_PANE_GROUP } from '@/components/pane-shell/pane-visibility'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
@@ -109,30 +108,6 @@ export const $focusedSessionIsTile = computed($focusedTreePaneId, active =>
 export const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
   active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
 )
-
-/** A chat that is on screen. */
-export interface ShownChat {
-  /** Null for a new one. */
-  id: null | string
-  /** Its transcript has come, and no sheet is over it. */
-  readable: boolean
-}
-
-const $shownChats = map<Record<string, ShownChat | undefined>>({})
-
-/** What the chat view that is on screen in a zone shows there. Only the view knows (`ChatOnScreen`). */
-export const showChat = (zone: string, chat?: ShownChat): void => $shownChats.setKey(zone, chat)
-
-/** The chat on screen in the zone the user works in. None while something else is in front there: a page, a group chat,
- *  a preview. `$focusedStoredSessionId` goes on naming the chat under that, for the tools that follow it. */
-export const $shownChat = computed([$focusedTreePaneId, $layoutTree, $shownChats], (focused, tree, chats) => {
-  const zone = tree && findGroupOfPane(tree, focused?.startsWith(TILE_PANE_PREFIX) ? focused : 'workspace')
-
-  // The HUD's one chat is in no zone, though that window has a tree too.
-  return chats[NO_PANE_GROUP] ?? (zone ? chats[zone.id] : undefined)
-})
-
-export const $shownStoredSessionId = computed($shownChat, chat => chat?.id)
 
 /** Front the workspace pane when `storedSessionId` names the chat MAIN already
  *  holds (through any compression-lineage alias). False when main holds

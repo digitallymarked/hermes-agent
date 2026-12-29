@@ -875,9 +875,7 @@ class ReplaceSessionConfig:
 
 @dataclass(frozen=True, slots=True)
 class LiveListingRow:
-    """The live listing's columns of one row, with the ``ended_at`` of its local receipt's current target.
-
-    ``last_turn`` is the generation of the ended claim that ran last, which a redirect lets differ from the one admitted last (all others run in the order of their admission), and ``last_turn_outcome`` its stored outcome, both None before one has ended: a steer handed to a turn and a prompt cancelled while queued are not turns."""
+    """The live listing's columns of one row, with the ``ended_at`` of its local receipt's current target."""
 
     id: SessionId
     source: str
@@ -891,8 +889,6 @@ class LiveListingRow:
     runtime_revision: int
     runtime_generation: int
     target_ended_at: Optional[float]
-    last_turn: Optional[int] = None
-    last_turn_outcome: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,5 +1,5 @@
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
-import { sameCronSignature, sameTurnsRead } from '@/lib/session-signatures'
+import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import {
   changeNoticeConnectionMatches,
@@ -7,7 +7,6 @@ import {
   normalizeChangeConnectionId,
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   beginDeltaFenceRead,
@@ -38,7 +37,6 @@ import {
   tombstoneLifecycleChanged,
   tombstoneRowIds
 } from '@/store/session-removal'
-import { $settledSessions, isSettledRow } from '@/store/session-settled'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
@@ -201,7 +199,7 @@ function recencyOf(row: SessionInfo): number {
 }
 
 function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
-  if (!sameCronSignature(prev, next) || ($inboxShowing.get() && !sameTurnsRead(prev, next))) {
+  if (!sameCronSignature(prev, next)) {
     return false
   }
 
@@ -239,7 +237,7 @@ function findExistingRow(
   owner: { connectionId: null | string; profile: string },
   sessionId: string
 ): SessionInfo | undefined {
-  for (const slice of [$sessions.get(), $messagingSessions.get(), $cronSessions.get(), $settledSessions.get()]) {
+  for (const slice of [$sessions.get(), $messagingSessions.get(), $cronSessions.get()]) {
     const found = slice.find(row => sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner))
 
     if (found) {
@@ -441,12 +439,7 @@ function patchProjectCaches(
   allow: AllowedDeltaTargets,
   activeConnectionId: null | string
 ): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
-  const portal = patchPortalProjectSessionRow(
-    owner,
-    row,
-    allow.isPortalProjectCurrent,
-    $inboxShowing.get() && isSettledRow(row)
-  )
+  const portal = patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
   // Match `fetchScopeFor`: pin local secondary refreshes explicitly to `'local'`
   // when a registry connection is active so a remote primary never serves them.
   const routedConnectionId = owner.connectionId ?? (activeConnectionId ? 'local' : null)
@@ -684,11 +677,6 @@ async function applySingleSessionDelta(
       (fetched.parent_session_id && !existing && !isNonSidebarSource && !subagentVisibleInSidebar)
     ) {
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
-    }
-
-    // An earlier segment of a chat that was started over: the row is its last one's, which has a notice of its own.
-    if (existing && existing.id !== fetched.id) {
-      return emptyDeltaPatchResult()
     }
 
     const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)

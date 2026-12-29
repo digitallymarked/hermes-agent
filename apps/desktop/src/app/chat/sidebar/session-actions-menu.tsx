@@ -35,7 +35,6 @@ import { exportSession } from '@/lib/session-export'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { activeGateway } from '@/store/gateway'
-import { forgetOutcome } from '@/store/inbox-outcomes'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $portalAgentProjects,
@@ -217,22 +216,13 @@ interface SessionActions {
   onToggleUnread?: () => void
   onBranch?: () => void
   onArchive?: () => void
-  /** The row's Settle or Reopen verb, with why it is unavailable; absent where chats cannot be settled. */
-  settle?: { blocked?: string; label: string; onSelect: () => void; settled: boolean }
-  /** Start picking several chats from this one; absent where it cannot be picked. */
-  select?: { label: string; onSelect: () => void }
-  /** Asks for the new name in place of the menu's own dialog, which is gone as soon as the row it is in is. */
-  onRename?: () => void
-  /** Called once the menu has closed and offered its trigger the focus: that can be gone by then, or hidden. */
-  refocus?: () => void
   onDelete?: () => void
   /** Close this surface (a tile tab) — omitted where nothing closes (sidebar
    *  rows, the main tab). */
   onClose?: () => void
   /** TAB surfaces: the session is already a tab, so "Open in new tab" is
-   *  nonsense there — sidebar rows/dropdowns keep it. The Inbox's rows do not:
-   *  it has one chat open at a time and no tabs. */
-  surface?: 'inbox' | 'row' | 'tab'
+   *  nonsense there — sidebar rows/dropdowns keep it. */
+  surface?: 'row' | 'tab'
   /** May this session be renamed? False for a canonical Bot Chat tab: its
    *  exact title is the bot's identity (the backend guard refuses a user
    *  rename and the caption never reads the stored title anyway — #124857),
@@ -534,37 +524,6 @@ function openInNewTabMenuItem({
   }
 }
 
-/** The verbs a list that sets chats aside adds to a row: pick several, then Settle or Reopen. */
-function settleMenuItems({ select, settle }: Pick<SessionActions, 'select' | 'settle'>): ActionItemSpec[] {
-  const items: ActionItemSpec[] = []
-
-  if (select) {
-    items.push({
-      icon: 'check-all',
-      label: select.label,
-      onSelect: () => {
-        triggerHaptic('selection')
-        select.onSelect()
-      }
-    })
-  }
-
-  if (settle) {
-    items.push({
-      ...(settle.blocked ? { ariaLabel: `${settle.label}, ${settle.blocked}`, hint: settle.blocked } : {}),
-      disabled: Boolean(settle.blocked),
-      icon: settle.settled ? 'discard' : 'check',
-      label: settle.label,
-      onSelect: () => {
-        triggerHaptic('selection')
-        settle.onSelect()
-      }
-    })
-  }
-
-  return items
-}
-
 function useSessionActions({
   sessionId,
   title,
@@ -577,10 +536,6 @@ function useSessionActions({
   onToggleUnread,
   onBranch,
   onArchive,
-  settle,
-  select,
-  onRename,
-  refocus,
   onDelete,
   onClose,
   onHideTabBar,
@@ -697,12 +652,7 @@ function useSessionActions({
               triggerHaptic('selection')
               // Keep focus off the row trigger so it lands in the dialog input.
               suppressCloseFocusRef.current = true
-
-              if (onRename) {
-                onRename()
-              } else {
-                setRenameOpen(true)
-              }
+              setRenameOpen(true)
             }
           })
         ]
@@ -739,9 +689,6 @@ function useSessionActions({
           if (unread) {
             onToggleUnread?.()
           }
-
-          // Last: a row takes its label with the write above, and puts it back where that is refused.
-          forgetOutcome(sessionId)
         } else {
           onToggleUnread?.()
         }
@@ -845,7 +792,6 @@ function useSessionActions({
 
   // DANGER — put it away / destroy it (delete stays last, destructive-red).
   const dangerItems: ActionItemSpec[] = [
-    ...settleMenuItems({ select, settle }),
     spec({
       disabled: !onArchive,
       // Already archived (the Archived view): the same verb restores the row
@@ -982,11 +928,6 @@ function useSessionActions({
       suppressCloseFocusRef.current = false
       event.preventDefault()
     }
-
-    if (refocus) {
-      // Radix restores it right after this.
-      queueMicrotask(refocus)
-    }
   }
 
   return { onCloseAutoFocus, renameDialog, renderItems }
@@ -1068,7 +1009,7 @@ interface RenameSessionDialogProps {
   ownerRoute?: SessionOwnerRoute
 }
 
-export function RenameSessionDialog({
+function RenameSessionDialog({
   open,
   onOpenChange,
   sessionId,

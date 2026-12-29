@@ -54,7 +54,7 @@ def _settle(repo: Any, session_id: str, settle: Mapping[str, Any], unpins: bool)
         moves = not settled.said_since(store, store.scope, segments, settle.get("seen_message_id"))
         at = max(time.time(), settled.last_active(store, store.scope, chat))
     if moves:
-        now, revision = wanted, max(abs(row["settle_revision"]) for row in segments) + 1
+        now, revision = wanted, settled.next_revision(segments)
         settled.set_mark(segments, at if now else None, revision)
     ids = {row["session_id"] for row in segments} if moves else set()
     return ids, {"settled": now, "settled_at": at if now else None, "settle_revision": revision, "settled_changed": moves,

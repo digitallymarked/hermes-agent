@@ -22,7 +22,7 @@ import { computed, type ReadableAtom } from 'nanostores'
 import { capabilityScoped, getApiRequestConnection } from '@/api/client'
 import { mutateSessionFenced } from '@/api/sessions'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
-import { hidesChatTabs, openSession, type OpenSessionIntent } from '@/app/open-session'
+import { openSession, type OpenSessionIntent } from '@/app/open-session'
 import { $activeOverviewKey, $overviewPaneVisible, toggleOverviewPane } from '@/app/redesign/developer-tool-panel'
 import { syncWorkspaceRoute } from '@/app/routes'
 import type { ClientSessionState } from '@/app/types'
@@ -47,7 +47,6 @@ import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
-import { leaveGoneAgent } from '@/store/draft-agent'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
 import {
   $gateway,
@@ -680,7 +679,7 @@ export const host = {
     await refreshProfiles().catch(() => undefined)
 
     if (wasActive) {
-      void leaveGoneAgent(activeGatewayConnectionId(), () => selectProfile('default'))
+      selectProfile('default')
       setActiveProfile('default')
     }
   },
@@ -1154,22 +1153,19 @@ export const host = {
         return
       }
 
-      // Where a tab would not show, it starts in the open chat's place, below.
-      if (!hidesChatTabs()) {
-        publishWorkspaceScope('bots', options.workspaceOwnerKey, { kind: 'route', route: { ...profile } })
+      publishWorkspaceScope('bots', options.workspaceOwnerKey, { kind: 'route', route: { ...profile } })
 
-        const openTab = $newSessionTabAction.get()
+      const openTab = $newSessionTabAction.get()
 
-        if (!openTab) {
-          notify({ kind: 'error', message: 'Update Hermes Desktop to open another bot chat.' })
-
-          return
-        }
-
-        openTab()
+      if (!openTab) {
+        notify({ kind: 'error', message: 'Update Hermes Desktop to open another bot chat.' })
 
         return
       }
+
+      openTab()
+
+      return
     }
 
     if (profile && typeof profile !== 'string') {

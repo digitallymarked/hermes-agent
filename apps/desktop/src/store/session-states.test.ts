@@ -1409,7 +1409,6 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
   })
 
   afterEach(() => {
-    window.localStorage.clear()
     vi.resetModules()
   })
 
@@ -1420,9 +1419,6 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     const session = await import('@/store/session')
     const states = await import('@/store/session-states')
     const { $focusedStoredSessionId } = await import('@/store/session-focus')
-    const { setInboxSidebar } = await import('@/store/chat-inbox')
-    // The Inbox has no tabs: open-session-inbox.test.tsx.
-    setInboxSidebar(false)
 
     registry.register({
       area: 'panes',

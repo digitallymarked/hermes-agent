@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
 
-import { sameCronSignature, sameTurnsRead, sessionMessagesSignature } from './session-signatures'
+import { sameCronSignature, sessionMessagesSignature } from './session-signatures'
 
 const session = (id: string, title: string | null, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, title, ...extra }) as SessionInfo
@@ -61,24 +61,6 @@ describe('sameCronSignature', () => {
     expect(sameCronSignature([session('a', 't', after)], [session('a', 't', before)])).toBe(false)
     expect(sameCronSignature([session('a', 't', after)], [session('a', 't', { ...after })])).toBe(true)
   })
-
-  // Settling a quiet chat, and taking that back, moves nothing else on the row either.
-  it.each([
-    ['reopened', { settled_at: 90 }, { settled_at: null }],
-    ['settled anew', { settled_at: 90 }, { settled_at: 95 }],
-    ['settled anew at once', { settle_revision: 1, settled_at: 90 }, { settle_revision: 3, settled_at: 90 }]
-  ])('is false when only the settle mark changed: %s', (_label, before, after) => {
-    expect(sameCronSignature([session('a', 't', before)], [session('a', 't', after)])).toBe(false)
-    expect(sameCronSignature([session('a', 't', after)], [session('a', 't', { ...after })])).toBe(true)
-  })
-})
-
-// The Inbox settles a chat by the last message its row tells of: a page that differs in that alone has to reach it.
-it('sameTurnsRead is false when only the last message changed', () => {
-  const at = (last_message_id: number) => [session('a', 't', { last_message_id })]
-
-  expect(sameTurnsRead(at(4), at(6))).toBe(false)
-  expect(sameTurnsRead(at(6), at(6))).toBe(true)
 })
 
 describe('sessionMessagesSignature', () => {

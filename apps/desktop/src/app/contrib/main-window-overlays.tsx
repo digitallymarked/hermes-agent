@@ -1,6 +1,5 @@
 import type { ComponentProps } from 'react'
 
-import { InboxNewChatCommand } from '@/app/chat/sidebar/inbox/inbox-new-chat'
 import { DesktopInstallOverlay } from '@/components/desktop-install-overlay'
 import { FreeTierSignInDialog } from '@/components/free-tier/sign-in-dialog'
 import { DesktopOnboardingOverlay } from '@/components/onboarding'
@@ -14,7 +13,7 @@ type MainWindowOverlaysProps = Pick<
 > &
   Pick<ComponentProps<typeof FreeTierSignInDialog>, 'onSelectModel'>
 
-/** App-level prompts, and New chat's shortcuts, stay available even when the user hides all shell chrome. */
+/** App-level prompts stay available even when the user hides all shell chrome. */
 export function MainWindowOverlays({
   enabled,
   profile,
@@ -38,7 +37,6 @@ export function MainWindowOverlays({
       <OnboardingEnd />
       <SharedMetricsConsentDialog enabled={enabled} profile={profile} />
       <FreeTierSignInDialog onSelectModel={onSelectModel} />
-      <InboxNewChatCommand />
     </>
   )
 }

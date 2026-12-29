@@ -28,19 +28,6 @@ export function checkTransferBackend(expected: string | undefined, current: Reso
   checkRouteTransferSource(expected, current.mode === 'local' ? null : remote)
 }
 
-/** Whether a request goes past the remotes to the ordinary route: one held to this computer does. Every send is checked
- *  there (`checkTransferBackend`), so it is refused once the window's own gateway is on another machine. A profile's own
- *  remote is not that gateway, unless the profile is the primary's. */
-export function staysLocal(
-  request: { expectedTransferSource?: string; profile?: null | string } | undefined,
-  primaryProfile: string,
-  hasOwnRemote: (profile: string) => boolean
-): boolean {
-  const profile = request?.profile?.trim() || primaryProfile
-
-  return request?.expectedTransferSource === 'local' && (profile === primaryProfile || !hasOwnRemote(profile))
-}
-
 export interface ProfileApiFetchOptions {
   body?: unknown
   method?: string

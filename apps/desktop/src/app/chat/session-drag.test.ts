@@ -1,16 +1,14 @@
 // @vitest-environment jsdom
-import type { WritableAtom } from 'nanostores'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $layoutTree, closeTreePane } from '@/components/pane-shell/tree/store'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $pinnedSessionIds } from '@/store/layout'
 import { requestFreshSession } from '@/store/profile'
 import { moveSessionToProject, projectIdForCwd } from '@/store/projects'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
-import { $draftSessionIds, $sessionTiles, nextSessionTileForWorkspace, openSessionTile } from '@/store/session-states'
+import { $sessionTiles, nextSessionTileForWorkspace, openSessionTile } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
@@ -27,13 +25,7 @@ import { NO_PROJECT_ID } from './sidebar/projects/workspace-groups'
 vi.mock('@/store/session-states', async () => {
   const { atom } = await import('nanostores')
 
-  return {
-    $draftSessionIds: atom([]),
-    $sessionStates: atom({}),
-    $sessionTiles: atom([]),
-    nextSessionTileForWorkspace: vi.fn(() => null),
-    openSessionTile: vi.fn()
-  }
+  return { $sessionTiles: atom([]), nextSessionTileForWorkspace: vi.fn(() => null), openSessionTile: vi.fn() }
 })
 vi.mock('@/store/profile', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -108,8 +100,6 @@ function dragTo(source: HTMLElement, x: number, y: number) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  // The Inbox has no tabs; the test of that turns it on.
-  setInboxSidebar(false)
 })
 
 afterEach(() => {
@@ -117,7 +107,6 @@ afterEach(() => {
   $layoutTree.set(null)
   $activeTreeGroup.set(null)
   $shellChoice.set(null)
-  $inboxSidebarChoice.set(null)
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   $sessions.set([])
@@ -249,43 +238,6 @@ describe('session drop targeting across stacked tabs', () => {
       $sessionTiles.set([{ dir: 'right', storedSessionId: id, workspaceMode: 'bots' }] as never)
     })
     vi.mocked(nextSessionTileForWorkspace).mockReturnValue('dragged')
-
-    dragTo(row, 980, 400)
-
-    expect(requestFreshSession).toHaveBeenCalled()
-    expect(closeTreePane).not.toHaveBeenCalled()
-  })
-
-  it('with the Inbox main drops to a fresh draft, not to a tab from before it that nothing showed', () => {
-    setInboxSidebar(true)
-    const row = mountStackedTabs()
-    $selectedStoredSessionId.set('dragged')
-    vi.mocked(openSessionTile).mockImplementation(id => {
-      $sessionTiles.set([{ dir: 'right', storedSessionId: id }] as never)
-    })
-    vi.mocked(nextSessionTileForWorkspace).mockReturnValue('visible')
-
-    dragTo(row, 980, 400)
-
-    expect(requestFreshSession).toHaveBeenCalled()
-    expect(closeTreePane).not.toHaveBeenCalled()
-  })
-
-  it('with the Inbox nothing pulls the chat back into main where the one beside it was never sent', () => {
-    setInboxSidebar(true)
-    const row = mountStackedTabs()
-    const beside = group(['session-tile:unsent'], { id: 'g2' })
-    $layoutTree.set(split('row', [group(['workspace'], { id: 'g1' }), beside]))
-    $selectedStoredSessionId.set('dragged')
-    $sessionTiles.set([{ storedSessionId: 'unsent' }] as never)
-    // Computed in the app; an atom in this file's mock.
-    ;($draftSessionIds as WritableAtom<readonly string[]>).set(['unsent'])
-    vi.mocked(openSessionTile).mockImplementation(id => {
-      $sessionTiles.set([...$sessionTiles.get(), { dir: 'right', storedSessionId: id }] as never)
-    })
-    vi.mocked(nextSessionTileForWorkspace).mockImplementation(
-      mayGo => $sessionTiles.get().find(tile => mayGo?.(tile) ?? true)?.storedSessionId ?? null
-    )
 
     dragTo(row, 980, 400)
 

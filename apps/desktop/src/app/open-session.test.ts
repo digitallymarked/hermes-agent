@@ -16,8 +16,6 @@ const workspaceIsPageGet = vi.fn(() => false)
 const noteSessionVisit = vi.fn()
 const focusedSession = { id: null as null | string }
 
-// The Inbox has no tabs: open-session-inbox.test.tsx.
-vi.mock('@/store/chat-inbox', () => ({ $inboxShowing: { get: () => false } }))
 vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => true }))
 vi.mock('@/store/session-focus', () => ({ $focusedStoredSessionId: { get: () => focusedSession.id } }))
 vi.mock('./shell/session-history', () => ({ noteSessionVisit: (...args: unknown[]) => noteSessionVisit(...args) }))

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
-import { closeActiveTab, reopenClosedTab } from '@/app/chat/close-tab'
+import { closeActiveTab } from '@/app/chat/close-tab'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
@@ -102,6 +102,7 @@ import {
   setModelPickerOpen
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { reopenLastClosedTile } from '@/store/session-states'
 import {
   $switcherOpen,
   closeSwitcher,
@@ -129,7 +130,6 @@ import {
 } from '../chat/composer/focus'
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
-import { runInboxShortcut } from '../chat/sidebar/inbox/inbox-selection'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
 import { openSession, promoteSessionToMain } from '../open-session'
 import {
@@ -458,8 +458,6 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'session.togglePin': deps.toggleSelectedPin,
     'session.archive': deps.archiveSelectedSession,
     'session.undoArchive': () => deps.undoArchivedSession?.(),
-    'session.settle': () => runInboxShortcut('settle'),
-    'session.undoSettle': () => runInboxShortcut('undoSettle'),
     'conversation.scrollPageUp': () => requestThreadPageScroll(-1, $focusedStoredSessionId.get()),
     'conversation.scrollPageDown': () => requestThreadPageScroll(1, $focusedStoredSessionId.get()),
     // openWorktreeDialog resolves the target. There is no test for a repo
@@ -526,7 +524,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // closeActiveTab via IPC (see use-desktop-integrations); this binding is
     // the Win/Linux path where ⌘W reaches the renderer directly.
     'view.closeTab': () => void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner)),
-    'view.reopenTab': () => reopenClosedTab(navigate),
+    'view.reopenTab': reopenLastClosedTile,
     'view.findInPage': () => {
       const view = appViewForPath(location.pathname)
 

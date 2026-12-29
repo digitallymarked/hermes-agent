@@ -62,9 +62,6 @@ export type SessionHistoryNavigate = (to: string, options?: { replace?: boolean;
  */
 let liveNavigate: SessionHistoryNavigate | null = null
 
-/** The window's own router for a caller that may be outside it, else what the caller passed. */
-export const windowNavigate = (passed: SessionHistoryNavigate): SessionHistoryNavigate => liveNavigate ?? passed
-
 function registerSessionHistoryNavigate(navigate: SessionHistoryNavigate): () => void {
   liveNavigate = navigate
 
@@ -161,7 +158,7 @@ export function noteSessionVisit(
   }
 
   const state = historyState()
-  const target = windowNavigate(navigate)
+  const target = liveNavigate ?? navigate
 
   if (focus.focused === 'main') {
     // A page hides the route's chat, so the page entry itself is what Back must return to.

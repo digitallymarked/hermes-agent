@@ -3,7 +3,7 @@ import { randomUuid } from '@hermes/shared'
 import type { WorkspaceMode } from '@/contrib/types'
 import type { SessionCreateResponse } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
-import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import {
   $pendingPortalProjectForNewChat,
   $portalProjectBackendSupport,
@@ -14,7 +14,6 @@ import {
 } from '@/store/portal-projects'
 import { patchLoadedSessionProjectId, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import type { AgentProfileRoute } from '@/store/profile'
-import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { createGatewaySession, desktopSessionCreateParams, type DroppableCreateField } from './session-create-request'
 
@@ -82,8 +81,7 @@ export async function buildNewSessionTileCreate(
           capturedRoute,
           capturedProfile,
           options?.route === null || defaultTarget?.route === null,
-          workspaceMode !== 'bots',
-          false
+          workspaceMode !== 'bots'
         )),
         ...(pendingProject?.requestedProjectId ? { project_id: pendingProject.requestedProjectId } : {}),
         request_id: randomUuid()
@@ -113,20 +111,10 @@ export async function createNewSessionTile(
   requestGateway: RequestGateway,
   pendingProject: PreparedPendingProjectCreate | null
 ): Promise<SessionCreateResponse> {
-  // What names no chat goes to the machine of the one in front (createSessionRpcDispatcher), which need not be that of an
-  // agent known by its name alone.
-  const request: RequestGateway =
-    capturedRoute || !$focusedStoredSessionId.get()
-      ? requestGateway
-      : (method, sent) =>
-          requestGatewayForAgent(null, String(params.profile), method, sent, undefined, undefined, {
-            spawnPriority: 'foreground'
-          })
-
   try {
     const created = pendingProject
-      ? await createGatewaySessionForSend(capturedRoute, params, request, pendingProject)
-      : await createGatewaySession(capturedRoute, params, request)
+      ? await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
+      : await createGatewaySession(capturedRoute, params, requestGateway)
 
     if (!created.stored_session_id) {
       discardPendingProjectCreate(pendingProject)

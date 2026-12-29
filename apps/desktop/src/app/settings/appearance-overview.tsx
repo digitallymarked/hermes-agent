@@ -20,7 +20,7 @@ import { ArtworkPicker } from '../discovery/make-it-yours'
 import { $artworkChoice, NO_ARTWORK, setArtworkShown } from '../redesign/artwork'
 
 import { appearanceOverviewCopy } from './appearance-overview-copy'
-import { AccentRow, ColorModeRow, InboxSidebarRow, SidebarViewRow } from './appearance-theme-rows'
+import { AccentRow, ColorModeRow, SidebarViewRow } from './appearance-theme-rows'
 import { InterfaceModeSettings, RedesignedInterfaceToggle } from './interface-mode-settings'
 import { ListRow, RowFootnoteAction, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsGroup, SettingsPageDescription } from './settings-card'
@@ -88,7 +88,6 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
             <ColorModeRow />
             <AccentRow />
             <SidebarViewRow />
-            <InboxSidebarRow />
           </SettingsCard>
           <ArtworkPicker
             disabled={!ownsArtwork}

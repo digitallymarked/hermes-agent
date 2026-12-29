@@ -1,12 +1,5 @@
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import {
-  $layoutTree,
-  displayedPaneInGroup,
-  isPaneVisible,
-  moveTreePanes,
-  noteActiveTreeGroup,
-  treePanesWithPrefix
-} from '@/components/pane-shell/tree/store'
+import { $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
 
 import { sessionNeedsInput } from '../session-card-wait'
 import { $focusedTreePaneId, TILE_PANE_PREFIX } from '../session-focus'
@@ -71,44 +64,6 @@ export function rememberSessionTileStack(active: string) {
   saveTiles(orderTilesByTree(tree, stacked) ?? stacked)
 }
 
-/** A chat that is alone in a pane beside main's leaves that pane, and stays open under the chat in main. False where its
- *  pane has other tabs, or is main's. */
-export function stackLoneChatWithMain(storedSessionId: string): boolean {
-  const pane = `${TILE_PANE_PREFIX}${storedSessionId}`
-  const tree = $layoutTree.get()
-  const own = tree && findGroupOfPane(tree, pane)
-  const main = tree && findGroupOfPane(tree, 'workspace')
-
-  if (!main || own === main || own?.panes.length !== 1) {
-    return false
-  }
-
-  const front = displayedPaneInGroup(main)
-  moveTreePanes([pane], { groupId: main.id, pos: 'center' }, front)
-  noteActiveTreeGroup(main.id)
-  rememberSessionTileStack(front)
-
-  return true
-}
-
-/** Whether a pane is stacked with main. What docks at one that is not in the tree is, too. */
-export function isStackedWithMain(paneId?: string): boolean {
-  const tree = $layoutTree.get()
-  const zone = tree && paneId ? findGroupOfPane(tree, paneId) : null
-
-  return !zone || zone.panes.includes('workspace')
-}
-
-const isBesideMain = (paneId: string): boolean => isPaneVisible(paneId) && !isStackedWithMain(paneId)
-
-/** Whether a chat is on screen beside the column that main is in. */
-export const isChatSplit = (): boolean =>
-  $sessionTiles.get().some(tile => isBesideMain(`${TILE_PANE_PREFIX}${tile.storedSessionId}`))
-
-/** The same with group chats, which split the canvas for the chat header too (`$portalConversationZones`). */
-export const isCanvasSplit = (): boolean =>
-  isChatSplit() || treePanesWithPrefix('plugin-workspace:hermes-bots:group:').some(isBesideMain)
-
 /** The sidebar owns pointer focus by click time; the remembered chat, not the
  *  hovered strip, is the destination. A single chat strip still spends main. */
 export function focusSidebarSession(storedSessionId: string, scope: SessionTileWorkspaceScope): 'main' | 'tile' | null {
@@ -134,7 +89,14 @@ export function focusSidebarSession(storedSessionId: string, scope: SessionTileW
     return null
   }
 
-  if (main.panes.includes(pane) && !isChatSplit()) {
+  if (
+    main.panes.includes(pane) &&
+    !tiles.some(tile => {
+      const id = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
+
+      return !main.panes.includes(id) && isPaneVisible(id)
+    })
+  ) {
     return null
   }
 
@@ -168,7 +130,7 @@ function keepSessionTab({ runtimeId, storedSessionId }: SessionTile) {
 
 // Keep the old slot's persisted dock (not its owner or runtime), including
 // other splits docked against it. Switching chats is not a closed-tab entry.
-export function replaceSessionSlot(tiles: SessionTile[], previous: SessionTile, next: SessionTile) {
+function replaceSessionSlot(tiles: SessionTile[], previous: SessionTile, next: SessionTile) {
   const pane = `${TILE_PANE_PREFIX}${previous.storedSessionId}`
   const replacement = `${TILE_PANE_PREFIX}${next.storedSessionId}`
   saveTiles(

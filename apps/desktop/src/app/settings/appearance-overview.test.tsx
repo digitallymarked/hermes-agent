@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
-import { $inboxSidebar, $inboxSidebarChoice, setInboxSidebarFromConfig } from '@/store/chat-inbox'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
@@ -171,50 +170,6 @@ describe('Appearance overview sidebar view', () => {
 
     fireEvent.click(within(row).getByRole('radio', { name: 'Extra compact' }))
     expect($portalSidebarStyle.get()).toBe('rows')
-  })
-})
-
-describe('Appearance overview one list of chats', () => {
-  afterEach(() => $inboxSidebarChoice.set(null))
-
-  it('is on until switched off, applies at once both ways, and keeps the choice', () => {
-    const { container } = renderOverview()
-    const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.inboxSidebar))!
-    const toggle = within(row).getByRole('switch', { name: 'One list of chats' })
-
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-    expect($inboxSidebar.get()).toBe(true)
-
-    fireEvent.click(toggle)
-
-    expect($inboxSidebar.get()).toBe(false)
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v1')).toBe('false')
-
-    fireEvent.click(toggle)
-
-    expect($inboxSidebar.get()).toBe(true)
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-    expect(localStorage.getItem('hermes.desktop.inboxSidebar.v1')).toBe('true')
-  })
-
-  it('shows what the config turned off, and switching it on outlasts that config', () => {
-    setInboxSidebarFromConfig(false)
-
-    try {
-      const { container } = renderOverview()
-      const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.inboxSidebar))!
-      const toggle = within(row).getByRole('switch')
-
-      expect(toggle.getAttribute('aria-checked')).toBe('false')
-
-      fireEvent.click(toggle)
-      act(() => setInboxSidebarFromConfig(false))
-
-      expect(toggle.getAttribute('aria-checked')).toBe('true')
-    } finally {
-      setInboxSidebarFromConfig(true)
-    }
   })
 })
 

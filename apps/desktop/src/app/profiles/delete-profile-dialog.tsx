@@ -6,7 +6,6 @@ import { PathText } from '@/components/ui/path-text'
 import { deleteProfile } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { leaveGoneAgent } from '@/store/draft-agent'
 import { activeGatewayConnectionId, retireLocalProfileGateways } from '@/store/gateway'
 import { $activeGatewayProfile, normalizeProfileKey, selectProfile, setActiveProfile } from '@/store/profile'
 import { dropTilesForProfile } from '@/store/session-states'
@@ -127,7 +126,7 @@ export function DeleteProfileDialog({
         if (wasActive && stillActive) {
           // Swap gateway/sidebar to default and set the pill now — the primary
           // backend is always default, so this is correct, not just optimistic.
-          void leaveGoneAgent(activeGatewayConnectionId(), () => selectProfile('default'))
+          selectProfile('default')
           setActiveProfile('default')
         }
       }}

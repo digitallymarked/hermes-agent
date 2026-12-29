@@ -8,7 +8,7 @@ import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $connectionSockets } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
-import { $fleetRoster, installIdsOf } from '@/store/fleet-roster'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { machineRowFacts, machineState, type MachineState } from '@/store/machine-status'
 import { $portalMachineOrder, compareMachineOrder, machineOrderKey } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
@@ -47,6 +47,29 @@ export type NewAgentOffer = Machine &
 interface ListedMachine {
   connectionId: null | string
   label: string
+}
+
+/** Which gateway each saved connection reaches. The roster is the live view and wins over the
+ *  install id the registry recorded. */
+function installIdsOf(
+  roster: DesktopAgentRoster | null,
+  registry: DesktopConnectionsRegistry | null
+): Map<string, string> {
+  const installIds = new Map<string, string>()
+
+  for (const connection of registry?.connections ?? []) {
+    if (connection.installId) {
+      installIds.set(connection.id, connection.installId)
+    }
+  }
+
+  for (const source of roster?.sources ?? []) {
+    if (source.installId) {
+      installIds.set(source.connectionId, source.installId)
+    }
+  }
+
+  return installIds
 }
 
 function addRosterMachines(

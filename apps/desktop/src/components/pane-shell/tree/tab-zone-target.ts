@@ -1,7 +1,6 @@
 import { $layoutEditMode } from '../edit-mode'
 
 import { type GroupNode } from './model'
-import { untabbedPanes } from './pane-handlers'
 import {
   $collapsedTreeSides,
   activateTreePane,
@@ -32,16 +31,9 @@ export function isTreeZoneVisible(group: GroupNode, shown: readonly string[], di
   return !(side && $collapsedTreeSides.get().has(side))
 }
 
-/** The shown panes of a zone but for those the app shell shows no tab for. */
-function tabsInGroup(group: GroupNode): string[] {
-  const untabbed = untabbedPanes(group, displayedPaneInGroup(group))
-
-  return shownPanesInGroup(group).filter(id => !untabbed.includes(id))
-}
-
 /** A visible zone painting a real tab strip (≥2 shown tabs) — what ⌘1…⌘9 index. */
 function isVisibleTabStrip(group: GroupNode): boolean {
-  const shown = tabsInGroup(group)
+  const shown = shownPanesInGroup(group)
 
   return shown.length >= 2 && isTreeZoneVisible(group, shown, displayedPaneInGroup(group))
 }
@@ -61,7 +53,7 @@ export function treeTabSlotTarget(): GroupNode | null {
  *  so it falls back to its default (profile switch) when no zone qualifies. */
 export function activateTreeTabSlot(slot: number): null | string {
   const group = treeTabSlotTarget()
-  const panes = group ? tabsInGroup(group) : []
+  const panes = group ? shownPanesInGroup(group) : []
 
   if (!group || slot < 1 || slot > panes.length) {
     return null
@@ -88,7 +80,7 @@ export function cycleTreeTabInFocusedZone(direction: 1 | -1): null | string {
     return null
   }
 
-  const panes = tabsInGroup(group)
+  const panes = shownPanesInGroup(group)
 
   // Step from the tab the zone PAINTS — `group.active` may itself be hidden
   // (Files collapsed mid-cycle), and the zone then shows a stand-in chip.

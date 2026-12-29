@@ -85,7 +85,6 @@ vi.mock('@/store/live-sync', () => ({ resetLiveSync: vi.fn() }))
 vi.mock('@/store/onboarding-run', () => ({ resetPendingOnboardingDecision: vi.fn() }))
 vi.mock('@/store/session-control', () => ({ clearAllSessionControl: vi.fn() }))
 vi.mock('@/store/session-pin-sync', () => ({ resetSessionPinMirror: vi.fn() }))
-vi.mock('@/store/session-settled', () => ({ resetSettledSessions: vi.fn() }))
 vi.mock('@/store/session-states', async () => {
   const { atom: nanoAtom } = await import('nanostores')
 

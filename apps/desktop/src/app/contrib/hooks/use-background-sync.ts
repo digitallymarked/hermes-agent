@@ -1,4 +1,4 @@
-import { backendScopeKey, registryBackendScopeKey, type TurnOutcome } from '@hermes/shared'
+import { backendScopeKey, registryBackendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
@@ -10,7 +10,7 @@ import {
 } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { preserveLocalPendingTurnMessages } from '@/app/session/hooks/use-session-actions/utils'
-import { getLatestSessionMessages, type ProfileScope, type SessionInfo } from '@/hermes'
+import { getLatestSessionMessages, type ProfileScope } from '@/hermes'
 import {
   type ChatMessage,
   preserveLocalAssistantErrors,
@@ -21,8 +21,6 @@ import {
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { latestSessionTodos } from '@/lib/todos'
-import { $inboxShowing } from '@/store/chat-inbox'
-import { clearClarifyRequest } from '@/store/clarify'
 import { pendingSessionReplay } from '@/store/gateway'
 import {
   isPrimaryRider,
@@ -31,7 +29,6 @@ import {
   primaryIdentity,
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
-import { labelChats, noteTurnRunning, noteTurnTold, watchInboxOutcomes } from '@/store/inbox-outcomes'
 import {
   $changeEventsAvailable,
   $cronChangeTick,
@@ -51,8 +48,6 @@ import {
   refreshActiveProfile
 } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
-import { clearAllPrompts } from '@/store/prompts'
-import { $parkedReconnectsAnsweredTick } from '@/store/reconnect-scope'
 import {
   $activeSessionId,
   $busy,
@@ -68,12 +63,7 @@ import {
   setCurrentCwd
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import {
-  matchesLiveSnapshot,
-  matchesParkedReconnect,
-  ownsParkedReconnect,
-  parkedReconnectOwners
-} from '@/store/session-live-source'
+import { matchesLiveSnapshot, ownsParkedReconnect, parkedReconnectOwners } from '@/store/session-live-source'
 import {
   requestForSessionProfile,
   type SessionOwnerRoute,
@@ -81,10 +71,10 @@ import {
 } from '@/store/session-request-router'
 import { noteLiveSnapshot } from '@/store/session-runtime-owners'
 import {
-  $deferringReconcileUnread,
   $sessionStates,
   $sessionTiles,
   confirmReconnectSettlesExcept,
+  matchesParkedReconnect,
   noteSessionEvent,
   type ParkedReconnect,
   parkedReconnects,
@@ -102,7 +92,6 @@ import {
   todosForHydration
 } from '@/store/todos'
 import { createTranscriptTailRefresh } from '@/store/transcript-tail'
-import { noteParkedTurnsAsked, noteSilentTurnChecked, refusalSettlesParked } from '@/store/unanswered-turns'
 
 import type { ClientSessionState } from '../../types'
 import { type DispatchedSessionRpcOwner, dispatchedSessionRpcOwner, sessionRpcOwner } from '../session-rpc-dispatcher'
@@ -110,7 +99,6 @@ import type { GatewayRequester } from '../types'
 
 import { useLiveWorkRoster } from './use-live-work-roster'
 import { useScopedSessionsChangeSync } from './use-scoped-sessions-change-sync'
-import { useUntoldTurns } from './use-untold-turns'
 
 interface ActiveTranscriptSession {
   ownerRoute?: SessionOwnerRoute
@@ -886,12 +874,6 @@ interface LiveSessionStatusItem {
   session_key?: string
   source?: null | string
   status?: 'idle' | 'starting' | 'waiting' | 'working'
-  /** The running turn, or the last one to end with how it ended. Absent on a backend that cannot say. */
-  turn?: null | number
-  turn_outcome?: null | TurnOutcome
-  /** As of that, the chat's counters, which its row in the session list has too. */
-  runtime_generation?: null | number
-  runtime_revision?: null | number
 }
 
 interface LiveSessionStatusResponse {
@@ -922,7 +904,7 @@ export function isTypingBurstActive(nowMs = Date.now()): boolean {
   return nowMs - lastRendererInputAt < TYPING_BURST_QUIET_MS
 }
 
-export function remainingTypingQuietMs(nowMs: number): number {
+function remainingTypingQuietMs(nowMs: number): number {
   return Math.max(0, TYPING_BURST_QUIET_MS - (nowMs - lastRendererInputAt))
 }
 
@@ -930,25 +912,6 @@ export function remainingTypingQuietMs(nowMs: number): number {
  *  resetLiveRuntimeTracking). */
 export function resetTypingActivityTracking(): void {
   lastRendererInputAt = 0
-}
-
-/** What a backend's snapshot proves about a session's turn, for the inbox: it is running, or it ended and how. */
-function noteSnapshotTurn(
-  session: LiveSessionStatusItem,
-  runtimeId: string,
-  storedSessionId: string,
-  { connectionId, profile }: { connectionId: null | string; profile: string }
-): void {
-  const { runtime_generation: generation, runtime_revision: revision, turn_outcome: outcome } = session
-  const owner = connectionId ? { connectionId, profile } : profile
-  const turn = { owner, runtimeId, storedSessionId, turn: session.turn ?? undefined }
-
-  if (session.status === 'working' || session.status === 'waiting') {
-    noteTurnRunning(turn)
-  } else if (!$sessionStates.get()[runtimeId]?.busy) {
-    // Still busy here: a turn sent a moment ago, which the snapshot does not list yet.
-    noteTurnTold({ ...turn, generation, outcome, revision })
-  }
 }
 
 /** Whether a live-status row says something the renderer mirror does not. An idle row this
@@ -1065,16 +1028,6 @@ function reapVanishedRuntimes(
   }
 }
 
-/** A turn that a reconnect parked is over, and with it all it asked the user for: its end, which clears that, never
- *  reached this window. The Inbox would go on asking for them. */
-function stopAsking(runtimeId: string): void {
-  if ($inboxShowing.get()) {
-    clearAllPrompts(runtimeId, 'turn-end')
-    clearClarifyRequest(undefined, runtimeId)
-    writeSessionState(runtimeId, state => (state.needsInput ? { ...state, needsInput: false } : state))
-  }
-}
-
 /** Restore sidebar liveness after a renderer/backend reconnect. Stream events
  * normally own these states, but events emitted while Desktop was disconnected
  * cannot be replayed. `session.active_list` is the authoritative in-memory
@@ -1087,46 +1040,26 @@ function stopAsking(runtimeId: string): void {
  * that paints the green "your turn" dot never fires. Reaping runtimes that
  * vanish between polls restores both.
  *
- * `askedFor` limits what is painted to those parked turns: the answer of a backend
+ * `askedFor` limits the snapshot to those parked turns: the answer of a backend
  * this window does not poll, or of one with no list. A turn parked after the
- * request left is not among them. `chats` are painted too: the ones that such a
- * backend is asked about until their turn is over. */
+ * request left is not among them. */
 export function rehydrateLiveSessionStatuses(
   response: LiveSessionStatusResponse,
   nowMs = Date.now(),
   profileKey = 'default',
   stateAtRequest = $sessionStates.get(),
   connectionId: null | string = null,
-  askedFor?: ReadonlySet<ParkedReconnect>,
-  chats: readonly SessionInfo[] = []
+  askedFor?: ReadonlySet<ParkedReconnect>
 ): void {
   const backend = backendScopeKey(connectionId, profileKey)
   const scope = registryBackendScopeKey(connectionId, profileKey)
   const ownsParked = ownsParkedReconnect(scope)
   const answersFor = (parked?: ParkedReconnect) => !askedFor || Boolean(parked && askedFor.has(parked))
-  const answered = (parked: ParkedReconnect) => answersFor(parked) && ownsParked(parked)
-  // One that has said anything since the request left is newer than this answer.
-  const silent = [...parkedReconnects].filter(
-    ([, parked]) => answered(parked) && $sessionStates.get()[parked.runtimeId] === stateAtRequest[parked.runtimeId]
-  )
-  // The Inbox has more to take back than a dot to light, and asks again where this answer was too old for that.
-  const confirmed = (parked: ParkedReconnect) =>
-    $inboxShowing.get() ? silent.some(([, held]) => held === parked) : answered(parked)
-  const asksAbout = (storedId: string) => chats.some(row => sessionMatchesStoredId(row, storedId))
-  const paints = (storedId: string) => answersFor(parkedReconnects.get(storedId)) || asksAbout(storedId)
   const ownsSnapshot = (runtimeId: string, storedId: string) =>
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
   const previouslyLive = liveRuntimeIdsByScope.get(backend)
   const seen = new Map<string, string>()
   const workingStoredIds = new Set<string>()
-
-  // Of a chat that is not painted either: how its last turn ended holds without a later poll. An event since the
-  // request left is newer than that.
-  const noteUnpainted = (session: LiveSessionStatusItem, runtimeId: string, storedId: string): void => {
-    if ($sessionStates.get()[runtimeId] === stateAtRequest[runtimeId]) {
-      noteSnapshotTurn(session, runtimeId, storedId, { connectionId, profile: profileKey })
-    }
-  }
 
   for (const session of response.sessions ?? []) {
     const runtimeSessionId = session.id?.trim()
@@ -1140,9 +1073,7 @@ export function rehydrateLiveSessionStatuses(
       continue
     }
 
-    if (!paints(storedSessionId)) {
-      noteUnpainted(session, runtimeSessionId, storedSessionId)
-
+    if (!answersFor(parkedReconnects.get(storedSessionId))) {
       continue
     }
 
@@ -1177,7 +1108,6 @@ export function rehydrateLiveSessionStatuses(
     }
 
     seen.set(runtimeSessionId, storedSessionId)
-    noteSnapshotTurn(session, runtimeSessionId, storedSessionId, { connectionId, profile: profileKey })
 
     if (unfinished) {
       // A poll that still lists the turn is an event: reset the silence
@@ -1206,11 +1136,8 @@ export function rehydrateLiveSessionStatuses(
   }
 
   if (askedFor) {
-    const before = [...(previouslyLive ?? [])]
-    const askedAbout = new Map(before.filter(([, storedId]) => asksAbout(storedId)))
-    reapVanishedRuntimes(askedAbout, seen, ownsSnapshot, stateAtRequest)
     // The skipped rows are unknown, not gone. Keep them for this backend's next full read to judge.
-    liveRuntimeIdsByScope.set(backend, new Map([...before, ...seen]))
+    liveRuntimeIdsByScope.set(backend, new Map([...(previouslyLive ?? []), ...seen]))
   } else {
     reapVanishedRuntimes(previouslyLive, seen, ownsSnapshot, stateAtRequest)
     liveRuntimeIdsByScope.set(backend, seen)
@@ -1218,50 +1145,21 @@ export function rehydrateLiveSessionStatuses(
 
   // A turn that started just before the drop may never have been polled.
   // Its own source can confirm it ended, but another gateway's absence cannot.
-  confirmReconnectSettlesExcept(workingStoredIds, confirmed)
-  silent.filter(([storedId]) => !workingStoredIds.has(storedId)).forEach(([, { runtimeId }]) => stopAsking(runtimeId))
-  $parkedReconnectsAnsweredTick.set($parkedReconnectsAnsweredTick.get() + 1)
-  labelChats()
+  confirmReconnectSettlesExcept(workingStoredIds, parked => answersFor(parked) && ownsParked(parked))
 }
 
 /** Ask a backend this window is not polling about the turns a reconnect parked
- *  for it, about `chats`, and how its other turns ended. Of those no row is
- *  painted: it would have no later poll to clear it. Answers with the chats whose
- *  turn is not over yet, or null where the read failed. */
-async function settleParkedTurns(
-  owner: SessionOwnerRoute | string,
-  requestGateway: GatewayRequester,
-  chats?: readonly SessionInfo[]
-): Promise<null | string[]> {
+ *  for it. Only those: a row painted from its other turns would have no later
+ *  poll to clear it. */
+async function settleParkedTurns(owner: SessionOwnerRoute | string, requestGateway: GatewayRequester): Promise<void> {
   const { connectionId, profile } = typeof owner === 'string' ? { connectionId: null, profile: owner } : owner
   const stateAtRequest = $sessionStates.get()
   const askedFor = new Set(parkedReconnects.values())
   const answer = await readLiveList(requestForSessionProfile(owner, requestGateway, 'session.active_list'))
 
-  // Asked for the Inbox alone, which was turned off meanwhile.
-  if (chats && !$inboxShowing.get()) {
-    return null
+  if (answer) {
+    rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor)
   }
-
-  const said = answer !== null && (!answer.refused || refusalSettlesParked())
-
-  if (answer && said) {
-    rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor, chats)
-  }
-
-  noteParkedTurnsAsked(parkedFor(connectionId, profile, askedFor), said)
-
-  return answer && unfinishedIn(answer.list)
-}
-
-const unfinishedIn = ({ sessions }: LiveSessionStatusResponse): string[] =>
-  (sessions ?? []).flatMap(({ session_key, status }) =>
-    session_key && (status === 'working' || status === 'waiting' || status === 'starting') ? [session_key] : []
-  )
-
-/** The turns among `parked` that the live list of one backend answers for. */
-function parkedFor(connectionId: null | string, profile: string, parked: Iterable<ParkedReconnect>): ParkedReconnect[] {
-  return [...parked].filter(ownsParkedReconnect(registryBackendScopeKey(connectionId, profile)))
 }
 
 /** The backend a live-status read is for: the owner captured at dispatch time (the dispatcher can probe unlisted
@@ -1439,14 +1337,6 @@ export function useBackgroundSync({
   updateSessionState
 }: BackgroundSyncParams): void {
   useLiveWorkRoster()
-  // Here, not in the sidebar: a chat is also read in a pop-out window, or with the sidebar closed.
-  useEffect(() => watchInboxOutcomes(), [])
-  useUntoldTurns(
-    (owner, chats) => settleParkedTurns(owner, requestGateway, chats),
-    () =>
-      sessionRpcOwner($focusedStoredSessionId.get() ?? $selectedStoredSessionId.get()) ??
-      (activeConnectionId ? { connectionId: activeConnectionId, profile: activeGatewayProfile } : activeGatewayProfile)
-  )
   const changeEventsAvailable = useStore($changeEventsAvailable)
   const cronChangeTick = useStore($cronChangeTick)
   const activeTranscriptRefreshPendingRef = useRef<string | null>(null)
@@ -1633,7 +1523,6 @@ export function useBackgroundSync({
   useEffect(
     () =>
       setLiveTurnBackend({
-        onVerdict: noteSilentTurnChecked,
         request: requestGateway,
         refreshTranscript: (runtimeSessionId, storedSessionId) =>
           hydrateStoredSessionTranscript({
@@ -1744,13 +1633,6 @@ export function useBackgroundSync({
       }
     }
 
-    // No poll of this window answers for a secondary's own turns: ask it as its reconnect parks them.
-    const stopAskingAtOnce = $deferringReconcileUnread.listen((deferring, was) => {
-      if (!deferring && was === 'scoped') {
-        askParkedOwners(undefined)
-      }
-    })
-
     const refreshLiveStatuses = async () => {
       if (cancelled) {
         return
@@ -1764,7 +1646,6 @@ export function useBackgroundSync({
 
       inFlight = true
       const stateAtRequest = $sessionStates.get()
-      const parkedAtRequest = [...parkedReconnects.values()]
       let polled: string | undefined
 
       try {
@@ -1782,16 +1663,11 @@ export function useBackgroundSync({
 
           // A refusal leaves the sidebar as it was — except completions the reconnect
           // reconcile parked for this gateway: they light now (the pre-#113029
-          // behaviour) rather than never. The Inbox takes a refusal for no answer.
-          const said = answer !== null && (!answer.refused || refusalSettlesParked())
-
-          if (answer && said) {
+          // behaviour) rather than never.
+          if (answer) {
             const askedFor = answer.refused ? new Set(parkedReconnects.values()) : undefined
             rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor)
           }
-
-          // This poll is the ask for the polled backend's own parked turns: nothing else asks it.
-          noteParkedTurnsAsked(parkedFor(connectionId, profile, parkedAtRequest), said)
         }
       } catch {
         // The route lookup failed, so no gateway was asked. The next poll retries.
@@ -1827,7 +1703,6 @@ export function useBackgroundSync({
     return () => {
       cancelled = true
       unsubscribe()
-      stopAskingAtOnce()
       dispose()
     }
     // Keep the in-flight guard alive across change ticks; a slow response must

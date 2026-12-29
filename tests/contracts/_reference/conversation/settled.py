@@ -65,6 +65,16 @@ def set_mark(rows: Iterable[dict[str, Any]], settled_at: Optional[float], revisi
         row.update(settled_at=settled_at, settle_revision=revision)
 
 
+def next_revision(rows: Iterable[dict[str, Any]]) -> int:
+    """The number of the next settle, reopen or reset of the chat of these rows: none of them had it yet."""
+    return 1 + max(abs(row["settle_revision"]) for row in rows)
+
+
+def carry_mark(table: dict[str, dict[str, Any]], session_id: str, children: Iterable[str]) -> None:
+    """Leave the compressed segments that a writer without marks added after this one as the rest of their chat."""
+    set_mark([table[child] for child in children], table[session_id]["settled_at"], table[session_id]["settle_revision"])
+
+
 def pin_ends_mark(rows: Iterable[dict[str, Any]]) -> None:
     for row in rows:
         if row["settled_at"] is not None:
@@ -96,7 +106,7 @@ def says_nothing(compaction: Callable[..., _T]) -> Callable[..., _T]:
 
 
 def align_mark(backend: Any, scope: ProfileScope, session_id: str) -> None:
-    """Leave a chat that an import brought, or added a segment to, as its listed row has it."""
-    listed = listed_row(backend, scope, session_id)
-    settled, revision = is_settled(backend, scope, listed), abs(listed["settle_revision"])
-    set_mark(chat_rows(backend, scope, session_id), listed["settled_at"] if settled else None, revision if settled else -revision)
+    """Leave a chat that an import brought, or added a segment to, as its listed row has it, under the last number of its segments."""
+    listed, rows = listed_row(backend, scope, session_id), list(chat_rows(backend, scope, session_id))
+    settled, last = is_settled(backend, scope, listed), next_revision(rows) - 1
+    set_mark(rows, listed["settled_at"] if settled else None, last if settled else -last)

@@ -15,7 +15,7 @@ from session_rules.surfaces import created_surface
 
 from ..conversation.sessions import blank_session_row
 from ..conversation.sessions_titles_config import sync_lineage_markers
-from ..conversation.settled import bring_back
+from ..conversation.settled import bring_back, carry_mark, chat_rows, next_revision
 from .bindings_lineage import (
     LEGACY_PREFIX,
     RECEIPT_PREFIX,
@@ -52,11 +52,12 @@ def _require_not_executing(authority: dict[str, Any], session_ids: list[str]) ->
 
 
 def _reset_child(handle: Any, parent: dict[str, Any], child_id: str, policy: dict[str, Any]) -> dict[str, Any]:
-    """The reset child row: routing, owner and display columns copied from the parent, no pin or archive state."""
+    """The reset child row: routing, owner and display columns copied from the parent, no pin or archive state. The chat goes on in it under a number of its own (``settle_revision``)."""
     row = blank_session_row(child_id, lineage_kind=SessionLineageKind.NONE, model_config={"_reset_from": parent["session_id"]})
     row.update(source=policy["source"], created_source=created_surface(parent.get("created_source")) or created_surface(policy["source"]),
                model=policy["model"], parent_session_id=parent["session_id"], cwd=policy["cwd"] or parent.get("cwd"),
-               profile_name=parent.get("profile_name") or handle.owner_profile, started_at=datetime.now(UTC))
+               profile_name=parent.get("profile_name") or handle.owner_profile, started_at=datetime.now(UTC),
+               settle_revision=-next_revision(chat_rows(handle, handle.scope, parent["session_id"])))
     for name in ("git_branch", "git_repo_root", "user_id", "session_key", "chat_id", "chat_type", "thread_id", "display_name", "origin", "tool_pin"):
         row[name] = copy.deepcopy(parent.get(name))
     sync_lineage_markers(row)
@@ -150,7 +151,9 @@ class LineageWriteVerbs:
                 return
             children, routed = adoptable
             receipt = with_adopted_compression(receipt, children)
-            validate_local_lineage(handle, scope, staged.authority["meta"], staged.scope.setdefault("sessions", {}), receipt)
+            sessions = staged.scope.setdefault("sessions", {})
+            validate_local_lineage(handle, scope, staged.authority["meta"], sessions, receipt)
+            carry_mark(sessions, sessions[children[0]]["parent_session_id"], children)
             commit_local_target(staged.authority, staged.scope, receipt, dict(routed, session_id=children[-1]))
 
     def reset_target(self, *, epoch: int, parent_session_id: SessionId, entry: dict[str, JsonValue]) -> None:

@@ -57,21 +57,11 @@ interface ShareAgentsDialogProps {
   hint: string
   open: boolean
   onClose: () => void
-  onCloseAutoFocus?: () => void
   onSave: (agents: string[]) => void
 }
 
 /** Compact multi-select checklist of the agents on one machine. */
-export function ShareAgentsDialog({
-  agents,
-  hint,
-  onClose,
-  onCloseAutoFocus,
-  onSave,
-  open,
-  selected,
-  title
-}: ShareAgentsDialogProps) {
+export function ShareAgentsDialog({ agents, hint, onClose, onSave, open, selected, title }: ShareAgentsDialogProps) {
   const { t } = useI18n()
   const p = t.sidebar.projects
   const [checked, setSelected] = useState<ReadonlySet<string>>(() => new Set(selected))
@@ -105,7 +95,7 @@ export function ShareAgentsDialog({
 
   return (
     <Dialog onOpenChange={next => !next && onClose()} open={open}>
-      <DialogContent className="sm:max-w-sm" data-slot="portal-share-agents-dialog" onCloseAutoFocus={onCloseAutoFocus}>
+      <DialogContent className="sm:max-w-sm" data-slot="portal-share-agents-dialog">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{hint}</DialogDescription>

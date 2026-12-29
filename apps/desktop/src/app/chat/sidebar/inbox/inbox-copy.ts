@@ -1,167 +1,242 @@
 import { type BundledLocale, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 
+type Count = (count: number) => string
+
 export interface InboxCopy {
-  /** On the Filters menu's Project line while no project is chosen. */
-  all: string
-  allChats: string
-  /** The first choice of the list beside that line. */
-  allProjects: string
-  clearSelection: string
-  /** The × of a pane on a split canvas, whose chat closes with it. */
-  closePane: string
-  failed: string
-  findProject: string
+  oneList: string
+  settle: string
+  reopen: string
+  settled: string
   finished: string
-  noProjectMatches: (query: string) => string
-  project: string
-  /** The row menu's way into picking several chats. */
+  undo: string
+  allProjects: string
+  findProject: string
   select: string
-  /** The strip's count. Where the verb beside it is long the number comes first, and only the words are cut. */
-  selected: (count: number) => string
+  done: string
   showProject: string
+  selected: Count
+  settledOne: (title: string) => string
+  settledChats: Count
+  reopenedChats: Count
+  busy: Count
+  pinned: Count
+  changed: Count
+  settleFailed: Count
+  reopenFailed: Count
+  unconfirmed: Count
 }
 
 const COPY: Record<BundledLocale, InboxCopy> = {
   en: {
-    allChats: 'Show all chats',
-    failed: 'Failed',
+    oneList: 'One list of chats',
+    settle: 'Settle',
+    reopen: 'Reopen',
+    settled: 'Settled',
     finished: 'Finished',
-    project: 'Project',
-    showProject: 'Show project',
-    select: 'Select',
-    selected: count => `${count} selected`,
-    clearSelection: 'Clear selection',
-    closePane: 'Close pane',
-    all: 'All',
+    undo: 'Undo',
     allProjects: 'All projects',
     findProject: 'Find a project',
-    noProjectMatches: query => `No projects match “${query}”.`
+    select: 'Select chats',
+    done: 'Clear selection',
+    showProject: 'Show project',
+    selected: count => `${count} selected`,
+    settledOne: title => `Settled “${title}”.`,
+    settledChats: count => `Settled ${count} ${count === 1 ? 'chat' : 'chats'}.`,
+    reopenedChats: count => `Reopened ${count} ${count === 1 ? 'chat' : 'chats'}.`,
+    busy: count => `${count} still running or waiting for you.`,
+    pinned: count => `${count} pinned, left as is.`,
+    changed: count => `${count} changed since, left as is.`,
+    settleFailed: count => `${count} could not be settled. Try again.`,
+    reopenFailed: count => `${count} could not be reopened. Try again.`,
+    unconfirmed: count => `No answer for ${count}. Check the list before you try again.`
   },
   de: {
-    allChats: 'Alle Chats anzeigen',
-    failed: 'Fehlgeschlagen',
+    oneList: 'Eine Chatliste',
+    settle: 'Abschließen',
+    reopen: 'Wieder öffnen',
+    settled: 'Abgeschlossen',
     finished: 'Fertig',
-    project: 'Projekt',
-    showProject: 'Projekt anzeigen',
-    select: 'Auswählen',
-    selected: count => `${count} ausgewählt`,
-    clearSelection: 'Auswahl aufheben',
-    closePane: 'Bereich schließen',
-    all: 'Alle',
+    undo: 'Rückgängig',
     allProjects: 'Alle Projekte',
     findProject: 'Projekt suchen',
-    noProjectMatches: query => `Kein Projekt passt zu „${query}“.`
+    select: 'Chats auswählen',
+    done: 'Auswahl aufheben',
+    showProject: 'Projekt anzeigen',
+    selected: count => `${count} ausgewählt`,
+    settledOne: title => `„${title}“ abgeschlossen.`,
+    settledChats: count => `Abgeschlossene Chats: ${count}.`,
+    reopenedChats: count => `Wieder geöffnete Chats: ${count}.`,
+    busy: count => `Laufen noch oder warten auf dich: ${count}.`,
+    pinned: count => `Angeheftet, unverändert: ${count}.`,
+    changed: count => `Inzwischen geändert, so belassen: ${count}.`,
+    settleFailed: count => `Nicht abgeschlossen: ${count}. Versuche es erneut.`,
+    reopenFailed: count => `Nicht wieder geöffnet: ${count}. Versuche es erneut.`,
+    unconfirmed: count => `Keine Antwort für: ${count}. Prüfe die Liste, bevor du es erneut versuchst.`
   },
   fr: {
-    allChats: 'Afficher tous les chats',
-    failed: 'Échec',
+    oneList: 'Une seule liste de discussions',
+    settle: 'Classer',
+    reopen: 'Rouvrir',
+    settled: 'Classés',
     finished: 'Terminé',
-    project: 'Projet',
-    showProject: 'Afficher le projet',
-    select: 'Sélectionner',
-    selected: count => `${count} ${count < 2 ? 'sélectionné' : 'sélectionnés'}`,
-    clearSelection: 'Effacer la sélection',
-    closePane: 'Fermer le panneau',
-    all: 'Tous',
+    undo: 'Annuler',
     allProjects: 'Tous les projets',
     findProject: 'Rechercher un projet',
-    noProjectMatches: query => `Aucun projet ne correspond à « ${query} ».`
+    select: 'Sélectionner des chats',
+    done: 'Effacer la sélection',
+    showProject: 'Afficher le projet',
+    selected: count => `${count} ${count < 2 ? 'sélectionné' : 'sélectionnés'}`,
+    settledOne: title => `« ${title} » classé.`,
+    settledChats: count => `Chats classés : ${count}.`,
+    reopenedChats: count => `Chats rouverts : ${count}.`,
+    busy: count => `Encore en cours ou en attente de votre réponse : ${count}.`,
+    pinned: count => `Épinglés, laissés tels quels : ${count}.`,
+    changed: count => `Modifiés entre-temps, laissés tels quels : ${count}.`,
+    settleFailed: count => `Échecs du classement : ${count}. Réessayez.`,
+    reopenFailed: count => `Échecs de la réouverture : ${count}. Réessayez.`,
+    unconfirmed: count => `Sans réponse : ${count}. Vérifiez la liste avant de réessayer.`
   },
   es: {
-    allChats: 'Mostrar todos los chats',
-    failed: 'Error',
+    oneList: 'Una sola lista de chats',
+    settle: 'Dar por terminado',
+    reopen: 'Reabrir',
+    settled: 'Terminados',
     finished: 'Listo',
-    project: 'Proyecto',
-    showProject: 'Mostrar proyecto',
-    select: 'Seleccionar',
-    selected: count => `${count} ${count === 1 ? 'seleccionado' : 'seleccionados'}`,
-    clearSelection: 'Quitar la selección',
-    closePane: 'Cerrar panel',
-    all: 'Todos',
+    undo: 'Deshacer',
     allProjects: 'Todos los proyectos',
     findProject: 'Buscar un proyecto',
-    noProjectMatches: query => `Ningún proyecto coincide con «${query}».`
+    select: 'Seleccionar chats',
+    done: 'Quitar la selección',
+    showProject: 'Mostrar proyecto',
+    selected: count => `${count} ${count === 1 ? 'seleccionado' : 'seleccionados'}`,
+    settledOne: title => `«${title}» terminado.`,
+    settledChats: count => `Chats terminados: ${count}.`,
+    reopenedChats: count => `Chats reabiertos: ${count}.`,
+    busy: count => `Aún en curso o a la espera de tu respuesta: ${count}.`,
+    pinned: count => `Fijados, sin cambios: ${count}.`,
+    changed: count => `Modificados entretanto, se dejaron como están: ${count}.`,
+    settleFailed: count => `No se pudieron terminar: ${count}. Inténtalo de nuevo.`,
+    reopenFailed: count => `No se pudieron reabrir: ${count}. Inténtalo de nuevo.`,
+    unconfirmed: count => `Sin respuesta: ${count}. Revisa la lista antes de volver a intentarlo.`
   },
   ja: {
-    allChats: 'すべてのチャットを表示',
-    failed: '失敗',
+    oneList: 'チャットを1つのリストに',
+    settle: '対応済みにする',
+    reopen: '再開',
+    settled: '対応済み',
     finished: '完了',
-    project: 'プロジェクト',
-    showProject: 'プロジェクトを表示',
-    select: '選択',
-    selected: count => `${count} 件を選択中`,
-    clearSelection: '選択を解除',
-    closePane: 'ペインを閉じる',
-    all: 'すべて',
+    undo: '元に戻す',
     allProjects: 'すべてのプロジェクト',
     findProject: 'プロジェクトを検索',
-    noProjectMatches: query => `「${query}」に一致するプロジェクトはありません。`
+    select: 'チャットを選択',
+    done: '選択を解除',
+    showProject: 'プロジェクトを表示',
+    selected: count => `${count} 件を選択中`,
+    settledOne: title => `「${title}」を対応済みにしました。`,
+    settledChats: count => `チャット ${count} 件を対応済みにしました。`,
+    reopenedChats: count => `チャット ${count} 件を再開しました。`,
+    busy: count => `実行中または回答待ち: ${count} 件。`,
+    pinned: count => `ピン留めのため変更なし: ${count} 件。`,
+    changed: count => `その後に変更があったため、そのままにしました: ${count} 件。`,
+    settleFailed: count => `対応済みにできませんでした: ${count} 件。もう一度お試しください。`,
+    reopenFailed: count => `再開できませんでした: ${count} 件。もう一度お試しください。`,
+    unconfirmed: count => `応答なし: ${count} 件。もう一度試す前にリストを確認してください。`
   },
   zh: {
-    allChats: '显示所有聊天',
-    failed: '失败',
+    oneList: '单一对话列表',
+    settle: '标为已处理',
+    reopen: '重新打开',
+    settled: '已处理',
     finished: '已完成',
-    project: '项目',
-    showProject: '显示项目',
-    select: '选择',
-    selected: count => `已选择 ${count} 个`,
-    clearSelection: '清除选择',
-    closePane: '关闭窗格',
-    all: '全部',
+    undo: '撤销',
     allProjects: '所有项目',
     findProject: '查找项目',
-    noProjectMatches: query => `没有与“${query}”匹配的项目。`
+    select: '选择对话',
+    done: '清除选择',
+    showProject: '显示项目',
+    selected: count => `已选择 ${count} 个`,
+    settledOne: title => `已将“${title}”标为已处理。`,
+    settledChats: count => `已将 ${count} 个对话标为已处理。`,
+    reopenedChats: count => `已重新打开 ${count} 个对话。`,
+    busy: count => `${count} 个仍在运行或等待你的回答。`,
+    pinned: count => `${count} 个已置顶，保持不变。`,
+    changed: count => `${count} 个之后有变动，保持原样。`,
+    settleFailed: count => `${count} 个未能标为已处理，请重试。`,
+    reopenFailed: count => `${count} 个未能重新打开，请重试。`,
+    unconfirmed: count => `${count} 个没有收到答复，重试前请先查看列表。`
   },
   'zh-hant': {
-    allChats: '顯示所有聊天',
-    failed: '失敗',
+    oneList: '單一對話清單',
+    settle: '標為已處理',
+    reopen: '重新開啟',
+    settled: '已處理',
     finished: '已完成',
-    project: '專案',
-    showProject: '顯示專案',
-    select: '選取',
-    selected: count => `已選取 ${count} 個`,
-    clearSelection: '清除選取',
-    closePane: '關閉窗格',
-    all: '全部',
+    undo: '復原',
     allProjects: '所有專案',
     findProject: '尋找專案',
-    noProjectMatches: query => `沒有符合「${query}」的專案。`
+    select: '選取對話',
+    done: '清除選取',
+    showProject: '顯示專案',
+    selected: count => `已選取 ${count} 個`,
+    settledOne: title => `已將「${title}」標為已處理。`,
+    settledChats: count => `已將 ${count} 個對話標為已處理。`,
+    reopenedChats: count => `已重新開啟 ${count} 個對話。`,
+    busy: count => `${count} 個仍在執行或等待你的回答。`,
+    pinned: count => `${count} 個已釘選，保持不變。`,
+    changed: count => `${count} 個之後有變動，保持原樣。`,
+    settleFailed: count => `${count} 個未能標為已處理，請重試。`,
+    reopenFailed: count => `${count} 個未能重新開啟，請重試。`,
+    unconfirmed: count => `${count} 個沒有收到回覆，重試前請先查看清單。`
   },
   ar: {
-    allChats: 'عرض كل المحادثات',
-    failed: 'فشل',
+    oneList: 'قائمة واحدة للمحادثات',
+    settle: 'إنهاء',
+    reopen: 'إعادة فتح',
+    settled: 'المنتهية',
     finished: 'اكتمل',
-    project: 'المشروع',
-    showProject: 'عرض المشروع',
-    select: 'تحديد',
-    selected: count => `المحدد: ${count}`,
-    clearSelection: 'إلغاء التحديد',
-    closePane: 'إغلاق الجزء',
-    all: 'الكل',
+    undo: 'تراجع',
     allProjects: 'كل المشاريع',
     findProject: 'ابحث عن مشروع',
-    noProjectMatches: query => `لا توجد مشاريع تطابق «${query}».`
+    select: 'تحديد محادثات',
+    done: 'إلغاء التحديد',
+    showProject: 'عرض المشروع',
+    selected: count => `المحدد: ${count}`,
+    settledOne: title => `تم إنهاء «${title}».`,
+    settledChats: count => `المحادثات المنتهية: ${count}.`,
+    reopenedChats: count => `المحادثات المُعاد فتحها: ${count}.`,
+    busy: count => `قيد التشغيل أو بانتظارك: ${count}.`,
+    pinned: count => `مثبّتة وبقيت كما هي: ${count}.`,
+    changed: count => `تغيّرت منذ ذلك الحين وبقيت كما هي: ${count}.`,
+    settleFailed: count => `تعذّر إنهاء: ${count}. حاول مرة أخرى.`,
+    reopenFailed: count => `تعذّرت إعادة فتح: ${count}. حاول مرة أخرى.`,
+    unconfirmed: count => `لم يصل رد بشأن: ${count}. راجع القائمة قبل المحاولة مرة أخرى.`
   },
   ru: {
-    allChats: 'Показать все чаты',
-    failed: 'Ошибка',
+    oneList: 'Один список чатов',
+    settle: 'Завершить',
+    reopen: 'Открыть снова',
+    settled: 'Завершённые',
     finished: 'Готово',
-    project: 'Проект',
-    showProject: 'Показать проект',
-    select: 'Выбрать',
-    selected: count => `Выбрано: ${count}`,
-    clearSelection: 'Снять выделение',
-    closePane: 'Закрыть панель',
-    all: 'Все',
+    undo: 'Отменить',
     allProjects: 'Все проекты',
     findProject: 'Найти проект',
-    noProjectMatches: query => `Нет проектов по запросу «${query}».`
+    select: 'Выбрать чаты',
+    done: 'Снять выделение',
+    showProject: 'Показать проект',
+    selected: count => `Выбрано: ${count}`,
+    settledOne: title => `Чат «${title}» завершён.`,
+    settledChats: count => `Завершено чатов: ${count}.`,
+    reopenedChats: count => `Открыто снова чатов: ${count}.`,
+    busy: count => `Ещё выполняются или ждут ответа: ${count}.`,
+    pinned: count => `Закреплены, без изменений: ${count}.`,
+    changed: count => `Изменились с тех пор, оставлены как есть: ${count}.`,
+    settleFailed: count => `Не удалось завершить: ${count}. Повторите попытку.`,
+    reopenFailed: count => `Не удалось открыть снова: ${count}. Повторите попытку.`,
+    unconfirmed: count => `Нет ответа: ${count}. Проверьте список, прежде чем повторить.`
   }
 }
 
-export const resolveInboxCopy = redesignCopy('chatInbox', COPY)
+export const inboxListCopy = redesignCopy('inboxList', COPY)
 
-export function useInboxCopy(): InboxCopy {
-  return resolveInboxCopy(useI18n().locale)
-}
+export const useInboxCopy = (): InboxCopy => inboxListCopy(useI18n().locale)

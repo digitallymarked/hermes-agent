@@ -134,24 +134,6 @@ it('seats a Bot from another connection: the room on this gateway, the invitatio
   expect($groupChats.get()[create.name].engine).toMatchObject({ kind: 'gateway', connectionId: 'local', roomId: create.room_id })
 })
 
-it('invites nobody to a room that its gateway makes after the dialog has closed', async () => {
-  let answer = () => {}
-  const made = new Promise<void>(resolve => (answer = resolve))
-  gateways(home((method, params) => method === 'groups.create' ? made.then(() => home()(method, params)) : undefined))
-  const { onCreated, rows, unmount } = await openDialog()
-  fireEvent.click(box(rows[0]))
-  fireEvent.click(box(rows[1]))
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create group (2)' })) })
-  const sent = () => request.mock.calls.map(([route, method]) => [route.connectionId, method]).filter(([, method]) => method !== 'groups.capabilities')
-  expect(sent()).toEqual([['local', 'groups.create']])
-
-  unmount()
-  await act(async () => answer())
-  expect(sent()).toEqual([['local', 'groups.create']])
-  expect(onCreated).not.toHaveBeenCalled()
-  expect([$canonicalGroupBindings.get(), $groupChats.get()]).toEqual([{}, {}])
-})
-
 it.each([
   ['the home cannot reach its computer', home(method => method === 'groups.peer.register'
     ? Object.assign(new Error('peer_unreachable'), { code: 4001, data: { reason: 'peer_unreachable' } }) : undefined), mini(),

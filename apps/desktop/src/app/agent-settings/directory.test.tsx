@@ -14,7 +14,6 @@ import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sectio
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import type * as FleetRosterStore from '@/store/fleet-roster'
@@ -63,14 +62,11 @@ vi.mock('@/store/fleet-roster', async importOriginal => ({
 beforeEach(() => {
   roster.agents = twoAgents
   roster.owner = 'alpha'
-  // The page beside the sidebar by agent; what the one list of chats adds is directory-group-chats.test.tsx.
-  setInboxSidebar(false)
 })
 afterEach(() => {
   cleanup()
   queryClient.clear()
   vi.clearAllMocks()
-  $inboxSidebarChoice.set(null)
   $profiles.set([])
   $defaultProfileRoute.set(null)
   $connectionsRegistry.set(null)

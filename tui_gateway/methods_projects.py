@@ -8,19 +8,15 @@ import concurrent.futures
 import json
 import os
 import threading
-from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
-
-if TYPE_CHECKING:
-    from persistence.conversation.sessions import SettledFilter
 
 _registry = HandlerRegistry()
 method = _registry.method
 
 
-# JSON-RPC error codes: generic failure / id resolved to nothing / invalid argument / it has other agents.
-_E_PROJECTS, _E_NO_PROJECT, _E_PROJECT_ARG, _E_PROJECT_AGENTS = 5061, 5062, 5063, 5064
+# JSON-RPC error codes: generic failure / id resolved to nothing / invalid argument.
+_E_PROJECTS, _E_NO_PROJECT, _E_PROJECT_ARG = 5061, 5062, 5063
 
 
 class _NoProject(Exception):
@@ -48,8 +44,6 @@ def _projects_method(name: str):
             except _NoProject:
                 return _err(rid, _E_NO_PROJECT, "no such project")
             except ValueError as e:
-                if isinstance(e, pdb.ProjectAgentsChanged):
-                    return _err(rid, _E_PROJECT_AGENTS, str(e), {"agents": e.agents})  # ty: ignore[unresolved-reference]
                 return _err(rid, _E_PROJECT_ARG, str(e))
             except Exception as e:
                 return _err(rid, _E_PROJECTS, str(e))
@@ -138,12 +132,6 @@ def _(rid, params, pdb, conn) -> dict:
     return _ok(rid, {"project": updated.to_dict()})  # ty: ignore[unresolved-reference]
 
 
-@_projects_method("projects.leave")
-def _(rid, params, pdb, conn) -> dict:
-    pdb.leave_project(conn, _require_project(pdb, conn, params).id)
-    return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
-
-
 @_projects_method("projects.archive")
 def _(rid, params, pdb, conn) -> dict:
     proj = _require_project(pdb, conn, params)
@@ -153,7 +141,7 @@ def _(rid, params, pdb, conn) -> dict:
 
 @_projects_method("projects.delete")
 def _(rid, params, pdb, conn) -> dict:
-    pdb.delete_project(conn, _require_project(pdb, conn, params).id, agents=params.get("agents"))
+    pdb.delete_project(conn, _require_project(pdb, conn, params).id)
     return _ok(rid, _projects_payload(conn))
 
 
@@ -423,13 +411,13 @@ def _project_tree_row(entry) -> dict:
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
         "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,
         "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root,
-        "project_id": s.project_id, "runtime_revision": s.runtime_revision, "runtime_generation": s.runtime_generation,
-        "last_message_id": entry.last_message_id, "settle_revision": s.settle_revision}
+        "project_id": s.project_id, "settled_at": s.settled_at, "settle_revision": s.settle_revision,
+        "last_message_id": entry.last_message_id}
 
 
 def _project_tree_inputs(
     persistence, session_limit: int | None, *, include_discovered: bool, include_pinned: bool = False,
-    include_preview: bool = True, settled: SettledFilter = "include",
+    include_preview: bool = True,
 ) -> tuple[list[dict], list[dict], list[dict], str | None]:
     """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
     ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
@@ -439,7 +427,7 @@ def _project_tree_inputs(
     rows = persistence.sessions.list_sessions(
         SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
                      exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
-                     include_pinned=include_pinned, settled=settled),
+                     include_pinned=include_pinned),
         SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
     sessions = [_project_tree_row(r) for r in rows]
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
@@ -529,14 +517,13 @@ def _build_project_tree(
     db, *, preview_limit: int, hydrate: bool, session_limit: int | None, include_discovered: bool, persistence=None,
     only_project_id: str | None = None, include_pinned: bool = False, include_lane_counts: bool = False,
     collect_sessions: dict | None = None, fetched_count_out: list[int] | None = None, include_preview: bool = True,
-    settled: SettledFilter = "include",
 ) -> tuple[dict, str | None]:
     """Gather inputs and run the one authoritative builder. Returns (tree, active_id)."""
     from tui_gateway import project_tree
     with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as persistence:
         sessions, projects, discovered, active_id = _project_tree_inputs(
             persistence, session_limit, include_discovered=include_discovered, include_pinned=include_pinned,
-            include_preview=include_preview, settled=settled)
+            include_preview=include_preview)
     if fetched_count_out is not None:
         fetched_count_out[:] = [len(sessions)]
     # build_tree also resolves declared project folders and discovered roots — warm them too.

@@ -3,7 +3,7 @@ import { type ComponentProps, useMemo } from 'react'
 import type { SessionInfo } from '@/hermes'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { sessionMatchesStoredId } from '@/store/session'
-import { $focusedStoredSessionId, $shownStoredSessionId } from '@/store/session-focus'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { groupPortalBranches } from './portal/portal-branch-groups'
 import { FOCUSED_ELSEWHERE, SimplifiedSessionList } from './simplified-session-list'
@@ -29,11 +29,8 @@ export function FocusedSessionList(props: FocusedSessionListProps) {
     [props.contextSessions, props.searching, props.sessions]
   )
 
-  // The Inbox marks what is on screen, the sidebar by agent also a chat that something else came over.
-  const $chat = props.selectable ? $shownStoredSessionId : $focusedStoredSessionId
-
-  const activeSessionId = useStoreSelector($chat, id =>
-    id === null || (id && (holds(props.sessions, id) || holds(contextParents, id))) ? id : FOCUSED_ELSEWHERE
+  const activeSessionId = useStoreSelector($focusedStoredSessionId, id =>
+    id === null || holds(props.sessions, id) || holds(contextParents, id) ? id : FOCUSED_ELSEWHERE
   )
 
   return <SimplifiedSessionList {...props} activeSessionId={activeSessionId} />

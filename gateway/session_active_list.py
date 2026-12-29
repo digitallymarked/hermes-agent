@@ -27,16 +27,6 @@ def _status(live, handle, pending) -> str:
     return 'starting' if any(row['status'] == 'queued' for row in pending) else 'idle'
 
 
-def _turn(status, row) -> dict:
-    """Which turn runs, or which one ended last and how. A settlement not yet published still reads as
-    running, so its stored outcome is not told before the ``message.complete`` that carries it."""
-    if status in ('working', 'waiting'):
-        return {'turn': row.get('runtime_generation'), 'turn_outcome': None}
-    outcome = row.get('last_turn_outcome') if status == 'idle' else None
-    told = outcome in ('completed', 'failed', 'interrupted')
-    return {'turn': row.get('last_turn') if told else None, 'turn_outcome': outcome if told else None}
-
-
 def _statuses(entries) -> list[str]:
     """Worker thread: a running turn's status takes its stream lock and the approval and viewer-request
     locks, which the turn's own thread holds while it asks."""
@@ -71,6 +61,5 @@ async def active_list(connection, ref, params):
                      'last_active': float(row.get('ended_at') or started), 'started_at': started,
                      'message_count': int(row.get('message_count') or 0),
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
-                     'source': row.get('source'), 'status': status, **_turn(status, row),
-                     'runtime_generation': row.get('runtime_generation'), 'runtime_revision': row.get('runtime_revision')})
+                     'source': row.get('source'), 'status': status})
     return {'sessions': rows}

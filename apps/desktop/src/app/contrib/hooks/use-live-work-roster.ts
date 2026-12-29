@@ -3,13 +3,7 @@ import { useEffect } from 'react'
 
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $backgroundRunningSessionIds } from '@/store/composer-status'
-import {
-  $gateway,
-  activeGatewayConnectionId,
-  activeGatewayProfileKey,
-  gatewayRouteState,
-  isActivePrimary
-} from '@/store/gateway'
+import { $gateway, activeGatewayProfileKey, gatewayRouteState, isActivePrimary } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   $liveWorkRoster,
@@ -32,7 +26,6 @@ import { $delegatingSessionIds } from '@/store/session-dot-state'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
-import { keepWorkSources, noteWorkAsked } from '@/store/unanswered-turns'
 import type { SessionInfo } from '@/types/hermes'
 
 const POLL_MS = 10_000
@@ -55,7 +48,7 @@ interface RosterSource {
   owner: SessionOwnerScope
 }
 
-export const routeOf = (owner: SessionOwnerScope) =>
+const routeOf = (owner: SessionOwnerScope) =>
   isSessionOwnerRoute(owner)
     ? gatewayRouteState(owner.connectionId, owner.profile)
     : gatewayRouteState(null, String(owner ?? ''))
@@ -80,7 +73,7 @@ function rowCoverIds(row: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' 
   return [...ids]
 }
 
-export function ownerForSidebarRow(row: SessionInfo): SessionOwnerScope {
+function ownerForSidebarRow(row: SessionInfo): SessionOwnerScope {
   const connectionId = row.connection_id?.trim()
   const profile = row.profile?.trim()
 
@@ -146,13 +139,6 @@ function rosterSources(): Map<string, RosterSource> {
   return sources
 }
 
-/** Whether a source's chats come over the socket the window is on, which the profiles sharing the primary's
- *  gateway ride too. */
-const onOwnSocket = (key: string): boolean =>
-  isActivePrimary()
-    ? key.startsWith('primary:')
-    : key === gatewayRouteState(activeGatewayConnectionId(), activeGatewayProfileKey()).key
-
 function syncRosterRoutes(sources: Map<string, RosterSource>) {
   const routes: Record<string, readonly string[]> = {}
 
@@ -187,19 +173,7 @@ export function useLiveWorkRoster() {
     $liveWorkRosterRoutes.set({})
 
     if (gatewayState !== 'open') {
-      // Nobody is asked until the window's own gateway is back: it leaves the chats it carries unanswered.
-      const noteAway = () => {
-        for (const [key, { covers }] of rosterSources()) {
-          if (onOwnSocket(key)) {
-            noteWorkAsked(key, covers, false)
-          }
-        }
-      }
-
-      noteAway()
-      const timer = window.setInterval(noteAway, POLL_MS)
-
-      return () => window.clearInterval(timer)
+      return
     }
 
     let cancelled = false
@@ -228,7 +202,6 @@ export function useLiveWorkRoster() {
         // A source whose rows left the sidebar mid-read stays pruned.
         if (!cancelled && current.has(key)) {
           setLiveWorkRosterSource(key, Array.isArray(result?.sessions) ? result.sessions : [], at, covers)
-          noteWorkAsked(key, covers, true)
         }
       } catch (error) {
         if (isMissingRpcMethod(error)) {
@@ -240,11 +213,6 @@ export function useLiveWorkRoster() {
 
         if (!cancelled) {
           setLiveWorkRosterSource(key, null)
-        }
-
-        if (!cancelled && current.has(key)) {
-          // One that is connected and cannot say keeps the chat where it is, as for a silent turn.
-          noteWorkAsked(key, covers, isMissingRpcMethod(error) || (owner ? routeOf(owner).open : true))
         }
       } finally {
         inFlight.delete(key)
@@ -276,14 +244,7 @@ export function useLiveWorkRoster() {
         }
       }
 
-      keepWorkSources(current)
-
       for (const [key, source] of sources) {
-        if (unsupported.has(key)) {
-          // Never asked again, so it is its socket that says whether word of the work can still come.
-          noteWorkAsked(key, source.covers, source.open)
-        }
-
         const last = sentAt.get(key)
         const due = !inFlight.has(key) && !unsupported.has(key) && now >= (backoff.get(key)?.until ?? 0)
 

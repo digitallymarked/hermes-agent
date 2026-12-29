@@ -577,9 +577,9 @@ export function resolveActiveSourceOwnerRoute(profile: string): AgentProfileRout
 // currently-open session (store/projects). The chat controller subscribes and
 // resets to the intro draft, so we never strand the user in an orphaned view.
 export const $freshSessionRequest = atom(0)
-export const $freshSessionRequestOptions = atom<{ preserveRoute?: boolean; rotateFreshDraftKey?: boolean }>({})
+export const $freshSessionRequestOptions = atom<{ preserveRoute?: boolean }>({})
 
-export function requestFreshSession(options: { preserveRoute?: boolean; rotateFreshDraftKey?: boolean } = {}): void {
+export function requestFreshSession(options: { preserveRoute?: boolean } = {}): void {
   invalidateNewChatIntent()
   $freshSessionRequestOptions.set(options)
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
@@ -1240,7 +1240,7 @@ export function selectProfile(name: string): void {
   })
 }
 
-export function createPickActivationGuard(intent: number): {
+function createPickActivationGuard(intent: number): {
   beforeActivate: () => boolean
   dispose: () => void
   signal: AbortSignal

@@ -5,7 +5,6 @@ import { type ReactNode, useId, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { $inboxSidebar, setInboxSidebar } from '@/store/chat-inbox'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
 import {
@@ -19,7 +18,7 @@ import { useTheme } from '@/themes/context'
 import { AccentSwatches } from '../discovery/make-it-yours'
 
 import { appearanceThemeCopy } from './appearance-theme-copy'
-import { ListRow, ToggleRow } from './primitives'
+import { ListRow } from './primitives'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 
 const MODES = ['system', 'light', 'dark'] as const
@@ -200,24 +199,6 @@ export function SidebarViewRow() {
       description={copy.sidebarViews[preview ?? style][1]}
       id={settingElementId(SETTING_IDS.appearance.sidebarStyle)}
       title={copy.sidebarView}
-    />
-  )
-}
-
-/** The sidebar as one list of chats (store/chat-inbox.ts). The choice stays on this machine and outranks
- *  the `desktop.inbox_sidebar` default. */
-export function InboxSidebarRow() {
-  const { locale } = useI18n()
-  const [label, description] = appearanceThemeCopy(locale).inboxSidebar
-  const inbox = useStore($inboxSidebar)
-
-  return (
-    <ToggleRow
-      checked={inbox}
-      description={description}
-      id={settingElementId(SETTING_IDS.appearance.inboxSidebar)}
-      label={label}
-      onChange={setInboxSidebar}
     />
   )
 }

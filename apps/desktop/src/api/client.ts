@@ -1626,18 +1626,11 @@ export function hermesApiFresh<T>(request: HermesApiRequest): Promise<T> {
 //   `authHost` pins `local`/`default` to THIS machine's own default profile even under a remote
 //   override for `default`: the Nous auth host that mints Hermes Cloud passes, so the Cloud sign-in
 //   lands on the same login the mint reads (Electron main's nousAuthHostRequest).
-//   `expectedTransferSource` holds a pinned null route, the window's own gateway, to this machine.
 export type ProfileScope =
   | undefined
   | null
   | string
-  | {
-      authHost?: true
-      connectionId?: null | string
-      expectedTransferSource?: 'local'
-      pinnedRoute?: true
-      profile?: null | string
-    }
+  | { authHost?: true; connectionId?: null | string; pinnedRoute?: true; profile?: null | string }
 
 export function capabilityScoped(scope?: ProfileScope): {
   authHost?: true

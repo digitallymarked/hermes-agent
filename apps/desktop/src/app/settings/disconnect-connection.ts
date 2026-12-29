@@ -3,7 +3,6 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { closeMachineTerminals } from '@/app/right-sidebar/terminal/terminals'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { selectConnection, setConnectionsRegistry } from '@/store/connections'
-import { leaveGoneAgent, usualNewChatOwner } from '@/store/draft-agent'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $newChatConnectionId, $newChatProfile, $newChatRoute, captureNewChatSource } from '@/store/profile'
 
@@ -12,12 +11,11 @@ export interface DisconnectConnectionOptions {
   onRegistry?: (registry: DesktopConnectionsRegistry) => void
 }
 
-export function clearRemovedDraftBinding(connectionId: string): void {
+function clearRemovedDraftBinding(connectionId: string): void {
   const route = $newChatRoute.get()
   const source = $newChatConnectionId.get()
 
-  // A new chat that was given an agent keeps it, to say that this one is gone.
-  if ((route?.connectionId !== connectionId && source !== connectionId) || usualNewChatOwner()) {
+  if (route?.connectionId !== connectionId && source !== connectionId) {
     return
   }
 
@@ -56,7 +54,7 @@ export async function disconnectSavedConnection(
 
   // Light has no agent of its own to come back to: followSavedGateways restarts its windows elsewhere.
   if (wasActive && connectionId !== LOCAL_CONNECTION_ID && !window.hermesDesktop.remoteOnlyBackend) {
-    await leaveGoneAgent(LOCAL_CONNECTION_ID, () => selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true }))
+    await selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true })
   }
 
   clearRemovedDraftBinding(connectionId)

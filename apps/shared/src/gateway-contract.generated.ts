@@ -2262,7 +2262,6 @@ export interface ClientCapabilitiesResult {
   client_activity?: boolean
   client_activity_connection?: boolean
   project_sessions_paging?: boolean
-  settled_sessions?: boolean
   device_bridge?: boolean
   device_bridge_profiles?: boolean
   device_bridge_connections?: boolean
@@ -2904,11 +2903,6 @@ export interface ProjectsArchiveParams {
   id: string
   restore?: boolean
 }
-export interface ProjectsDeleteParams {
-  profile?: string | null
-  id: string
-  agents?: string[] | null
-}
 /** The full set of agents (profiles) the project should be shared with; never empty. */
 export interface ProjectsSetAgentsParams {
   profile?: string | null
@@ -2985,7 +2979,6 @@ export interface ProjectsTreeParams {
   session_limit?: number | null
   per_project_limit?: number | null
   pinned_ids?: string[] | null
-  settled?: 'include' | 'exclude' | null
 }
 export interface ProjectsTreeResult {
   projects: ProjectTreeNode[]
@@ -3071,7 +3064,6 @@ export interface ProjectsProjectSessionsParams {
   limit?: number | null
   cursor?: string | null
   pinned_ids?: string[] | null
-  settled?: 'include' | 'exclude' | null
 }
 export interface ProjectsProjectSessionsResult {
   project?: ProjectTreeNode | null
@@ -3869,13 +3861,8 @@ export interface SessionActiveItem {
   started_at: number
   status: LiveSessionStatus
   title: string
-  turn?: number | null
-  turn_outcome?: TurnOutcome | null
-  runtime_generation?: number | null
-  runtime_revision?: number | null
 }
 export type LiveSessionStatus = 'idle' | 'starting' | 'waiting' | 'working' | 'streaming' | 'resuming'
-export type TurnOutcome = 'completed' | 'failed' | 'interrupted'
 /** ``session_id`` is the STORED id. */
 export interface SessionDeleteParams {
   session_id: string
@@ -7508,15 +7495,13 @@ export interface RpcMethods {
   /** Create a project from a name + folders; duplicate primary paths are refused (5063). */
   'projects.create': { params: ProjectsCreateParams; result: OptionalProjectResult }
   /** Delete a project and its folders; answers the full listing. */
-  'projects.delete': { params: ProjectsDeleteParams; result: ProjectsPayload }
+  'projects.delete': { params: ProjectIdParams; result: ProjectsPayload }
   /** Repos for the desktop overview: scanned-from-disk (cached) ∪ session-derived. */
   'projects.discover_repos': { params: ProjectsDiscoverReposParams; result: ProjectsDiscoverReposResult }
   /** Which project (if any) owns a directory, plus the resolved cwd and its git branch. */
   'projects.for_cwd': { params: ProjectsForCwdParams; result: ProjectsForCwdResult }
   /** One stored project with its folders. */
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
-  /** Take a project from the calling profile alone, whoever else has it; its last agent is refused (5064). */
-  'projects.leave': { params: ProjectIdParams; result: ProjectsPayload }
   /** Every project of the profile (archived included) plus which one is active. */
   'projects.list': { params: ProfileParams; result: ProjectsPayload }
   /** Fully hydrated lanes for one project, from the same grouping as projects.tree. */
@@ -7905,7 +7890,6 @@ export const RPC_METHODS = [
   'projects.discover_repos',
   'projects.for_cwd',
   'projects.get',
-  'projects.leave',
   'projects.list',
   'projects.project_sessions',
   'projects.record_repos',

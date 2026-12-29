@@ -268,12 +268,6 @@ class SessionActiveListParams(ProfileParams):
     current_session_id: str | None = None
 
 
-class TurnOutcome(WireEnum):
-    completed = "completed"
-    failed = "failed"
-    interrupted = "interrupted"
-
-
 class SessionActiveItem(Result):
     """``server._session_live_item``."""
 
@@ -288,13 +282,6 @@ class SessionActiveItem(Result):
     started_at: float
     status: LiveSessionStatus
     title: str
-    # Session authority only: the execution generation of the running turn, or of the last one to end with
-    # how it ended. A client that missed the end of a turn reads it here; absent, nothing proves it.
-    turn: int | None = None
-    turn_outcome: TurnOutcome | None = None
-    # As of that, the counters that ``session.list`` rows have too: a list with a lower one is from before it.
-    runtime_generation: int | None = None
-    runtime_revision: int | None = None
 
 
 class SessionActiveListResult(Result):

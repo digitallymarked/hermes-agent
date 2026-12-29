@@ -9,7 +9,6 @@ import type {
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
 
-import type { SessionMarks } from './session-marks'
 import type { CatalogManagedInstallation, CatalogProvider } from './skill-catalog'
 
 export type StoredToolCallLabels = Record<string, ToolLabel[]>
@@ -596,7 +595,6 @@ export interface HermesConfig {
   }
   desktop?: {
     font_family?: string
-    inbox_sidebar?: boolean
     repo_scan_enabled?: boolean
     repo_scan_roots?: string[]
     repo_scan_exclude_paths?: string[]
@@ -667,7 +665,13 @@ export type ProjectMembershipEdit =
   | { state: 'detached' }
   | { state: 'auto' }
 
-export interface SessionInfo extends SessionMarks {
+export interface SessionInfo {
+  /** Its newest message, by which a settle names what the user had seen of the chat. */
+  last_message_id?: null | number
+  /** When the user settled the chat (epoch seconds), null while it is open. Absent from a gateway that cannot settle. */
+  settled_at?: null | number
+  /** Numbers the chat's settles and reopens; negative once the chat was used after the last of them. */
+  settle_revision?: number
   archived?: boolean
   cwd?: null | string
   /** Git branch checked out in {@link cwd} when the session started/resumed.
@@ -1507,7 +1511,7 @@ export interface ComputerUseStatus {
   error: string | null
 }
 
-export interface SessionSearchResult extends SessionMarks {
+export interface SessionSearchResult {
   /** Whether the matched session is archived. Older gateways may omit it. */
   archived?: boolean
   /** Recency of the matched conversation, straight from the sessions row —
@@ -1533,19 +1537,20 @@ export interface SessionSearchResult extends SessionMarks {
    *  owning profile — the one a synthesized row's actions must route to.
    *  Older gateways omit it; callers fall back to the requested scope. */
   profile?: string | null
-  /** What files the hit like a listed row, its marks included. Sent only with a paged answer. */
+  /** What files the hit as its listed row would be, settling included. An older gateway sends none of it. */
   _branched_from?: null | string
   _reset_from?: null | string
   cwd?: null | string
   git_repo_root?: null | string
+  last_message_id?: null | number
   parent_session_id?: null | string
   pinned?: boolean
   project_id?: null | string
+  settle_revision?: number
+  settled_at?: null | number
 }
 
 export interface SessionSearchResponse {
-  /** Whether matches remain past this page. Absent from a backend that does not page. */
-  has_more?: boolean
   results: SessionSearchResult[]
 }
 

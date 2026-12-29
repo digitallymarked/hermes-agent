@@ -33,7 +33,6 @@
 
 import type { PointerEvent as ReactPointerEvent } from 'react'
 
-import { hidesChatTabs } from '@/app/open-session'
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
@@ -66,7 +65,6 @@ import { $portalShell } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
 import { type SessionDragPayload, sessionInlineRef, sessionLabel } from './composer/inline-refs'
-import { canMoveIntoMain } from './reuse-draft-tab'
 import { NO_PROJECT_ID } from './sidebar/projects/workspace-groups'
 import { tileZoneHost } from './tile-zone-host'
 
@@ -346,8 +344,6 @@ export function startSessionDrag(
     onCommit() {
       if (split) {
         const fromMain = payload.id === $selectedStoredSessionId.get()
-        // Read before the drop splits the canvas, which brings the tabs back.
-        const tabsHidden = hidesChatTabs()
         const ownerRoute = payload.ownerRoute
 
         // A row that knows its owner routes the split's tile to that exact backend; a classic
@@ -382,7 +378,7 @@ export function startSessionDrag(
         // minted — that would pull the chat straight back and read as a dead
         // drop.
         if (fromMain && $sessionTiles.get().some(t => t.storedSessionId === payload.id)) {
-          const next = tabsHidden ? null : nextSessionTileForWorkspace(canMoveIntoMain)
+          const next = nextSessionTileForWorkspace()
 
           if (next && next !== payload.id) {
             closeTreePane('workspace')

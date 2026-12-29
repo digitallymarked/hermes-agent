@@ -1,7 +1,5 @@
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { $defaultProfileRoute, clearProfilePick, profilePickedInWindow } from '@/store/default-profile'
-import { $defaultAgent, usualNewChatOwner } from '@/store/draft-agent'
 import { notifyError } from '@/store/notifications'
 import {
   $newChatProfile,
@@ -34,21 +32,18 @@ export function defaultNewSessionTarget(): { profile: string; route: AgentProfil
 
   // The window's own pick outranks both the saved default and a profile
   // window's launch profile: the user chose where this window works now.
-  // An agent chosen in an open draft's message box is that draft's alone.
   if (profilePickedInWindow()) {
-    return usualNewChatOwner()
+    return null
   }
 
   // An ordinary New Window inherits its opener only for boot. Reusing that
   // seed here would undo a later device/profile selection. Only an explicit
   // "Open profile in new window" makes the peer's launch route a default.
   const profile = !isPeerInstanceWindow() || isProfilePinnedWindow() ? windowProfileOverride() : null
-  // With the one list of chats it is on the machine that the sidebar's New chat has it on.
-  const $default = $inboxShowing.get() ? $defaultAgent : $defaultProfileRoute
-  const saved = profile ? { connectionId: windowConnectionOverride(), profile } : $default.get()
+  const saved = profile ? { connectionId: windowConnectionOverride(), profile } : $defaultProfileRoute.get()
 
   if (!saved) {
-    return usualNewChatOwner()
+    return null
   }
 
   // A captured target can explicitly choose the legacy profile door (null
@@ -64,11 +59,8 @@ export function prepareDefaultNewSession(): void {
   const target = defaultNewSessionTarget()
 
   if (target) {
-    // The default wins this new session: a pick still dialing no longer counts. One that landed is the target itself.
-    if (!profilePickedInWindow()) {
-      clearProfilePick()
-    }
-
+    // The default wins this new session: a pick still dialing no longer counts.
+    clearProfilePick()
     prepareNewSessionFor(target)
   }
 }

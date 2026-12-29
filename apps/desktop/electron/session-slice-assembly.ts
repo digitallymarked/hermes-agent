@@ -4,7 +4,6 @@
  *  connected registry gateways exist; the reassembled answer must keep the recents
  *  metadata the batched backend reports, or every owner profile loses its Load more
  *  button past the first page (HADESK-1174). */
-import { isMissingHealthEndpointError } from './backend-health'
 
 /** One property of a value that may not be an object. */
 function fieldOf(data: unknown, key: string): unknown {
@@ -75,49 +74,17 @@ export function deriveProfilesTruncated(
   return flags
 }
 
-/** What a merged list is ordered by. The Settled shelf leads with what was settled last, not what was active last. */
-export function sessionListSortField(searchParams: URLSearchParams): 'last_active' | 'settled_at' | 'started_at' {
-  if (searchParams.get('settled') === 'only') {
-    return 'settled_at'
-  }
+/** What a merged list is ordered by, newest first: settled chats by when each was settled, with those of a gateway that
+ *  does not know the filter, and lists its open chats, behind them. */
+export function sessionListSortKey(searchParams: URLSearchParams): (row: unknown) => number {
+  const field =
+    searchParams.get('settled') === 'only'
+      ? 'settled_at'
+      : searchParams.get('order') === 'created'
+        ? 'started_at'
+        : 'last_active'
 
-  return searchParams.get('order') === 'created' ? 'started_at' : 'last_active'
-}
-
-/** What a gateway's answer adds to a merged list. One older than settling does not know `settled=only` and answers
- *  with the chats it has: none of them is settled, so it has no part in such a page, nor in its count. */
-export function settledPart<T>(searchParams: URLSearchParams, answer: T): T {
-  const rows = (answer as { sessions?: unknown } | null)?.sessions
-
-  return searchParams.get('settled') === 'only' && Array.isArray(rows) && rows.some(row => !row?.settled_at)
-    ? { ...answer, profile_totals: {}, sessions: [], total: 0 }
-    : answer
-}
-
-/** Reads the pages of one connected gateway for a merged list. A profile that a page could not read is not empty: it goes
- *  to `scanErrors` with the gateway's name, and the sidebar keeps the rows it had of it. `all` goes there where the list
- *  of every profile failed and the gateway's own answers in its place; an older gateway has only that one. */
-export function gatewayPages(
-  connection_id: string,
-  searchParams: URLSearchParams,
-  scanErrors: unknown[],
-  getPage: (path: string) => Promise<unknown>
-) {
-  let failed = false
-
-  return async (path: string): Promise<unknown> => {
-    try {
-      const page = settledPart(searchParams, await getPage(path))
-      const unread = [...(errorsOf(page) ?? []), ...(failed ? [{ error: 'unavailable', profile: 'all' }] : [])]
-      scanErrors.push(...unread.map(error => ({ ...error, connection_id })))
-      failed = false
-
-      return page
-    } catch (error) {
-      failed = !isMissingHealthEndpointError(error)
-      throw error
-    }
-  }
+  return row => Number(fieldOf(row, field) ?? (field === 'settled_at' ? 0 : fieldOf(row, 'started_at'))) || 0
 }
 
 /** The flags a sidebar slice carries for its profiles: "another page exists?" per profile. */

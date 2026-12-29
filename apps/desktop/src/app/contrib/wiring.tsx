@@ -87,13 +87,8 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
-import { useDraftAgents } from '../chat/draft-agent'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
-import {
-  openNewSessionTab as openNewSessionTabAction,
-  openNewSessionTabFor,
-  stackNewChat
-} from '../chat/new-session-tab'
+import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
@@ -106,7 +101,13 @@ import { useKeybinds } from '../hooks/use-keybinds'
 import { useHudHandoff } from '../hud/handoff'
 import { ModelPickerOverlay } from '../model-picker-overlay'
 import { ModelVisibilityOverlay } from '../model-visibility-overlay'
-import { openSession, openSessionFromPicker, type OpenSessionNavigate, promoteSessionToMain } from '../open-session'
+import {
+  mainChatOccupied,
+  openSession,
+  openSessionFromPicker,
+  type OpenSessionNavigate,
+  promoteSessionToMain
+} from '../open-session'
 import { AgentsFrameFallback, PageFrameFallback, SettingsFrameFallback } from '../overlays/page-frame-fallback'
 import {
   AgentsView,
@@ -710,7 +711,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // project so the new lane is visible.
   //
   // `openTab` is the sidebar "+" behavior: once a chat is loaded, stack a new
-  // tab instead of replacing it (see stackNewChat). The composer's
+  // tab instead of replacing it (see mainChatOccupied). The composer's
   // "branch off into a new worktree" flow keeps the fresh-draft path — it
   // prefills the MAIN composer right after, so it has to own that surface.
   const startSessionInWorkspace = useCallback(
@@ -718,9 +719,13 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       const owner = options?.owner
       setWorkspaceScope('sessions')
 
-      const target = { cwd: path, ...(owner && { profile: owner.profile, route: owner }) }
+      if (options?.openTab && mainChatOccupied(activeSessionIdRef.current, $selectedStoredSessionId.get())) {
+        void openNewSessionTile('center', {
+          cwd: path,
+          listed: false,
+          ...(owner && { profile: owner.profile, route: owner })
+        })
 
-      if (options?.openTab && stackNewChat(openNewSessionTile, activeSessionIdRef.current, target)) {
         return
       }
 
@@ -784,8 +789,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   useFirstRunOnboarding(requestGateway, adoptSessionRoute, gatewayState === 'open')
   useWakeWordAutoArm(gatewayState)
+
   useNewProjectSessionRequest(openNewSessionTile)
-  useDraftAgents(openNewSessionTile)
 
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })
 

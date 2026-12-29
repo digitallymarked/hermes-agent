@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
 import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
+import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import {
@@ -32,7 +33,6 @@ import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
-import { nextNewChatRoute } from '@/store/draft-agent'
 import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
@@ -133,7 +133,6 @@ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-r
 import { useArchiveActions } from './archive-actions'
 import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
-import { createSessionForText } from './create-for-text'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
@@ -142,7 +141,6 @@ import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot
 import { type FreshSessionDraftOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyFreshDraftWorkspace } from './fresh-draft-workspace'
 import { applyNewSessionTitle } from './new-session-title'
-import { openBranch } from './open-branch'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
   buildNewSessionTileCreate,
@@ -196,6 +194,7 @@ import {
   resumedViewMessages
 } from './resume-reconcile'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
+import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
 import { settledRunning, turnSettledSinceAnyView } from './settled-turns'
 import { tileWorkspaceScope } from './tile-workspace-scope'
@@ -710,13 +709,35 @@ export function useSessionActions({
 
   const submitTextToNewSession = useCallback(
     async (text: string, owner?: string): Promise<{ runtimeSessionId: string; sessionId: string }> => {
-      // One exact owner for the chat and its prompt, as in createBackendSessionForSend.
-      const capturedRoute = nextNewChatRoute()
-      const { created, stored } = await createSessionForText(resolveNewSessionCwd(), capturedRoute, {
-        getRouteToken,
-        requestGateway,
-        selectedStoredSessionIdRef
+      // IPC delivers the quick-entry submit as one task, and the drift guard
+      // classifies by route/selection tokens. Capture them BEFORE the create:
+      // the session.create round-trip is seconds long, and this call's own
+      // re-home onto the created session must never read as user drift
+      // (same contract as createBackendSessionForSend's starting tokens).
+      const startingRouteToken = getRouteToken()
+      const startingSelectedStoredId = selectedStoredSessionIdRef.current
+      const params = await desktopSessionCreateParams(resolveNewSessionCwd())
+      const created = await createGatewaySession(null, params, requestGateway)
+      const stored = created.stored_session_id
+
+      if (!stored) {
+        throw new Error('The new session did not return a stored id.')
+      }
+
+      // Only a genuine user move to a DIFFERENT chat mid-create orphans the
+      // minted session; our own re-home below names it, so it is not drift.
+      const drift = sessionContextDrift({
+        startRouteToken: startingRouteToken,
+        nowRouteToken: getRouteToken(),
+        startSelectedStoredId: startingSelectedStoredId,
+        nowSelectedStoredId: selectedStoredSessionIdRef.current,
+        submitTargetStoredId: stored
       })
+
+      if (drift) {
+        console.warn('[submit-drift-abort]', drift, { phase: 'quick-entry-new' })
+        throw new Error(`Quick Entry destination changed mid-create: ${drift}`)
+      }
 
       // The owner is the requesting submit's correlation when the caller knows
       // it (quick entry); otherwise this call owns its own generation.
@@ -727,8 +748,7 @@ export function useSessionActions({
         markSessionCreatedThisRun(stored)
         runtimeIdByStoredSessionIdRef.current.set(stored, created.session_id)
         ensureSessionState(created.session_id, stored)
-        holdSessionOwnerUntilForeground(stored, capturedRoute)
-        upsertOptimisticSession(created, stored, null, text.trim(), null, undefined, capturedRoute)
+        upsertOptimisticSession(created, stored, null, text.trim())
         // The route's warm resume paints this cached state as-is, so the first
         // user message has to be in it, as a composer send seeds it.
         const firstMessageId = `user-${created.session_id}`
@@ -815,9 +835,7 @@ export function useSessionActions({
    *  pollution comes solely from the optimistic upsert here. The tab-strip "+"
    *  passes `listed: false` so an unused new tab never clutters the session
    *  list (Cursor-style draft tab); it surfaces on the next refresh once the
-   *  first message persists a turn. "Open in split" keeps the listed behavior.
-   *
-   *  Answers with the stored id of the tile, or nothing where none was opened (which is said). */
+   *  first message persists a turn. "Open in split" keeps the listed behavior. */
   const openNewSessionTile = useCallback(
     async (
       dir: TileDock = 'right',
@@ -1026,8 +1044,6 @@ export function useSessionActions({
         if (listed) {
           broadcastSessionsChanged()
         }
-
-        return stored
       } catch (error) {
         notifyError(error, copy.createSessionFailed)
       }
@@ -2576,14 +2592,30 @@ export function useSessionActions({
           updateSessionState(branched.session_id, state => ({ ...state, ...runtimeInfo }), routedSessionId)
         }
 
-        await openBranch({
-          navigate,
-          ownerRoute,
-          parentInMain: parentStoredId !== null && selectedStoredSessionIdRef.current === parentStoredId,
-          resumeSession,
-          runtimeId: branched.session_id,
-          storedSessionId: routedSessionId
-        })
+        // Only take over the main pane when the chat being branched is the one
+        // already open there — branching a background/sidebar session must
+        // not yank the user's current view away from what they're looking at
+        // (the #69750 focus-stealing bug, reintroduced if this fires
+        // unconditionally). resumeSession reuses the runtime warm-cached above
+        // (ensureSessionState/updateSessionState) instead of an extra resume RPC.
+        if (parentStoredId !== null && selectedStoredSessionIdRef.current === parentStoredId) {
+          void navigate(sessionRoute(routedSessionId, sessionRouteOwnerForWindow(ownerRoute)), { replace: true })
+          await resumeSession(routedSessionId, false, ownerRoute)
+        } else {
+          // Carry the exact owner onto the tile: its persisted ownerRoute is
+          // what pins the owning backend's socket in the gateway keep-set
+          // (openTileGatewayScopes) for the tile's whole lifetime. Without it
+          // a remote-owned branch child's tile pinned nothing, the pruner
+          // closed the owner socket, the backend reaped the draft runtime,
+          // and the tile looped resume→reclaim until the storm breaker
+          // latched "Couldn't open this session".
+          openSessionTile(routedSessionId, 'center', undefined, null, {
+            ownerRoute,
+            workspaceMode: 'sessions'
+          })
+          patchSessionTile(routedSessionId, { runtimeId: branched.session_id })
+          revealTreePane(`session-tile:${routedSessionId}`)
+        }
 
         branchCreateFlightsRef.current.delete(createKey)
         broadcastSessionsChanged()

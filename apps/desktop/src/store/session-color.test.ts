@@ -93,18 +93,4 @@ describe('sessionColorFor', () => {
 
     expect(sessionColorFor(a)).toBe('#5865f2')
   })
-
-  it('takes a list’s word for the project color, or for there being none, under a color picked for the chat', () => {
-    const a = makeCwdSession('/www/app', { git_repo_root: '/www/app' })
-
-    $projects.set([makeProject('p_app', ['/www/app'], '#5865f2')])
-    $sessions.set([a])
-
-    expect(sessionColorFor(a, '#7bc86c')).toBe('#7bc86c')
-    expect(sessionColorFor(a, null)).toBeUndefined()
-
-    setSessionColorOverride(a.id, '#ff0000')
-    expect(sessionColorFor(a, '#7bc86c')).toBe('#ff0000')
-    expect(sessionColorFor(a, null)).toBe('#ff0000')
-  })
 })

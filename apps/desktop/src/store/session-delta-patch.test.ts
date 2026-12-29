@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { resetLiveSync } from '@/store/live-sync'
 import {
@@ -17,7 +16,6 @@ import { $projectTree } from '@/store/projects'
 type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
 import { $cronSessions, $messagingSessions, $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
-import { $settledSessions, $shelvedSessions } from '@/store/session-settled'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 const getSessionMock = vi.fn()
@@ -537,46 +535,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
 
     expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect($sessions.get().find(r => r.id === 's-mark-read')?.unread).toBe(false)
-  })
-
-  // None of it shows on the row, but the Inbox files the chat by it.
-  it.each([{ last_read_at: 1100 }, { runtime_revision: 5 }])('tells the Inbox, and it alone, of %o', async marks => {
-    const quiet = { id: 's-quiet', last_read_at: 1050, runtime_revision: 4, unread: false }
-    const entry = { connectionId: null, deletedIds: new Set<string>(), fullRefresh: false, profile: 'default', treeChanged: false }
-    getSessionMock.mockResolvedValue(makeSession({ ...quiet, ...marks }))
-
-    for (const inbox of [true, false]) {
-      setInboxSidebar(inbox)
-      setSessions([makeSession(quiet)])
-      await applySessionsChangeDelta([{ ...entry, sessionIds: new Set(['s-quiet']) }], 'local')
-      expect($sessions.get()[0]).toMatchObject(inbox ? marks : quiet)
-    }
-
-    $inboxSidebarChoice.set(null)
-  })
-
-  // A settle marks every segment of a chat, so the notice of it names each of them.
-  it.each(['listed', 'on the shelf'])('keeps a chat that was started over and is %s as the one row it is', async where => {
-    const chat = makeSession({ _lineage_ids: ['local-first', 'later'], id: 'later', last_message_id: 50 })
-    setSessions(where === 'listed' ? [chat] : [])
-    $settledSessions.set(where === 'listed' ? [] : [{ ...chat, settle_revision: 1, settled_at: 1200 }])
-
-    const segments: Record<string, unknown> = {
-      later: makeSession({ id: 'later', last_message_id: 50, parent_session_id: 'local-first', settle_revision: 1, settled_at: 1200 }),
-      'local-first': {
-        ...makeSession({ id: 'local-first', last_message_id: 30, settle_revision: 1, settled_at: 1200 }),
-        end_reason: 'session_reset'
-      }
-    }
-    getSessionMock.mockImplementation(async (id: string) => segments[id])
-
-    await applySessionsChangeDelta(
-      [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['later', 'local-first']), treeChanged: false }],
-      'local'
-    )
-
-    expect($shelvedSessions.get().map(row => [row.id, row.last_message_id])).toEqual([['later', 50]])
-    $settledSessions.set([])
   })
 
   it('promotes a project member outside the preview window into previewSessions and updates lastActive on unhydrated trees', async () => {

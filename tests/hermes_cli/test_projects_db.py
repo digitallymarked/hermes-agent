@@ -275,51 +275,6 @@ def test_set_project_agents_shares_and_unshares(tmp_path, monkeypatch):
             pdb.set_project_agents(conn, pid, [])
 
 
-@pytest.mark.parametrize("agent", ["default", "work"])
-def test_leaving_a_project_takes_one_agent_from_it_and_no_other(tmp_path, monkeypatch, agent):
-    _host(tmp_path, monkeypatch)
-    with pdb.connect_closing() as conn:
-        pid = pdb.create_project(conn, name="Shared", folders=["/shared"], agents=["default", "work"])
-        kept = "work" if agent == "default" else "default"
-        for profile in ("default", "work"):
-            pdb.set_active(conn, pid, profile=profile)
-        # Shared with one more since the person who asks last looked.
-        pdb.set_project_agents(conn, pid, ["default", "ops", "work"])
-
-        pdb.leave_project(conn, pid, profile=agent)
-
-        assert pdb.get_project(conn, pid, profile="ops").agents == sorted([kept, "ops"])
-        assert pdb.get_project(conn, pid, profile=agent) is None
-        assert pdb.get_active_id(conn, profile=agent) is None
-        assert pdb.get_active_id(conn, profile=kept) == pid
-
-
-def test_the_last_agent_cannot_leave_a_project(tmp_path, monkeypatch):
-    _host(tmp_path, monkeypatch)
-    with pdb.connect_closing() as conn:
-        pid = pdb.create_project(conn, name="Mine", folders=["/mine"])
-        with pytest.raises(pdb.ProjectAgentsChanged) as refused:
-            pdb.leave_project(conn, pid)
-
-        assert refused.value.agents == ["default"]
-        assert pdb.get_project(conn, pid).agents == ["default"]
-
-
-def test_a_project_is_deleted_only_for_the_agents_it_has(tmp_path, monkeypatch):
-    _host(tmp_path, monkeypatch)
-    with pdb.connect_closing() as conn:
-        pid = pdb.create_project(conn, name="Shared", folders=["/shared"], agents=["default", "work"])
-        for named in (["default"], ["default", "ops", "work"]):
-            with pytest.raises(pdb.ProjectAgentsChanged) as refused:
-                pdb.delete_project(conn, pid, agents=named)
-            assert refused.value.agents == ["default", "work"]
-        assert pdb.get_project(conn, pid).agents == ["default", "work"]
-
-        assert pdb.delete_project(conn, pid, agents=["Work", "default"]) is True
-        # Gone meanwhile: nobody else has it now, so there is nothing to ask about.
-        assert pdb.delete_project(conn, pid, agents=["default"]) is False
-
-
 def test_active_pointer_is_per_profile_with_legacy_mirror(tmp_path, monkeypatch):
     _host(tmp_path, monkeypatch)
     with pdb.connect_closing() as conn:

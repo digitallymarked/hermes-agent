@@ -5,8 +5,6 @@ import type { BundledLocale } from '@/i18n/types'
 interface AgentDirectoryCopy {
   addSection: string
   createAgent: string
-  /** True of a read that failed whole and of one that missed some agents' group chats. */
-  groupChatsFailed: string
   importAgent: string
   sectionDialog: {
     create: string
@@ -21,7 +19,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: 'Add section',
     importAgent: 'Import agent from file…',
     createAgent: 'Create agent',
-    groupChatsFailed: "Couldn't load all group chats.",
     sectionDialog: {
       title: 'Add section',
       name: 'Section name',
@@ -34,7 +31,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: 'Ajouter une section',
     importAgent: 'Importer un agent depuis un fichier…',
     createAgent: 'Créer un agent',
-    groupChatsFailed: 'Impossible de charger toutes les discussions de groupe.',
     sectionDialog: {
       title: 'Ajouter une section',
       name: 'Nom de la section',
@@ -47,7 +43,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: 'Abschnitt hinzufügen',
     importAgent: 'Agent aus Datei importieren…',
     createAgent: 'Agent erstellen',
-    groupChatsFailed: 'Nicht alle Gruppenchats konnten geladen werden.',
     sectionDialog: {
       title: 'Abschnitt hinzufügen',
       name: 'Name des Abschnitts',
@@ -60,7 +55,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: 'Añadir sección',
     importAgent: 'Importar agente desde archivo…',
     createAgent: 'Crear agente',
-    groupChatsFailed: 'No se pudieron cargar todos los chats de grupo.',
     sectionDialog: {
       title: 'Añadir sección',
       name: 'Nombre de la sección',
@@ -73,7 +67,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: 'セクションを追加',
     importAgent: 'ファイルからエージェントを読み込む…',
     createAgent: 'エージェントを作成',
-    groupChatsFailed: 'すべてのグループチャットを読み込めませんでした。',
     sectionDialog: {
       title: 'セクションを追加',
       name: 'セクション名',
@@ -86,7 +79,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: '添加分区',
     importAgent: '从文件导入智能体…',
     createAgent: '创建智能体',
-    groupChatsFailed: '无法加载全部群聊。',
     sectionDialog: {
       title: '添加分区',
       name: '分区名称',
@@ -98,7 +90,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: '新增分區',
     importAgent: '從檔案匯入智慧體…',
     createAgent: '建立智慧體',
-    groupChatsFailed: '無法載入全部群組聊天。',
     sectionDialog: {
       title: '新增分區',
       name: '分區名稱',
@@ -110,7 +101,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: 'Добавить раздел',
     importAgent: 'Импортировать агента из файла…',
     createAgent: 'Создать агента',
-    groupChatsFailed: 'Не удалось загрузить все групповые чаты.',
     sectionDialog: {
       title: 'Добавить раздел',
       name: 'Название раздела',
@@ -123,7 +113,6 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     addSection: 'إضافة قسم',
     importAgent: 'استيراد وكيل من ملف…',
     createAgent: 'إنشاء وكيل',
-    groupChatsFailed: 'تعذّر تحميل جميع محادثات المجموعات.',
     sectionDialog: {
       title: 'إضافة قسم',
       name: 'اسم القسم',

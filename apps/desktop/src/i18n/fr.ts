@@ -696,8 +696,6 @@ export const frOverrides = {
       'session.togglePin': 'Épingler / désépingler la session actuelle',
       'session.archive': 'Archiver la session actuelle',
       'session.undoArchive': "Annuler l'archivage",
-      'session.settle': 'Classer ou rouvrir des chats',
-      'session.undoSettle': 'Annuler le classement',
       'workspace.newWorktree': 'Nouveau worktree',
       'workspace.openFolder': 'Ouvrir le dossier comme projet',
       'composer.focus': 'Mettre le focus sur le compositeur',

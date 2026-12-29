@@ -34,7 +34,6 @@ import { clearAllPrompts } from '@/store/prompts'
 import { setTurnStartedAt } from '@/store/session'
 import { clearActiveSessionTodos } from '@/store/todos'
 
-import { noteTurnEnd } from './turn-outcome'
 import type { GatewayEventContext, GatewayEventDeps } from './types'
 
 /** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
@@ -486,7 +485,6 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     if (sessionId) {
       flushQueuedDeltas(sessionId)
       failAssistantMessage(sessionId, errorMessage, occurredAt, surface)
-      noteTurnEnd(ctx, sessionId, 'failed')
     }
 
     if (isActiveEvent) {

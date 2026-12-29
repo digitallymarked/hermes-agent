@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import type { ReactNode } from 'react'
 
 import { sessionDotClassName } from '@/app/chat/session-status-dot'
 import { Button } from '@/components/ui/button'
@@ -20,6 +19,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { type DesktopActionVia } from '@/store/desktop-metrics'
+import { $inboxSidebar } from '@/store/inbox-view'
 import {
   $sidebarOrdering,
   $sidebarShowArchived,
@@ -37,6 +37,8 @@ import {
   applySidebarHideMessagingChange
 } from '@/store/sidebar-messaging'
 
+import { useInboxCopy } from '../inbox/inbox-copy'
+
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
 interface FilterOption<T extends string = string> {
@@ -44,14 +46,6 @@ interface FilterOption<T extends string = string> {
   icon?: string
   id: T
   label: string
-}
-
-/** What the Inbox adds to the menu (inbox/inbox-project-filter.tsx); the sidebar by agent has none of it. */
-export interface ProjectFilter {
-  /** For the menu's button to say of the project the list is narrowed to. */
-  label?: string
-  /** The menu's first line. */
-  line: ReactNode
 }
 
 const keepOpen = (event: Event) => event.preventDefault()
@@ -87,7 +81,7 @@ export function usePortalFilterCustomized(): boolean {
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
  *  stores and localized copy so choices stay consistent across Classic and Redesign. */
-export function PortalFilterMenu({ project }: { project?: ProjectFilter }) {
+export function PortalFilterMenu() {
   const { t } = useI18n()
   const f = t.sidebar.filter
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
@@ -97,6 +91,8 @@ export function PortalFilterMenu({ project }: { project?: ProjectFilter }) {
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const hasCost = useStore($sessionsHaveCost)
   const customized = usePortalFilterCustomized()
+  const oneList = useStore($inboxSidebar)
+  const inboxCopy = useInboxCopy()
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },
@@ -118,9 +114,9 @@ export function PortalFilterMenu({ project }: { project?: ProjectFilter }) {
       <Tip label={f.filters}>
         <DropdownMenuTrigger asChild>
           <Button
-            aria-label={project?.label ? `${f.filters}, ${project.label}` : f.filters}
+            aria-label={f.filters}
             className="portal-sidebar-search-toggle"
-            data-active={customized || project?.label ? 'true' : undefined}
+            data-active={customized ? 'true' : undefined}
             data-slot="portal-sidebar-filter-toggle"
             size="icon"
             type="button"
@@ -132,7 +128,13 @@ export function PortalFilterMenu({ project }: { project?: ProjectFilter }) {
       </Tip>
 
       <DropdownMenuContent align="end" className="min-w-52">
-        {project?.line}
+        <DropdownMenuCheckboxItem checked={oneList} onSelect={() => $inboxSidebar.set(!oneList)}>
+          <Codicon aria-hidden className="text-muted-foreground" name="list-flat" size="0.8125rem" />
+          {inboxCopy.oneList}
+        </DropdownMenuCheckboxItem>
+
+        <DropdownMenuSeparator />
+
         <DropdownMenuGroup>
           <DropdownMenuLabel>{f.ordering}</DropdownMenuLabel>
           <DropdownMenuRadioGroup

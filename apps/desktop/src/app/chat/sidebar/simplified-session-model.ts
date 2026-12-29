@@ -66,7 +66,7 @@ export function simplifiedPins(
 }
 
 /**
- * One row per chat for Pinned and the Inbox, flat lists across machines. One gateway can be saved twice (a direct
+ * One row per chat for Pinned, a flat list across machines. One gateway can be saved twice (a direct
  * address and an SSH connection), and each connection lists its chats, so every pinned chat showed
  * twice (HADESK-486). Rows whose connections report the same install id are one chat. The copy kept
  * is the one that can open it: a copy `openable` accepts (an open tile pins the chat to its route),
@@ -74,16 +74,12 @@ export function simplifiedPins(
  * own connection), else the first. A connection with no known install id stands for itself. A bare
  * row belongs to `owner`, as everywhere in the sidebar.
  */
-export function oneRowPerChat(
+export function onePinnedRowPerChat(
   rows: readonly SessionInfo[],
   gateway: {
     installIdOf: (connectionId: string) => string | undefined
     openable: (row: SessionInfo) => boolean
     unusable: ReadonlySet<string>
-    /** The Inbox's own: it lists a hidden agent's chat that needs the user, but by no hidden copy where it has another. */
-    hidden?: (row: SessionInfo) => boolean
-    /** The Inbox's own: before the first, the copy whose agent is in the list of agents, and its projects with it. */
-    listed?: (row: SessionInfo) => boolean
   },
   owner: string | null
 ): SessionInfo[] {
@@ -95,10 +91,7 @@ export function oneRowPerChat(
     const key = JSON.stringify([id, row.profile?.trim() || 'default', sessionPinId(row)])
 
     const rank =
-      (gateway.hidden?.(row) ? 8 : 0) +
-      (gateway.openable(row) ? 0 : 4) +
-      (gateway.unusable.has(connection) ? 2 : 0) +
-      (connection === owner ? 0 : gateway.listed?.(row) ? 0.5 : 1)
+      (gateway.openable(row) ? 0 : 4) + (gateway.unusable.has(connection) ? 2 : 0) + (connection === owner ? 0 : 1)
 
     const held = kept.get(key)
 

@@ -1,5 +1,5 @@
 import { mapWithConcurrency } from './map-with-concurrency'
-import { deriveProfilesTruncated, gatewayPages, sessionListSortField, settledPart } from './session-slice-assembly'
+import { deriveProfilesTruncated, sessionListSortKey } from './session-slice-assembly'
 
 export interface SessionListResponse {
   sessions: unknown[]
@@ -312,7 +312,8 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
       ...extra
     })
 
-  const scope = { profile, ...(searchParams.has('settled') && { settled: searchParams.get('settled')! }) }
+  const settled = searchParams.get('settled')
+  const scope = { profile, ...(settled ? { settled } : {}) }
   const recents = slice('recents_limit', '20', scope)
   const recentsExclude = searchParams.get('recents_exclude')
 
@@ -356,7 +357,6 @@ export function resolveProfileSessionAggregateRoute({
 }
 
 interface SessionScanError {
-  connection_id?: string
   profile: string
   error: string
 }
@@ -397,14 +397,14 @@ export async function fetchPrimaryProfileSessions(
         url,
         profile,
         options.prefixForMerge ? limit + offset : limit,
-        async (_profile, path) => settledPart(searchParams, await fetchJson(null, path)),
+        (_profile, path) => fetchJson(null, path),
         start
       )) as ProfileSessionsResponse
 
       return { ...page, limit, offset }
     }
 
-    return settledPart(searchParams, await fetchJson(null, `/api/profiles/sessions?${searchParams}`)) as ProfileSessionsResponse
+    return (await fetchJson(null, `/api/profiles/sessions?${searchParams}`)) as ProfileSessionsResponse
   } catch (error) {
     const profile = (searchParams.get('profile') || '').trim() || 'all'
 
@@ -621,8 +621,7 @@ export async function fetchRegistrySessionRows(
   searchParams: URLSearchParams,
   getJson: GetJsonForDescriptor,
   reportedTotals?: Map<string, number>,
-  answered?: Set<string>,
-  scanErrors: SessionScanError[] = []
+  answered?: Set<string>
 ): Promise<unknown[]> {
   const rows: unknown[] = []
 
@@ -685,14 +684,11 @@ export async function fetchRegistrySessionRows(
       source.backends.map(async ({ descriptor, profileLabel }) => {
         const params = new URLSearchParams(searchParams)
         params.delete('profile')
-        const getPage = gatewayPages(source.connectionId, params, scanErrors, path => getJson(descriptor, path))
-        const read = await fetchSessionRowsInPages('/api/sessions', params, getPage)
+        const read = await fetchSessionRowsInPages('/api/sessions', params, path => getJson(descriptor, path))
 
         if (read) {
           recordTotals(read.first, source.connectionId, profileLabel || 'default')
           tag(read.rows, source.connectionId, profileLabel || 'default')
-        } else {
-          scanErrors.push({ connection_id: source.connectionId, error: 'unavailable', profile: profileLabel || 'default' })
         }
       })
     )
@@ -718,7 +714,7 @@ export async function fetchRegistrySessionRows(
 
       const params = new URLSearchParams(searchParams)
       params.set('profile', 'all')
-      const getShared = gatewayPages(source.connectionId, params, scanErrors, path => getJson(shared.descriptor, path))
+      const getShared = (path: string) => getJson(shared.descriptor, path)
       const aggregate = await fetchSessionRowsInPages('/api/profiles/sessions', params, getShared)
 
       if (aggregate) {
@@ -963,7 +959,7 @@ export type RegistrySessionTotals = Map<string, Record<string, number>>
 
 /** Fetch and merge one registry scan, retaining its backend totals for deep pages. Each source's
  *  `backendId` and `identity.primaryBackendId` decide which totals are the same backend.
- *  `connectionTotals` receives every connection's reported per-profile totals, `scanErrors` what it could not read. */
+ *  `connectionTotals` receives every connection's reported per-profile totals. */
 export async function mergeRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
@@ -972,11 +968,10 @@ export async function mergeRegistrySessionRows(
   profileTotals: Record<string, number>,
   identity: Omit<RegistryBackendIdentity, 'backendIds'> = {},
   answered?: Set<string>,
-  connectionTotals?: RegistrySessionTotals,
-  scanErrors?: SessionScanError[]
+  connectionTotals?: RegistrySessionTotals
 ): Promise<number> {
   const reportedTotals = new Map<string, number>()
-  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered, scanErrors)
+  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered)
 
   if (connectionTotals) {
     for (const [scope, value] of reportedTotals) {
@@ -1234,7 +1229,7 @@ export async function fetchProfileRemoteSessionList(
   fetchJsonForProfile: FetchJsonForProfile,
   remoteProfileAlias?: null | string
 ): Promise<SessionListResponse> {
-  const data = settledPart(searchParams, await fetchRemoteProfileSessions(profile, searchParams, fetchJsonForProfile, { remoteProfileAlias }))
+  const data = await fetchRemoteProfileSessions(profile, searchParams, fetchJsonForProfile, { remoteProfileAlias })
   const rows = tagRemoteSessionRows(data.sessions, remoteProfileQueryScope(profile, remoteProfileAlias) || profile)
 
   return { ...data, sessions: rows }
@@ -1598,7 +1593,7 @@ async function readProfileSessionRows(
 async function allProfilesSessionList(url: URL, profiles: readonly string[], fetchPage: FetchProfilePage) {
   const limit = Math.max(0, Number(url.searchParams.get('limit') ?? 20) || 0)
   const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
-  const field = sessionListSortField(url.searchParams)
+  const created = url.searchParams.get('order') === 'created'
   const reads = await readEachProfile(profiles, profile => readProfileSessionRows(url, profile, limit + offset, fetchPage))
 
   const rows: unknown[] = []
@@ -1619,7 +1614,7 @@ async function allProfilesSessionList(url: URL, profiles: readonly string[], fet
     errors.push(...(errorsOf(read.data) ?? []))
   }
 
-  const key = field === 'last_active' ? recencyOf : (row: any) => Number(row?.[field] || 0)
+  const key = created || url.searchParams.get('settled') === 'only' ? sessionListSortKey(url.searchParams) : recencyOf
 
   return {
     sessions: sortedWindow(rows, key, offset, limit),

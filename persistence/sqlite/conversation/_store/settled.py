@@ -1,9 +1,9 @@
 """Settled chats: which ones are, for the lists and the writes alike, and how a chat gets its mark, hands it on and loses
 it to new activity. What a settle or a reopen asks for is ``persistence.sqlite.authority._mutation``'s.
 
-``settled_at`` is the time that is shown and sorted by. ``settle_revision`` counts the chat's settles and reopens, so that
-an edit can name the one it takes back whatever the clocks say; it is negative once the chat was used after the last of
-them. Every row of a chat has the same two."""
+``settled_at`` is the time that is shown and sorted by. ``settle_revision`` counts the chat's settles, reopens and resets,
+so that an edit can name the one it takes back whatever the clocks say; it is negative once the chat was used after the
+last of them, as a reset does. Every row of a chat has the same two, but for the segments before a reset."""
 
 
 from __future__ import annotations
@@ -104,6 +104,18 @@ def set_mark(conn, ids: Iterable[str], settled_at: Optional[float], revision: in
                  (settled_at, revision, json.dumps(list(ids))))
 
 
+def next_revision(conn, ids: Iterable[str]) -> int:
+    """The number of the next settle, reopen or reset of the chat of these rows: none of them had it yet."""
+    return 1 + conn.execute("SELECT MAX(ABS(settle_revision)) FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
+                            (json.dumps(list(ids)),)).fetchone()[0]
+
+
+def carry_mark(conn, session_id: str, children: Iterable[str]) -> None:
+    """Leave the compressed segments that a writer without marks added after this one as the rest of their chat."""
+    marked = conn.execute("SELECT settled_at, settle_revision FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    set_mark(conn, children, marked["settled_at"], marked["settle_revision"])
+
+
 def bring_back(conn, session_id: str, marked) -> None:
     """The chat is used, so it is open, and its last settle or reopen is not one to take back any more. *marked*: its row,
     as the caller's own statement had it, so that a chat without a mark costs nothing here."""
@@ -129,12 +141,11 @@ def says_nothing(compaction: Callable[..., _T]) -> Callable[..., _T]:
 
 def align_mark(conn, session_id: str) -> None:
     """Leave a chat that an import brought, or added a segment to, as its listed row has it: what is restored over a chat
-    neither settles nor reopens it, unless it is newer than the settle."""
-    chat = listed_chat(conn, session_id)
-    if chat["settled"]:
-        set_mark(conn, chat_ids(conn, session_id), chat["settled_at"], chat["settle_revision"])
-    else:
-        set_mark(conn, chat_ids(conn, session_id), None, -abs(chat["settle_revision"]))
+    neither settles nor reopens it, unless it is newer than the settle. Its number is the last that any segment has, which
+    can be of one after a reset."""
+    chat, ids = listed_chat(conn, session_id), chat_ids(conn, session_id)
+    last = next_revision(conn, ids) - 1
+    set_mark(conn, ids, chat["settled_at"] if chat["settled"] else None, last if chat["settled"] else -last)
 
 
 def drop_ended_marks(holder: StoreHolder, rows: Iterable[dict[str, Any]]) -> None:

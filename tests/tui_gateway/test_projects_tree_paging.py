@@ -14,7 +14,7 @@ from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tui_gateway import server
-from tui_gateway.project_tree_paging import clear_snapshots, encode_cursor
+from tui_gateway.project_tree_paging import encode_cursor
 
 
 def _rpc(method: str, params: dict | None = None) -> dict:
@@ -751,103 +751,3 @@ def test_project_without_folders_sends_an_empty_folder_list(monkeypatch, tmp_pat
         assert node["folders"] == []
         assert drill["project"]["folders"] == []
         assert [repo["path"] for repo in node["repos"]] == [str(outside)]
-
-
-def test_paged_project_reads_leave_out_settled_chats_only_when_asked(monkeypatch, tmp_path):
-    home = tmp_path / "launch"
-    home.mkdir()
-    repo_dir = tmp_path / "repo"
-    (repo_dir / ".git").mkdir(parents=True)
-    _bind_profiles(monkeypatch, tmp_path, {"default": home})
-
-    with _serve_home(home):
-        pid = _ok_rpc("projects.create", {"name": "Settle", "folders": [str(repo_dir)]})["project"]["id"]
-        chats = _seed_chats(home, 30, cwd=str(repo_dir), prefix="c", project_id=pid, git_repo_root=str(repo_dir))
-        settled, active = chats[:4], chats[4:]
-        with open_persistence(profile_scope(home=home)) as db:
-            raw_holder(db)._execute_write(lambda conn: conn.executemany(
-                "UPDATE sessions SET settled_at=? WHERE id=?", [(1_800_000_000.0, sid) for sid in settled]))
-
-        def _tree_node(**params):
-            tree = _ok_rpc("projects.tree", {"per_project_limit": 25, **params})
-            return next(p for p in tree["projects"] if p["id"] == pid)
-
-        assert _tree_node()["sessionCount"] == 30
-        assert _tree_node(settled="exclude")["sessionCount"] == 26
-
-        page1 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "settled": "exclude"})["project"]
-        page2 = _ok_rpc("projects.project_sessions", {
-            "project_id": pid, "limit": 25, "settled": "exclude", "cursor": page1["nextCursor"]})["project"]
-        ids = [s["id"] for page in (page1, page2) for r in page["repos"] for g in r["groups"] for s in g["sessions"]]
-        assert ids == active
-
-
-def test_project_rows_say_how_far_their_chats_have_come(monkeypatch, tmp_path):
-    """A chat of a project's page is labelled by its counters, and settled by its number and its last message, as one of
-    the session list is."""
-    home = tmp_path / "launch"
-    home.mkdir()
-    repo_dir = tmp_path / "repo"
-    (repo_dir / ".git").mkdir(parents=True)
-    _bind_profiles(monkeypatch, tmp_path, {"default": home})
-
-    with _serve_home(home):
-        pid = _ok_rpc("projects.create", {"name": "Settle", "folders": [str(repo_dir)]})["project"]["id"]
-        [sid] = _seed_chats(home, 1, cwd=str(repo_dir), project_id=pid, git_repo_root=str(repo_dir))
-        with open_persistence(profile_scope(home=home)) as db:
-            raw_holder(db)._execute_write(lambda conn: conn.execute(
-                "UPDATE sessions SET runtime_revision=7, runtime_generation=3, settle_revision=-2"))
-            last = db.sessions.summary(sid).last_message_id
-
-        node = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25})["project"]
-        [row] = [s for r in node["repos"] for g in r["groups"] for s in g["sessions"]]
-        told = {"runtime_revision": 7, "runtime_generation": 3, "settle_revision": -2, "last_message_id": last}
-        assert {**row, **told} == row
-        assert last is not None
-
-
-@pytest.mark.parametrize(("first", "then", "older"), [
-    ("include", "exclude", ["c-001"]), ("exclude", "include", ["c-001", "c-000"]), (None, "exclude", ["c-001"])])
-def test_a_cursor_answers_for_the_settled_filter_it_is_sent_with(monkeypatch, tmp_path, first, then, older):
-    """The pages kept from the read that gave the cursor are that filter's own: with another one the next page is
-    what it would be with nothing kept."""
-    home = tmp_path / "launch"
-    home.mkdir()
-    repo_dir = tmp_path / "repo"
-    (repo_dir / ".git").mkdir(parents=True)
-    _bind_profiles(monkeypatch, tmp_path, {"default": home})
-
-    with _serve_home(home):
-        pid = _ok_rpc("projects.create", {"name": "Settle", "folders": [str(repo_dir)]})["project"]["id"]
-        chats = _seed_chats(home, 27, cwd=str(repo_dir), prefix="c", project_id=pid, git_repo_root=str(repo_dir))
-        with open_persistence(profile_scope(home=home)) as db:
-            raw_holder(db)._execute_write(lambda conn: conn.execute(
-                "UPDATE sessions SET settled_at=? WHERE id=?", (1_800_000_000.0, chats[-1])))
-
-        def _page(**params):
-            node = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, **params})["project"]
-            return node, [s["id"] for r in node["repos"] for g in r["groups"] for s in g["sessions"]]
-
-        cursor = _page(**({"settled": first} if first else {}))[0]["nextCursor"]
-        for _kept in (True, False):
-            node, ids = _page(settled=then, cursor=cursor)
-            assert (ids, node["sessionCount"]) == (older, 25 + len(older))
-            clear_snapshots()
-
-
-def test_a_project_whose_chats_are_all_settled_stays_listed(monkeypatch, tmp_path):
-    home = tmp_path / "launch"
-    home.mkdir()
-    repo_dir = tmp_path / "repo"
-    (repo_dir / ".git").mkdir(parents=True)
-    _bind_profiles(monkeypatch, tmp_path, {"default": home})
-
-    with _serve_home(home):
-        pid = _ok_rpc("projects.create", {"name": "Quiet", "folders": [str(repo_dir)]})["project"]["id"]
-        chats = _seed_chats(home, 2, cwd=str(repo_dir), prefix="q", project_id=pid, git_repo_root=str(repo_dir))
-        with open_persistence(profile_scope(home=home)) as db:
-            raw_holder(db)._execute_write(lambda conn: conn.executemany(
-                "UPDATE sessions SET settled_at=? WHERE id=?", [(1_800_000_000.0, sid) for sid in chats]))
-
-        tree = _ok_rpc("projects.tree", {"per_project_limit": 25, "settled": "exclude"})
-        assert [p["sessionCount"] for p in tree["projects"] if p["id"] == pid] == [0]

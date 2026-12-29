@@ -8,7 +8,6 @@ import { useNavigate } from 'react-router'
 
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { useSessionView } from '@/app/chat/session-view'
-import { useDraftOwner } from '@/app/chat/sidebar/provisional-chats'
 import { isCanonicalBotChatScope, sessionTabScope } from '@/components/chat-agent-tab'
 import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -24,7 +23,6 @@ import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -40,23 +38,16 @@ function useCoreAgentIdentity(sessionId: string): ChatHeaderIdentity | null {
   const sessions = useStore($sessions)
   const activeConnectionId = useStore($activeConnectionId)
   const agentCount = chatAgentCount(profiles, roster)
-  const oneList = useStore($inboxShowing)
-  const draftOwner = useDraftOwner()
 
   return useMemo(() => {
     if (agentCount < 2) {
       return null
     }
 
-    // With the one list of chats the message box said who a new chat is with, and stops with the first message.
-    const unsent = oneList
-      ? { connection_id: draftOwner.connectionId ?? undefined, profile: draftOwner.profile }
-      : undefined
-
-    const agent = resolveChatAgent({ activeConnectionId, profiles, roster, sessionId, sessions, unsent })
+    const agent = resolveChatAgent({ activeConnectionId, profiles, roster, sessionId, sessions })
 
     return agent ? { connectionId: agent.connectionId ?? undefined, profile: agent.profile, title: agent.title } : null
-  }, [activeConnectionId, agentCount, draftOwner, oneList, profiles, roster, sessionId, sessions])
+  }, [activeConnectionId, agentCount, profiles, roster, sessionId, sessions])
 }
 
 /** The chat's own id/title and the identity that owns it, contributed or core. */

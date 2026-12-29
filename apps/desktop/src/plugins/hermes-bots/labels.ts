@@ -68,9 +68,7 @@ function explicitBotDisplayName(bot: Partial<RosterRow>, hasAlias: boolean): str
   return typeof bot?.display_name === 'string' ? bot.display_name.trim() : ''
 }
 
-/** `idAsIs`: a bot that nobody named goes by its id as that is ("web-ops"), as in the redesign's own sidebar, pickers and
- *  chat headers (`@/lib/machine-label`), not by a name made of it ("Web Ops"). */
-export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null, idAsIs = false): string {
+export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): string {
   // A configured alias route claiming this row overrides source-derived
   // identity: the friendly alias name must survive hosted-session
   // activation and Cloud-only rosters (#89131).
@@ -120,7 +118,9 @@ export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null, idAs
   // An untitled backend row claimed by an alias reads as the alias name —
   // never generic "Hermes" or a hostname-derived label.
   if (alias) {
-    return nameFromId(alias.name, idAsIs)
+    const raw = alias.name.replace(/[-_]+/g, ' ').trim()
+
+    return raw.replace(/\b\w/g, ch => ch.toUpperCase())
   }
 
   // The primary profile is literally named "default" — as a bot identity
@@ -130,13 +130,9 @@ export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null, idAs
     return 'Hermes'
   }
 
-  return nameFromId(bot.title || bot.name || '', idAsIs)
-}
+  const raw = (bot.title || bot.name || '').replace(/[-_]+/g, ' ').trim()
 
-function nameFromId(id: string, asIs: boolean): string {
-  const raw = id.replace(/[-_]+/g, ' ').trim()
-
-  return asIs ? id : raw.replace(/\b\w/g, ch => ch.toUpperCase())
+  return raw.replace(/\b\w/g, ch => ch.toUpperCase())
 }
 
 export function slugify(value: string, max = 64) {

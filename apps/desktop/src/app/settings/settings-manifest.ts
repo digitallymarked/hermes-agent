@@ -385,16 +385,6 @@ export const SETTINGS_MANIFEST = {
         return { label: theme.sidebarView, description: theme.sidebarViews.cards[1] }
       }
     },
-    inboxSidebar: {
-      subpage: 'general',
-      keywords: ['sidebar', 'inbox', 'chats', 'one list', 'single list', 'all chats', 'agents', 'tabs', 'layout'],
-      available: portal => portal,
-      copy: (_t, _portal, locale) => {
-        const [label, description] = appearanceThemeCopy(locale).inboxSidebar
-
-        return { label, description }
-      }
-    },
     artwork: {
       subpage: 'general',
       keywords: ['artwork', 'art', 'background', 'wallpaper', 'canvas', 'visual', 'paint'],

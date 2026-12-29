@@ -132,16 +132,8 @@ class ProjectsArchiveParams(ProjectIdParams):
 
 method("projects.archive", params=ProjectsArchiveParams, result=ProjectsPayload,
        doc="Archive (or with ``restore`` un-archive) a project; answers the full listing.")
-class ProjectsDeleteParams(ProjectIdParams):
-    #: The agents the project is deleted for. One that has any others by now is refused (``5064``, its present
-    #: ones as ``data.agents``) and stays. Absent deletes it whoever has it.
-    agents: list[str] | None = None
-
-
-method("projects.delete", params=ProjectsDeleteParams, result=ProjectsPayload,
+method("projects.delete", params=ProjectIdParams, result=ProjectsPayload,
        doc="Delete a project and its folders; answers the full listing.")
-method("projects.leave", params=ProjectIdParams, result=ProjectsPayload,
-       doc="Take a project from the calling profile alone, whoever else has it; its last agent is refused (5064).")
 
 
 class ProjectsSetAgentsParams(ProjectIdParams):
@@ -320,8 +312,6 @@ class ProjectsTreeParams(ProfileParams):
     per_project_limit: int | None = None
     #: Client-known pinned session ids (honored alongside DB ``sessions.pinned``) for ``shelfSessions``.
     pinned_ids: list[str] | None = None
-    #: Paged mode only: ``exclude`` leaves settled chats out of the rows and the counts.
-    settled: Literal["include", "exclude"] | None = None
 
 
 class ProjectsTreeResult(Result):
@@ -344,8 +334,6 @@ class ProjectsProjectSessionsParams(ProfileParams):
     cursor: str | None = None
     #: Client-known pinned session ids (honored on page 1 alongside DB ``sessions.pinned``).
     pinned_ids: list[str] | None = None
-    #: Paged mode only: ``exclude`` leaves settled chats out of the rows and the counts.
-    settled: Literal["include", "exclude"] | None = None
 
 
 class ProjectsProjectSessionsResult(Result):

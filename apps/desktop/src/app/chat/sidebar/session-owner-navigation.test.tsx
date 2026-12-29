@@ -9,7 +9,6 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import * as notifications from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, $sessions, _resetSessionOwnerHintsForTests, mergeSessionPage } from '@/store/session'
@@ -50,13 +49,10 @@ beforeEach(() => {
   $layoutTree.set(null)
   noteActiveTreeGroup(null)
   _resetSessionOwnerHintsForTests()
-  // The Inbox has no tabs: open-session-inbox.test.tsx.
-  setInboxSidebar(false)
 })
 
 afterEach(() => {
   cleanup()
-  $inboxSidebarChoice.set(null)
   $sessionTiles.set([])
   $sessions.set([])
   $layoutTree.set(null)

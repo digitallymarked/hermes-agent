@@ -698,50 +698,6 @@
   text-underline-offset: 0.1875rem;
 }
 
-/* Group chats: the sidebar's own rows (portal-group-chats.tsx) in the agents' two columns. Their fill bleeds
-   past the text edge as a card's does, so a row's tile stands on the edge the agents' orbs stand on. */
-.agent-directory-group-chats > .portal-session-item {
-  margin-inline: -0.5rem;
-}
-
-.agent-directory-group-chats .portal-session-title,
-.agent-directory-group-chats [data-slot='canonical-group-row'] > :last-child > :first-child > :first-child {
-  font-size: var(--portal-type-body-size);
-}
-
-/* A classic room's row is one line with a bare glyph: the glyph takes the tile's slot, so every name starts on
-   one edge. */
-.agent-directory-group-chats .portal-session-row {
-  gap: 0.625rem;
-  padding-inline: 0.5rem;
-}
-
-.agent-directory-group-chats .portal-group-icon {
-  width: 2.125rem;
-  text-align: center;
-}
-
-/* The row's menu takes the place of its age under the pointer, on focus and while open, by portal-sidebar.css;
-   on touch it always shows, and the row keeps the target's width clear for it. */
-.agent-directory-group-chats .portal-row-action {
-  position: absolute;
-  inset-inline-end: 0.5rem;
-  top: 50%;
-  opacity: 0;
-  transform: translateY(-50%);
-}
-
-@media (hover: none), (pointer: coarse) {
-  .agent-directory-group-chats .portal-row-action {
-    inset-inline-end: 0;
-    opacity: 1;
-  }
-
-  .agent-directory-group-chats .portal-session-item[data-actions] > button:first-child {
-    padding-inline-end: var(--portal-touch-target);
-  }
-}
-
 /* ── HADESK-380 · the flat Overview ─────────────────────────────────────────────────────────
    One scrolling stack: attention (when needed), chats, then the four sections. Every row is a
    56px single line or a 62px two-line row (20px title + 2px gap + 16px description), with the

@@ -39,7 +39,7 @@ import {
   startSimplifiedAgentSession
 } from './simplified-new-session-model'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
-import { agentKey, type SimplifiedAgent, useSimplifiedAgents } from './use-simplified-agents'
+import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
 
 /** Classic's New session split affordances on the row: right-click "Open in split ▸", and a drag onto
  *  a chat zone's strip or edge that creates the chat there. A sub-threshold release stays the row's
@@ -94,8 +94,7 @@ export function SimplifiedNewSession({
   hidden = false,
   sessions,
   onFallback,
-  onSplit,
-  orchestrator
+  onSplit
 }: {
   /** Render nothing while keeping the shortcut claim mounted (e.g. while sidebar search owns the slot). */
   hidden?: boolean
@@ -106,8 +105,6 @@ export function SimplifiedNewSession({
   onFallback?: () => void
   /** Create the new chat as a tile instead (the classic row's "Open in split" and drag-to-edge). */
   onSplit?: NewSessionSplitHandler
-  /** The Inbox: every new chat starts here, whatever chat is open, with no picker and no tab. */
-  orchestrator?: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'> & { onStart: () => void }
 }) {
   const { t } = useI18n()
   const c = useNewSessionCopy()
@@ -204,14 +201,6 @@ export function SimplifiedNewSession({
     picked.current = true
     changeOpen(false)
 
-    if (orchestrator) {
-      recordIaAction('ia.new_session.default')
-      orchestrator.onStart()
-      startSimplifiedAgentSession(orchestrator)
-
-      return true
-    }
-
     if (selected) {
       recordIaAction('ia.new_session.specific')
       clearPendingPortalProjectNewChat()
@@ -293,11 +282,11 @@ export function SimplifiedNewSession({
       <NewSessionSplitSource
         label={t.sidebar.nav['new-session']}
         onSplit={onSplit}
-        target={newSessionSplitTarget(orchestrator ?? selected)}
+        target={newSessionSplitTarget(selected)}
       >
         {button}
       </NewSessionSplitSource>
-      {agents.length > 1 && !orchestrator && (
+      {agents.length > 1 && (
         <Select
           onOpenChange={changeOpen}
           onValueChange={pick}

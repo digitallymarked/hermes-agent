@@ -1,4 +1,4 @@
-/* The Inbox's own layout. Rows, drawers and colours are the redesigned sidebar's (portal-sidebar.css). */
+/* The Inbox's own layout. Rows, headers and colours are the redesigned sidebar's (portal-sidebar.css). */
 
 .portal-inbox-scroll {
   display: flex;
@@ -14,150 +14,38 @@
   flex-shrink: 0;
 }
 
-/* Settled and Agents fold to their headings; an open one scrolls inside its share. */
-.portal-inbox-drawers {
-  display: flex;
-  max-height: 45%;
-  flex-shrink: 0;
-  flex-direction: column;
-}
-
-.portal-inbox-drawer {
-  display: flex;
-  min-height: calc(var(--portal-sidebar-row) + 0.5rem);
-  flex-direction: column;
-  overflow-y: auto;
-  border-top: 1px solid var(--ui-stroke-tertiary);
-  padding-block: 0.25rem;
-}
-
-/* An open heading covers the rows that scroll under it, corner to corner. It sticks past the drawer's padding, at the
-   very edge, or they would show above it. */
-.portal-inbox-drawer > .portal-hidden-heading[aria-expanded='true'] {
-  top: -0.25rem;
-  border-radius: 0;
-}
-
-/* It covers their second lines too, which are raised over the rows. */
-.portal-inbox-drawer > .portal-session-list {
-  isolation: isolate;
-}
-
-/* A folded heading covers no rows, so it needs no ground of its own. */
-.portal-inbox-drawers .portal-hidden-heading[aria-expanded='false'] {
-  background: transparent;
-}
-
-.portal-inbox-working {
-  display: flex;
+.portal-inbox-dock {
   max-height: 33%;
   flex-shrink: 0;
-  flex-direction: column;
+  overflow-y: auto;
   border-top: 1px solid var(--ui-stroke-tertiary);
 }
 
-.portal-inbox-working-rows {
-  min-height: 0;
-  overflow-y: auto;
-}
-
-/* ── Picked chats: the pressed fill inside a rule, so a pick reads apart from a hovered chat, from the
-   open one and from the focus ring. The open chat keeps its fill when picked, inside a brand rule. The
-   rule traces the fill, as it does on a dragged row. ─────────────────────────────────────────────── */
-
-.portal-inbox .portal-session-item[data-selected] > .portal-session-row {
-  color: var(--portal-sidebar-row-selected-ink);
-}
-
-.portal-inbox .portal-session-item[data-selected] > .portal-session-row:not([aria-current='page'])::before {
-  background: var(--portal-sidebar-press);
-  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-picked-rule);
-  opacity: 1;
-}
-
-.portal-inbox .portal-session-item[data-selected] > .portal-session-row[aria-current='page']::after {
-  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-text-brand);
-}
-
-/* The strip acts for a picked chat, so its own actions stand aside. The rules that clear room for them
-   under the pointer leave it out, and its title and age stay where they were. */
-.portal-inbox .portal-session-item[data-selected] > .portal-row-action {
-  visibility: hidden;
-}
-
-/* ── The strip for picked chats: in New chat's place and, as the search field there, at New chat's
-   height (`--portal-row-panel`), so nothing under it moves ───────────────────────────────────────── */
-
-.portal-inbox-selection {
+.portal-inbox-toolbar {
   display: flex;
-  min-height: var(--portal-row-panel);
+  min-height: 2rem;
   flex-shrink: 0;
   align-items: center;
-  gap: 0.125rem;
-  padding-inline: var(--portal-sidebar-action-pad) 0.375rem;
-  border-radius: var(--portal-radius-control);
-  background: var(--portal-sidebar-press);
-  container-type: inline-size;
+  gap: 0.25rem;
+  color: var(--portal-sidebar-meta);
+  font-size: var(--portal-type-meta-size);
 }
 
-.portal-inbox-selection-count {
-  display: flex;
+.portal-inbox-project-filter {
   min-width: 0;
-  flex: 1;
 }
 
-.portal-inbox-selection-count > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: pre;
-}
-
-/* The number, where words come before it: those give way in its stead. */
-.portal-inbox-selection-count > span + span {
-  flex-shrink: 0;
-}
-
-.portal-inbox-selection-verb {
-  height: 1.75rem;
-  gap: 0.375rem;
-  padding: 0 0.5rem;
+.portal-inbox-project-filter[data-active] {
   color: var(--ui-text-primary);
-  font-size: var(--portal-type-ui-size);
 }
 
-.portal-inbox-selection-verb > svg {
-  width: 0.875rem;
-  height: 0.875rem;
-}
-
-/* The narrowest sidebars, 280px among them: the words need the icon's room. */
-@container (max-width: 16rem) {
-  .portal-inbox-selection-verb > :is(svg, .codicon) {
-    display: none;
-  }
-}
-
-/* ── Settled rows start their titles where the active list's do, over their own detail line: the
-   shelf is outside the chat list, whose row inset and mark gap it would otherwise miss by 2px. ── */
-
-.portal-inbox .portal-inbox-drawer .portal-session-row {
-  gap: var(--portal-sidebar-chat-dot-gap);
-  padding-inline-start: var(--portal-sidebar-chat-start);
-}
-
-/* The end edge too, at a weight every rule that clears room for a row's actions still outranks. */
-.portal-inbox :where(.portal-inbox-drawer) .portal-session-row {
-  padding-inline-end: var(--portal-sidebar-chat-end);
-}
-
-/* ── A row's second line: its project, then its agent when it is not the default one ─────────── */
+/* ── A row's second line: its project, then its agent where there are several ── */
 
 .portal-inbox .portal-session-item[data-detail] > .portal-session-row {
   min-height: calc(var(--portal-sidebar-chat-row) + 0.75rem);
   padding-bottom: 1rem;
 }
 
-/* The row's actions stay on its title's line. */
 .portal-inbox .portal-session-item[data-detail] > .portal-row-action {
   top: calc(50% - 0.5rem);
 }
@@ -169,211 +57,66 @@
   display: flex;
   max-width: calc(100% - var(--portal-sidebar-chat-title) - 4.5rem);
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.375rem;
   color: var(--portal-sidebar-meta);
   font-size: var(--portal-type-meta-size);
   line-height: 1rem;
   inset-inline-start: var(--portal-sidebar-chat-title);
   pointer-events: none;
-}
-
-.portal-inbox-project,
-.portal-inbox-agent-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .portal-inbox .portal-inbox-project {
+  min-width: 0;
+  overflow: hidden;
   border-radius: 0.25rem;
   pointer-events: auto;
+  text-overflow: ellipsis;
 }
 
 .portal-inbox .portal-inbox-project:hover {
   color: var(--ui-text-primary);
   text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
-/* ── How a turn ended, with Settle beside it at rest ─────────────────────────────────────────── */
+/* ── Settle keeps the row's end, and the menu stands before it ── */
 
-.portal-session-outcome {
-  color: var(--portal-sidebar-green);
-}
-
-.portal-session-outcome[data-outcome='failed'] {
-  color: var(--ui-text-destructive, var(--destructive));
-}
-
-.portal-row-settle[aria-disabled='true'] {
-  cursor: default;
-  color: var(--ui-text-quaternary);
-}
-
-/* Settle keeps the row's end, so it is in one place at rest and under the pointer: ⋯ stands before it. */
 .portal-inbox .portal-session-item:has(> .portal-row-settle) > .portal-row-action:not(.portal-row-settle) {
   inset-inline-end: 2.125rem;
 }
 
-.portal-inbox .portal-session-item[data-outcome] > .portal-row-settle {
-  opacity: 1;
-}
-
-.portal-inbox .portal-session-item[data-outcome] > .portal-session-row {
-  padding-inline-end: 2.375rem;
-}
-
-/* The pair takes the space the row's age gives up, plus this. A picked row shows neither, so it keeps both. */
 .portal-inbox
-  .portal-session-item:where(:not([data-selected])):where(:has(> .portal-row-settle), [data-outcome]):is(
-    :hover,
-    :has(:focus-visible),
-    :has(.portal-row-action[data-state='open'])
-  )
+  .portal-session-item:has(> .portal-row-settle):is(:hover, :has(:focus-visible), :has([data-state='open']))
   > .portal-session-row {
   padding-inline-end: 4.125rem;
 }
 
-/* ── One project at a time ───────────────────────────────────────────────────────────────────── */
+/* ── Picking: the rows' own actions stand aside, and a picked chat has the pressed fill inside a rule ── */
 
-.portal-inbox-project-header {
-  display: flex;
-  min-height: var(--portal-sidebar-row);
-  flex-shrink: 0;
-  align-items: center;
-  gap: 0.5rem;
-  padding-inline: var(--portal-sidebar-chat-start) 0.375rem;
-  border-radius: var(--portal-radius-control);
-  background: var(--portal-sidebar-hover);
+.portal-inbox[data-picking] .portal-row-action {
+  visibility: hidden;
 }
 
-.portal-inbox-project-header > .portal-project-name {
-  flex: 1;
+.portal-inbox[data-picking] .portal-inbox-project {
+  pointer-events: none;
 }
 
-/* In the narrowest sidebar only the name gives way: none of its buttons does. */
-.portal-inbox-project-actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.125rem;
+.portal-inbox .portal-session-item[data-picked] > .portal-session-row {
+  color: var(--portal-sidebar-row-selected-ink);
 }
 
-/* The name stays where it was as it is changed: the field's rim and padding stand before it. */
-.portal-inbox-project-header > .portal-project-rename-input {
-  margin-inline-start: -0.4375rem;
+.portal-inbox .portal-session-item[data-picked] > .portal-session-row::before {
+  background: var(--portal-sidebar-press);
+  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-text-brand);
+  opacity: 1;
 }
 
-/* The list of projects beside the Filters menu's Project line: only its rows scroll, under the field. This
-   outranks the redesign's rule for every menu (portal-floating.css), by which it would grow to the window's
-   height, scroll the field away and, on a phone, go by the room left beside the menu instead of the window. */
-:root[data-shell='portal'] .portal-inbox-projects[data-slot='dropdown-menu-sub-content'] {
-  display: flex;
-  width: 18rem;
-  max-width: calc(100vw / var(--browser-ui-scale, 1) - 1rem);
-  max-height: min(20rem, calc(100dvh / var(--browser-ui-scale, 1) - 1rem));
-  flex-direction: column;
-  overflow: hidden;
-  padding: 0;
-}
-
-:root[data-shell='portal'] .portal-inbox-projects > [data-slot='dropdown-menu-separator'] {
-  flex-shrink: 0;
-  margin: 0;
-}
-
-/* Its text starts where the rows' does. */
-.portal-inbox-projects > [data-slot='dropdown-menu-search'] {
-  padding: 0.5rem 0.875rem;
-}
-
-.portal-inbox-agent {
-  display: flex;
-  width: 100%;
-  min-height: var(--portal-sidebar-chat-row);
-  flex-shrink: 0;
-  align-items: center;
-  gap: 0.5rem;
-  padding-inline: var(--portal-sidebar-chat-start) var(--portal-sidebar-chat-end);
-  border-radius: var(--portal-sidebar-chat-radius);
-  color: var(--portal-sidebar-chat-ink);
-}
-
-.portal-inbox-agent:hover {
-  background: var(--portal-sidebar-hover);
-  color: var(--ui-text-primary);
-}
-
-/* Touch shows the actions at rest. ✓ and ⋯ stand side by side where the age was, and the row keeps the room
-   it has under the pointer: a tap moves nothing. How a turn ended keeps its words, and ⋯ then waits behind a
-   long press. */
 @media (hover: none), (pointer: coarse) {
-  html[data-hermes-desktop-host='browser'][data-shell='portal']
-    .portal-inbox
-    .portal-session-item:has(> .portal-row-settle)
-    > .portal-row-action:not(.portal-row-settle) {
-    inset-inline-end: var(--portal-touch-target);
-  }
-
-  .portal-inbox .portal-session-item:has(> .portal-row-settle):not([data-outcome]) time {
-    display: none;
-  }
-
-  .portal-inbox .portal-session-item[data-outcome] > .portal-row-action:not(.portal-row-settle) {
-    display: none;
-  }
-
   .portal-inbox .portal-session-item:has(> .portal-row-settle) > .portal-session-row {
     padding-inline-end: 4.125rem;
   }
 
-  .portal-inbox .portal-session-item[data-outcome]:has(> .portal-row-settle) > .portal-session-row {
-    padding-inline-end: 2.375rem;
-  }
-
-  html[data-hermes-desktop-host='browser'][data-shell='portal']
-    .portal-inbox
-    .portal-session-item:has(> .portal-row-settle)
-    > .portal-session-row {
-    padding-inline-end: calc(2 * var(--portal-touch-target));
-  }
-
-  html[data-hermes-desktop-host='browser'][data-shell='portal']
-    .portal-inbox
-    .portal-session-item[data-outcome]:has(> .portal-row-settle)
-    > .portal-session-row {
-    padding-inline-end: var(--portal-touch-target);
-  }
-
-  .portal-inbox .portal-inbox-project {
-    min-height: 1.5rem;
-  }
-
-  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox-selection-verb {
-    min-width: var(--portal-touch-target);
-  }
-
-  /* The project's buttons are full targets side by side, up to the strip's end: that leaves its name some room. */
-  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox-project-header {
-    padding-inline-end: 0;
-  }
-
-  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox-project-actions {
-    gap: 0;
-  }
-
-  /* As tall as New chat and the strip, which take its place: its own Clear is a full target inside its rim. */
-  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-inbox .portal-sidebar-search {
-    height: var(--portal-touch-target);
-  }
-
-  /* While chats are picked a tap can only pick: no row's actions are there, and its project label lets the
-     tap through to the row. */
-  .portal-inbox[data-selecting] .portal-row-action {
-    visibility: hidden;
-  }
-
-  .portal-inbox[data-selecting] .portal-inbox-project {
-    pointer-events: none;
+  .portal-inbox .portal-session-item:has(> .portal-row-settle) time {
+    display: none;
   }
 }

@@ -11,7 +11,6 @@ import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-g
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
-import { $inboxShowing } from '@/store/chat-inbox'
 import {
   deltaSessionExclusionKey,
   nextDeltaFenceTick,
@@ -19,25 +18,11 @@ import {
 } from '@/store/delta-refresh-watermarks'
 import {
   activeGatewayConnectionId,
+  gatewayRouteState,
   requestGatewayForAgent
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
-import {
-  gatewayOf,
-  notePortalProjectsListed,
-  portalSettleEpoch,
-  whileLeaving,
-  withoutLeaving,
-  withoutSettled
-} from '@/store/portal-project-delta'
-import {
-  agentsOfRefusal,
-  deleteProjectFor,
-  leaveProject,
-  type PortalProjectRemoval,
-  putBackPortalProject
-} from '@/store/portal-project-removal'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
   $portalAgentProjects,
@@ -45,12 +30,11 @@ import {
   $portalNonExplicitShelfSessions,
   $portalProjectExpanded,
   $portalProjectSessions,
-  type AgentPortalProjects,
   agentPortalProjectsFor,
   appendPortalProjectSessionsPage,
   applyBackendProjectTreeCounts,
   type BackendProjectRecord,
-  capturePortalSyncEpoch as captureOwnerSyncEpoch,
+  capturePortalSyncEpoch,
   clearLegacyPortalSessionProjectEntries,
   clearPortalOptimisticSessionProject,
   createPortalProject,
@@ -58,8 +42,8 @@ import {
   deletePortalProject,
   DETACHED_PORTAL_PROJECT,
   dropPortalProjectSessions,
-  isPortalSyncCurrent as isOwnerSyncCurrent,
   isPortalOwnerRegistered,
+  isPortalSyncCurrent,
   markPortalProjectSessionsStale,
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
@@ -71,6 +55,7 @@ import {
   type PortalProject,
   type PortalProjectBackendSessions,
   portalProjectCacheKey,
+  type PortalSyncEpoch,
   projectInfoToPortalProject,
   recordPortalBackendProjectSupport,
   recordPortalProjectSharingSupport,
@@ -112,18 +97,6 @@ import {
   sessionRemovalIntersected,
   tombstoneRowIds
 } from '@/store/session-removal'
-
-/** A project read also answers for one kind of sidebar alone, as only the Inbox's leave settled chats out, and for the
- *  chats settled when it was sent: one from before either changed is not joined, and its answer is dropped. */
-const capturePortalSyncEpoch = (owner: AgentSidebarOwner) => ({
-  ...captureOwnerSyncEpoch(owner),
-  settled: $inboxShowing.get() && portalSettleEpoch(owner)
-})
-
-type PortalSyncEpoch = ReturnType<typeof capturePortalSyncEpoch>
-
-const isPortalSyncCurrent = (owner: AgentSidebarOwner, epoch: PortalSyncEpoch): boolean =>
-  epoch.settled === ($inboxShowing.get() && portalSettleEpoch(owner)) && isOwnerSyncCurrent(owner, epoch)
 
 interface InFlightPortalJob {
   epoch: PortalSyncEpoch
@@ -289,16 +262,6 @@ export function portalOwnersOnConnection(owner: AgentSidebarOwner, agents: reado
   return [...names].map(profile => ({ connectionId: owner.connectionId, profile }))
 }
 
-/** Ask an agent for its projects once its gateway has answered a change to them. For the Inbox an answer from before
- *  that is no answer to this, and is dropped as it comes. */
-function syncAfterChange(owner: AgentSidebarOwner): void {
-  if ($inboxShowing.get()) {
-    inFlightSync.delete(agentSidebarKey(owner))
-  }
-
-  void syncPortalAgentProjects(owner)
-}
-
 /** Re-read the project list for every agent sharing *owner*'s machine after a share/unshare. */
 function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly string[]): void {
   for (const affected of portalOwnersOnConnection(owner, agents)) {
@@ -306,7 +269,7 @@ function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly s
       refreshActiveProjectStores(owner)
     }
 
-    syncAfterChange(affected)
+    void syncPortalAgentProjects(affected)
   }
 }
 
@@ -818,7 +781,7 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
 }
 
 async function agentSupportsProjectSessionsPaging(connectionId: null | string, profile: string): Promise<boolean> {
-  const gateway = gatewayOf({ connectionId, profile })
+  const { gateway } = gatewayRouteState?.(connectionId, profile) ?? { gateway: null }
 
   if (!gateway) {
     return false
@@ -877,8 +840,7 @@ export function fetchPortalProjectSessions(
           limit: PROJECT_SESSIONS_PAGE_SIZE,
           profile: owner.profile,
           project_id: projectId,
-          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {}),
-          ...withoutSettled(owner)
+          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
         }
       : { profile: owner.profile, project_id: projectId }
     const fetchStartedAt = nextDeltaFenceTick()
@@ -981,8 +943,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
       cursor,
       limit: PROJECT_SESSIONS_PAGE_SIZE,
       profile: owner.profile,
-      project_id: projectId,
-      ...withoutSettled(owner)
+      project_id: projectId
     },
     TREE_SYNC_TIMEOUT_MS
   )
@@ -1052,8 +1013,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       ? {
           per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
           profile: owner.profile,
-          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {}),
-          ...withoutSettled(owner)
+          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
         }
       : { preview_limit: 3, profile: owner.profile }
     const treeFetchStartedAt = nextDeltaFenceTick()
@@ -1077,14 +1037,12 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       )
     ])
 
-    if (!isPortalSyncCurrent(owner, syncEpoch) || inFlightSync.get(key)?.epoch !== syncEpoch) {
+    if (!isPortalSyncCurrent(owner, syncEpoch)) {
       return
     }
 
-    notePortalProjectsListed(owner, listResult.status === 'fulfilled')
-
     if (listResult.status === 'fulfilled') {
-      const projects = withoutLeaving(owner, listResult.value?.projects ?? [])
+      const projects = listResult.value?.projects ?? []
       mergeBackendPortalProjects(owner, projects)
       if (projects.some(project => Array.isArray(project.agents))) {
         recordPortalProjectSharingSupport(owner, true)
@@ -1092,7 +1050,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
     }
 
     if (treeResult.status === 'fulfilled') {
-      const allNodes = withoutLeaving(owner, treeResult.value?.projects ?? [])
+      const allNodes = treeResult.value?.projects ?? []
       const previewRows = allNodes.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])])
       observePortalBackendSessionsSupport(owner, previewRows)
       const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
@@ -1299,52 +1257,11 @@ export interface PortalDeleteRestoreMove {
   backendSupported?: boolean
 }
 
-/** Once the gateway has answered that a project is to go, which it has here already. Refused, it is back as it was
- *  (`before`), and the refusal is said, but for one because of the agents that have it. */
-async function settlePortalProjectRemoval(
-  owner: AgentSidebarOwner,
-  project: Pick<PortalProject, 'agents' | 'id'>,
-  before: AgentPortalProjects,
-  removal: Promise<void>,
-  failure: string
-): Promise<PortalProjectRemoval> {
-  try {
-    await whileLeaving(owner, project.id, removal)
-  } catch (err) {
-    const agents = agentsOfRefusal(err)
-    putBackPortalProject(owner, project.id, before, agents)
-
-    if (agents) {
-      refreshSharedProjectAgents(owner, agents)
-
-      return agents
-    }
-
-    notifyError(err, failure)
-    void syncPortalAgentProjects(owner)
-
-    return 'refused'
-  }
-
-  refreshActiveProjectStores(owner)
-
-  if (project.agents && project.agents.length > 1) {
-    refreshSharedProjectAgents(owner, project.agents)
-  } else if ($inboxShowing.get()) {
-    syncAfterChange(owner)
-  }
-
-  return 'done'
-}
-
-/** `agents`: the ones its question named. A project that has others by then stays as it is. */
 export function deletePortalProjectSynced(
   owner: AgentSidebarOwner,
   project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
-  restoreMove?: PortalDeleteRestoreMove,
-  agents?: readonly string[]
-): Promise<PortalProjectRemoval> {
-  const before = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+  restoreMove?: PortalDeleteRestoreMove
+): void {
   const backendCapable =
     restoreMove?.backendSupported ?? ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
 
@@ -1369,12 +1286,31 @@ export function deletePortalProjectSynced(
   }
 
   if (!project.backend) {
-    return Promise.resolve('done')
+    return
   }
 
-  const removal = deleteProjectFor(owner, project.id, agents)
+  const sharedAgents = project.agents ?? []
 
-  return settlePortalProjectRemoval(owner, project, before, removal, 'Could not delete project')
+  void requestGatewayForAgent(
+    owner.connectionId,
+    owner.profile,
+    'projects.delete',
+    { id: project.id, profile: owner.profile },
+    SYNC_TIMEOUT_MS,
+    undefined,
+    { spawnPriority: 'foreground' }
+  )
+    .then(() => {
+      refreshActiveProjectStores(owner)
+
+      if (sharedAgents.length > 1) {
+        refreshSharedProjectAgents(owner, sharedAgents)
+      }
+    })
+    .catch(err => {
+      notifyError(err, 'Could not delete project')
+      void syncPortalAgentProjects(owner)
+    })
 }
 
 export function renamePortalProjectSynced(
@@ -1469,14 +1405,13 @@ export function setPortalProjectAgentsSynced(
   const ownerProfile = owner.profile.trim().toLowerCase()
 
   patchPortalProject(owner, project.id, { agents: nextAgents })
-  const stays = nextAgents.some(agent => agent.trim().toLowerCase() === ownerProfile)
 
-  if (!stays) {
+  if (!nextAgents.some(agent => agent.trim().toLowerCase() === ownerProfile)) {
     deletePortalProject(owner, project.id)
     dropPortalProjectSessions(owner, project.id)
   }
 
-  const change = requestGatewayForAgent(
+  void requestGatewayForAgent(
     owner.connectionId,
     owner.profile,
     'projects.set_agents',
@@ -1485,8 +1420,6 @@ export function setPortalProjectAgentsSynced(
     undefined,
     { spawnPriority: 'foreground' }
   )
-
-  void (stays ? change : whileLeaving(owner, project.id, change))
     .then(() => {
       recordPortalProjectSharingSupport(owner, true)
       refreshSharedProjectAgents(owner, sharingAgents)
@@ -1497,28 +1430,19 @@ export function setPortalProjectAgentsSynced(
     })
 }
 
-/** Detach this agent from a project another agent keeps (the safe half of deleting a shared project), whoever else has
- *  it by now. `onLast`: by its gateway's word it is the only one that does, and so it has it still. */
+/** Detach this agent from a project another agent keeps (the safe half of deleting a shared project). */
 export function removePortalProjectAgentSynced(
   owner: AgentSidebarOwner,
-  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
-  onLast?: (agents: string[]) => void
+  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>
 ): boolean {
   const ownerProfile = owner.profile.trim().toLowerCase()
+  const remaining = (project.agents ?? []).filter(agent => agent.trim().toLowerCase() !== ownerProfile)
 
-  if (!project.agents?.some(agent => agent.trim().toLowerCase() !== ownerProfile)) {
+  if (remaining.length === 0) {
     return false
   }
 
-  const before = agentPortalProjectsFor($portalAgentProjects.get(), owner)
-  deletePortalProject(owner, project.id)
-  dropPortalProjectSessions(owner, project.id)
-
-  const removal = leaveProject(owner, project.id)
-
-  void settlePortalProjectRemoval(owner, project, before, removal, 'Could not update project sharing').then(
-    outcome => typeof outcome !== 'string' && onLast?.(outcome)
-  )
+  setPortalProjectAgentsSynced(owner, project, remaining)
 
   return true
 }

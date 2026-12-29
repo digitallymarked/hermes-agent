@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesConnection } from '@/global'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { setInboxSidebar } from '@/store/chat-inbox'
 import { $sidebarShowArchived } from '@/store/layout'
 import { $changeEventsAvailable, $cronChangeTick, $sessionsChangeTick } from '@/store/live-sync'
 import { $onBattery } from '@/store/power'
@@ -313,8 +312,6 @@ describe('useBackgroundSync keeps a quiet working turn live', () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
-    // The sidebar by agent. The Inbox lets such a turn go in time (live-status-stream.test.tsx).
-    setInboxSidebar(false)
     clearAllSessionStates()
     $activeSessionId.set(null)
     $changeEventsAvailable.set(true)

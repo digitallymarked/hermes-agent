@@ -6,7 +6,6 @@ import { useI18n } from '@/i18n'
 import { $backendTransitions, transitionProfileKey } from '@/store/backend-transition'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
-import { $chatsWithoutAgent } from '@/store/draft-agent'
 import { ensureGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { useMachineState } from '@/store/machine-status'
@@ -124,14 +123,6 @@ function retryChat({
  *  budget stays flat. */
 export function composerConnectionUnusable(connection: ChatConnectionStatus | undefined): boolean {
   return connection?.connectionUnusable ?? false
-}
-
-/** The status of an unsent chat (null in main) whose chosen agent is not there any more: nothing can be sent from it, and
- *  that says why. Any other chat's is as it was. */
-export function useStatusWithoutAgent(status: ChatConnectionStatus, chat: null | string): ChatConnectionStatus {
-  const notice = useStore($chatsWithoutAgent)[chat ?? '']
-
-  return useMemo(() => (notice ? { ...status, connectionUnusable: true, notice } : status), [notice, status])
 }
 
 /**

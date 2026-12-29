@@ -3,7 +3,7 @@ import { host } from '@hermes/plugin-sdk'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { useSyncExternalStore } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $botsPaneHosted } from './bots-pane-host'
 import { CANONICAL_GROUP_LOCALES } from './canonical-group-locales'
@@ -12,7 +12,6 @@ import { canonicalGroupCreateError } from './canonical-groups'
 import { CreateGroupChatDialog } from './create-dialog'
 import { CROSS_GATEWAY_GROUP_LOCALES } from './cross-gateway-locales'
 import { $botMeta } from './data'
-import { renderGatewayRooms } from './gateway-group-rooms-test-harness'
 import { $groupChats, $groupChatWorkspace, updateGroupChat } from './group-chat'
 import type * as GroupChatModule from './group-chat'
 import type * as GroupChatParts from './group-chat-parts'
@@ -191,7 +190,11 @@ function existingRoom() {
   vi.mocked(updateGroupChat).mockClear()
 }
 
-async function pickAndSubmit() {
+async function submitDialog() {
+  const onCreated = vi.fn()
+  const onClose = vi.fn()
+  render(<CreateGroupChatDialog onClose={onClose} onCreated={onCreated} open roster={roster} />)
+
   for (const checkbox of screen.getAllByRole('checkbox').slice(0, 3)) {
     fireEvent.click(checkbox)
   }
@@ -205,15 +208,8 @@ async function pickAndSubmit() {
       fireEvent.click(submit)
     })
   }
-}
 
-async function submitDialog() {
-  const onCreated = vi.fn()
-  const onClose = vi.fn()
-  const view = render(<CreateGroupChatDialog onClose={onClose} onCreated={onCreated} open roster={roster} />)
-  await pickAndSubmit()
-
-  return { onCreated, onClose, view }
+  return { onCreated, onClose }
 }
 
 function pendingCreation() {
@@ -357,12 +353,12 @@ it('the redesign names the bots the authority will not seat instead of claiming 
   const b = botsText()
   // Settles once the authority's seatable roster is in.
   await waitFor(() =>
-    expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`alpha — ${b.group.unseatableHere}`)
+    expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`Alpha — ${b.group.unseatableHere}`)
   )
   const note = screen.getByTestId('group-picker-unseated')
   expect(note.textContent).toContain(b.group.noSeatableBots)
-  expect(note.textContent).toContain(`beta — ${b.group.unseatableHere}`)
-  expect(note.textContent).toContain(`faraway — ${b.crossGateway.peerRouteMissing}`)
+  expect(note.textContent).toContain(`Beta — ${b.group.unseatableHere}`)
+  expect(note.textContent).toContain(`Faraway — ${b.crossGateway.peerRouteMissing}`)
   expect(screen.queryByText(b.group.createBotFirst)).toBeNull()
 })
 
@@ -382,47 +378,16 @@ it('the redesign names the agents it leaves out beside the ones it offers, and a
   expect(screen.getAllByRole('checkbox')).toHaveLength(1)
   // The picked row is there before the first pick, so picking never grows the dialog.
   expect(screen.getByText(b.group.nonePicked)).toBeTruthy()
-  expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`ops — ${b.group.unseatableHere}`)
-  expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`research — ${b.group.unseatableHere}`)
+  expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`Ops — ${b.group.unseatableHere}`)
+  expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`Research — ${b.group.unseatableHere}`)
 
   // Searching for an agent the sidebar lists explains it rather than "No agents match".
   fireEvent.change(screen.getByRole('textbox', { name: b.group.searchToAdd }), { target: { value: 'res' } })
   await waitFor(() =>
-    expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`research — ${b.group.unseatableHere}`)
+    expect(screen.getByTestId('group-picker-unseated').textContent).toContain(`Research — ${b.group.unseatableHere}`)
   )
-  expect(screen.getByTestId('group-picker-unseated').textContent).not.toContain('ops')
+  expect(screen.getByTestId('group-picker-unseated').textContent).not.toContain('Ops')
   expect(screen.queryByText(b.group.noBotsMatch('res'))).toBeNull()
-})
-
-const offered = () => screen.getAllByRole('checkbox').map(box => box.closest('label')!.textContent)
-const groupName = () => screen.getByRole<HTMLInputElement>('textbox', { name: botsText().group.nameLabel })
-
-it('dialog: the bots stay where they are while it is open, though the roster goes by who was active last', async () => {
-  answer({ driver: true, persistent_process: true })
-  const bots: RosterRow[] = ['scout', 'default', 'atlas'].map(name => ({ name, connectionId: 'local' }))
-  const dialog = (roster: RosterRow[]) => <CreateGroupChatDialog onClose={vi.fn()} open roster={roster} />
-  const { rerender } = render(dialog(bots))
-  await waitFor(() => expect(offered()).toHaveLength(3))
-  screen.getAllByRole('checkbox').forEach(box => fireEvent.click(box))
-  const before = [offered(), groupName().placeholder]
-
-  fireEvent.change(groupName(), { target: { value: 'Team' } })
-  rerender(dialog(bots.toReversed()))
-  expect([offered(), groupName().placeholder]).toEqual(before)
-})
-
-it('the redesign calls an agent without a name by its id, as its sidebar and chat headers do', async () => {
-  $botsPaneHosted.set(false)
-  answer({ driver: true, persistent_process: true })
-  const agents = [
-    { name: 'web-ops', connectionId: 'local' },
-    { name: 'atlas', connectionId: 'local', display_name: 'Atlas One' }
-  ]
-  render(<CreateGroupChatDialog onClose={vi.fn()} open roster={agents} />)
-  await waitFor(() => expect(offered()).toEqual(['web-ops@web-ops', 'Atlas One@atlas']))
-  screen.getAllByRole('checkbox').forEach(box => fireEvent.click(box))
-  expect(screen.getByRole('button', { name: 'web-ops' })).toBeTruthy()
-  expect(groupName().placeholder).toBe('web-ops, Atlas One')
 })
 
 it('classic keeps its one empty line when no bot can be seated', async () => {
@@ -565,117 +530,6 @@ it.each(['profile', 'gateway', 'same-route-activation'] as const)(
     expect(request.mock.calls[1][0]).toMatchObject({ connectionId: 'local', profile: 'default' })
   }
 )
-
-describe.each<[string, (view: ReturnType<typeof render>) => void]>([
-  ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
-  ['Escape', () => fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })],
-  ['leaving the page', view => view.unmount()],
-  [
-    'its owner, who keeps it mounted,',
-    view => view.rerender(<CreateGroupChatDialog onClose={vi.fn()} open={false} roster={roster} />)
-  ]
-])('dialog closed by %s', (_way, close) => {
-  const created = () => request.mock.calls.filter(call => call[1] === 'groups.create')
-
-  it('before the room is asked for: nothing is created, and nothing said', async () => {
-    let answerCheck = () => {}
-    const checked = new Promise<void>(resolve => (answerCheck = resolve))
-    let reads = 0
-    answer({ driver: true, persistent_process: true })
-    const answered = request.getMockImplementation()!
-    request.mockImplementation(async (...asked) => {
-      if (asked[1] === 'groups.capabilities' && ++reads === 2) {
-        await checked
-      }
-
-      return answered(...asked)
-    })
-    const { onCreated, view } = await submitDialog()
-    expect(reads).toBe(2)
-
-    close(view)
-    await act(async () => answerCheck())
-    expect(created()).toEqual([])
-    expect(notify).not.toHaveBeenCalled()
-    expect(onCreated).not.toHaveBeenCalled()
-  })
-
-  it('while its gateway makes the room: the list has it, and nothing opens it', async () => {
-    const pending = pendingCreation()
-    const answered = request.getMockImplementation()!
-    request.mockImplementation(async (...asked) =>
-      asked[1] === 'groups.list_all'
-        ? { next_offset: null, rooms: [...pending.serverRooms.values()], unread_profiles: [] }
-        : answered(...asked)
-    )
-    const { onCreated, onClose, view } = await submitDialog()
-    close(view)
-    const closed = onClose.mock.calls.length
-    renderGatewayRooms()
-    await screen.findByRole('button', { name: 'Alpha, Beta' })
-    const reads = () => request.mock.calls.filter(call => call[1] === 'groups.list_all').length
-    const before = reads()
-
-    await act(async () => pending.finish())
-    // At once, not by the list's own poll.
-    await waitFor(() => expect(reads()).toBe(before + 1), { timeout: 1_000 })
-    expect($canonicalGroupBindings.get()).toEqual({})
-    expect(updateGroupChat).not.toHaveBeenCalled()
-    expect(onCreated).not.toHaveBeenCalled()
-    expect(onClose).toHaveBeenCalledTimes(closed)
-  })
-
-  it('while the gateway refuses the room: nobody is told of what they gave up', async () => {
-    let refuse = () => {}
-    const refusal = Object.assign(new Error('invalid_params'), { code: 4001, data: { reason: 'invalid_params' } })
-    answer({ driver: true, persistent_process: true })
-    const answered = request.getMockImplementation()!
-    request.mockImplementation((...asked) =>
-      asked[1] === 'groups.create' ? new Promise((_, reject) => (refuse = () => reject(refusal))) : answered(...asked)
-    )
-    const { view } = await submitDialog()
-    expect(created()).toHaveLength(1)
-    close(view)
-    await act(async () => refuse())
-    expect(notify).not.toHaveBeenCalled()
-  })
-})
-
-it('dialog: says that Create was pressed before its gateway has made the room', async () => {
-  const pending = pendingCreation()
-  const said: string[] = []
-  render(
-    <CreateGroupChatDialog
-      onClose={vi.fn()}
-      onCreate={() => said.push('pressed')}
-      onCreated={() => said.push('made')}
-      open
-      roster={roster}
-    />
-  )
-  expect(said).toEqual([])
-  await pickAndSubmit()
-  expect(said).toEqual(['pressed'])
-
-  await act(async () => pending.finish())
-  expect(said).toEqual(['pressed', 'made'])
-})
-
-it('dialog: opened again, it creates though the one before is still under way', async () => {
-  const pending = pendingCreation()
-  const { view } = await submitDialog()
-  const onCreated = vi.fn()
-  const dialog = (open: boolean) => (
-    <CreateGroupChatDialog onClose={vi.fn()} onCreated={onCreated} open={open} roster={roster} />
-  )
-  view.rerender(dialog(false))
-  view.rerender(dialog(true))
-  await pickAndSubmit()
-  expect(pending.serverRooms.size).toBe(2)
-
-  await act(async () => pending.finish())
-  expect(onCreated).toHaveBeenCalledOnce()
-})
 
 it.each(['profile', 'gateway', 'same-route-activation'] as const)(
   'workspace: a capability read before the %s moved neither creates nor opens a room',

@@ -254,9 +254,7 @@ export async function createGroupAcrossConnections(
   targets: ReadonlyMap<string, PeerTargetState>,
   intent: GroupCreationIntent,
   /** The room name, from the entered one, once per request (a blank one is filled from the Bots'). */
-  sentName: (name: string) => string = entered => entered,
-  /** Asked once the room is made: one that was given up meanwhile seats nobody. */
-  wanted: () => boolean = () => true
+  sentName: (name: string) => string = entered => entered
 ) {
   const seats: (Omit<PeerSeat, 'member'> & { gateway: string })[] = []
 
@@ -281,7 +279,7 @@ export async function createGroupAcrossConnections(
 
   // A retry resends the first attempt's members: seat each one the room pinned through the Bot now
   // picked for that gateway and profile.
-  const unjoined = await joinAll(wanted() ? room.members.filter(pinned) : [], member => {
+  const unjoined = await joinAll(room.members.filter(pinned), member => {
     const pin = pinned(member)!
     const seat = seats.find(({ gateway, route: own }) => gateway === pin.installation_id && own.targetProfile === pin.profile)
 

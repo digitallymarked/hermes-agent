@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { sessionRoute } from '@/app/routes'
 import { StableNavigateProvider } from '@/app/stable-navigate'
-import { $inboxSidebarChoice, setInboxSidebar } from '@/store/chat-inbox'
 import { $sessionResumeRequest, $sessions } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
@@ -86,8 +85,6 @@ function ThreadHarness({
 
 beforeEach(() => {
   $shellChoice.set(true)
-  // The Inbox has no tabs: open-session-inbox.test.tsx.
-  setInboxSidebar(false)
   $sessions.set([])
   $sessionResumeRequest.set(null)
 })
@@ -95,7 +92,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
-  $inboxSidebarChoice.set(null)
   $sessions.set([])
   $sessionResumeRequest.set(null)
 })

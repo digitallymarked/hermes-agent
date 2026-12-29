@@ -296,37 +296,6 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
   return job
 }
 
-/** Whether a chat filed in a local-only project could not be read: its lookup failed, and is tried again or was given up.
- *  One that is gone is not filed any more, and one that is `loaded` by now needs no lookup. */
-export function hasUnreadLocalPortalChats(
-  owner: AgentSidebarOwner,
-  projectId: string,
-  { failedIds = [], rows, sessionIds }: PortalLocalProjectReads = { rows: [], sessionIds: [] },
-  loaded: readonly SessionInfo[]
-): boolean {
-  const read = new Set(rows.map(({ filedId }) => filedId))
-
-  return filedSessionIds(owner, projectId).some(
-    id =>
-      (failedIds.includes(id) || sessionIds.includes(id)) &&
-      !read.has(id) &&
-      !loaded.some(row => sessionRowMatchesPortalOwner(row, owner) && sessionMatchesStoredId(row, id))
-  )
-}
-
-/** Look those up again now, as if for the first time. */
-export function retryLocalPortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
-  const key = portalProjectCacheKey(owner, projectId)
-  const all = $portalLocalProjectSessions.get()
-  const { rows, sessionIds } = all[key] ?? { rows: [], sessionIds: [] }
-  const read = new Set(rows.map(({ filedId }) => filedId))
-
-  failedIdsForKey(key).forEach(id => transientFailures.delete(failureKeyFor(key, id)))
-  $portalLocalProjectSessions.set({ ...all, [key]: { rows, sessionIds: sessionIds.filter(id => read.has(id)) } })
-
-  return fetchLocalPortalProjectSessions(owner, projectId)
-}
-
 /** Clear pending local-project recheck state (test helper). */
 export function resetLocalPortalProjectHydration(): void {
   pendingLocalRecheck.clear()

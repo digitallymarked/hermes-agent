@@ -14,7 +14,7 @@ from persistence.sqlite.conversation._store.compaction_display import carried_te
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, _stamp_compaction_summary_timestamps
-from persistence.sqlite.conversation._store.settled import bring_back, says_nothing
+from persistence.sqlite.conversation._store.settled import bring_back, chat_ids, next_revision, says_nothing
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
@@ -345,7 +345,9 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
             (parent["archived"] or 0) if continuation else 0,
             (parent["auto_archived"] or 0) if continuation else 0,
             parent["project_id"] if inherit_project else None,
-            *((parent["settled_at"], parent["settle_revision"]) if continuation else (None, 0))),
+            *((parent["settled_at"], parent["settle_revision"]) if continuation
+              # A reset's child is the same chat, started over: by a number of its own no edit from before it can name it.
+              else (None, 0 if inherit_project else -next_revision(conn, chat_ids(conn, parent_session_id))))),
     )
 
 

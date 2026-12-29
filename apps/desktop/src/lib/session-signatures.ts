@@ -39,23 +39,13 @@ export function sameCronSignature(a: SessionInfo[], b: SessionInfo[]): boolean {
       // Project membership filed on another device changes nothing else on the row. Strict
       // equality also tells an absent field (older backend) from an explicit NULL.
       session.project_id === other.project_id &&
-      // Nor does settling a quiet chat, or taking that back.
+      // A settle or reopen names the row it saw by these, and settling a quiet chat changes nothing else.
       session.settled_at === other.settled_at &&
-      session.settle_revision === other.settle_revision
+      session.settle_revision === other.settle_revision &&
+      session.last_message_id === other.last_message_id
     )
   })
 }
-
-/** For rows that `sameCronSignature` calls the same: whether they also agree on who has read each chat, on whether its
- *  last turn is over, and on what was said last in it. Only the Inbox goes by it. */
-export const sameTurnsRead = (a: SessionInfo[], b: SessionInfo[]): boolean =>
-  a.every(
-    ({ last_message_id, last_read_at, runtime_revision, unread }, i) =>
-      last_message_id === b[i].last_message_id &&
-      last_read_at === b[i].last_read_at &&
-      runtime_revision === b[i].runtime_revision &&
-      Boolean(unread) === Boolean(b[i].unread)
-  )
 
 // FNV-1a over role/timestamp/content.
 function hashString(hash: number, value: string): number {

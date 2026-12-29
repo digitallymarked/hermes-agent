@@ -24,7 +24,6 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n/context'
-import { setInboxSidebar } from '@/store/chat-inbox'
 import { type InterfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $connection } from '@/store/session'
@@ -138,8 +137,6 @@ const FIXTURE_TREE = split(
   'root-row'
 )
 
-// The bars measured here are the ones chats have beside the sidebar by agent; one list of chats draws none.
-setInboxSidebar(false)
 provideZoneHeader(usePortalZoneHeader)
 installShellAttribute()
 installTitlebarBandProperty()

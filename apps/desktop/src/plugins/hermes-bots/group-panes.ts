@@ -112,40 +112,6 @@ export function migrateGroupComposerDraft(oldKey: string, newKey: string) {
   groupComposerDrafts.delete(oldKey)
 }
 
-type UploadToGroup = (files: File[], onTaken: (file: File) => void) => void
-
-/** What was in a new chat's message box as Create was pressed there for a group chat, and nothing from after that. */
-export interface WrittenForGroup {
-  /** Being read. */
-  files: Promise<File[]>
-  /** The room's own box has this now, the text or a file: only then may it leave the one that it was written in. */
-  onTaken: (taken: File | string) => void
-  text: string
-}
-
-/** By the composer target of the room (`RoomComposerClaim`), until that has taken it or is closed. */
-const writtenForGroups = new Map<string, WrittenForGroup>()
-
-export function handOverToGroup(group: string, written: WrittenForGroup): void {
-  writtenForGroups.set(`group-room:${group}`, written)
-}
-
-/** The room's box takes what it can, once. `upload` is null where its gateway takes no files. */
-export function takeWrittenForGroup(target: string, place: (text: string) => void, upload: null | UploadToGroup): void {
-  const written = writtenForGroups.get(target)
-
-  writtenForGroups.delete(target)
-
-  if (written?.text) {
-    place(written.text)
-    written.onTaken(written.text)
-  }
-
-  if (written && upload) {
-    void written.files.then(files => files.length > 0 && upload(files, written.onTaken))
-  }
-}
-
 /** React-style setter argument — the next value, or a function of the current. */
 export type GroupDraftSetter<T> = T | ((current: T) => T)
 
@@ -180,8 +146,6 @@ export function recordGroupMainTab(group: string, close: () => void) {
 }
 
 export function dropGroupMainTab(group: string) {
-  writtenForGroups.delete(`group-room:${group}`)
-
   if (groupChatMainTabs.delete(group)) {
     $groupMainTabsRev.set($groupMainTabsRev.get() + 1)
   }

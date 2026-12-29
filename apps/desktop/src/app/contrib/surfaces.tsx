@@ -13,9 +13,9 @@ import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
+import { $inboxShowing } from '@/store/inbox-view'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $freshDraftReady, $gatewayState } from '@/store/session'
@@ -128,7 +128,7 @@ export const SidebarSurface = memo(function SidebarSurface({
 
   const portal = usePortalShell()
   const inbox = useStore($inboxShowing)
-  const Sidebar = inbox ? InboxSidebar : portal ? PortalSidebar : ChatSidebar
+  const Sidebar = !portal ? ChatSidebar : inbox ? InboxSidebar : PortalSidebar
   // Under a route overlay the redesign's sidebar is covered, and beside a page it is collapsed, but
   // never gone (route-cover.tsx, NavigationWithChatSidebar): it keeps the view it was showing, so moving
   // between pages and overlays never re-renders it.

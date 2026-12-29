@@ -696,8 +696,6 @@ export const deOverrides = {
       'session.togglePin': 'Aktuelle Session anheften / lösen',
       'session.archive': 'Aktuelle Session archivieren',
       'session.undoArchive': 'Archivierung rückgängig machen',
-      'session.settle': 'Chats abschließen oder wieder öffnen',
-      'session.undoSettle': 'Abschließen rückgängig machen',
       'workspace.newWorktree': 'Neues Worktree',
       'workspace.openFolder': 'Ordner als Projekt öffnen',
       'composer.focus': 'Composer fokussieren',

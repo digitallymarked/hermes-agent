@@ -15,7 +15,6 @@ import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
 import { routeSessionId } from '@/app/routes'
-import { clearRemovedDraftBinding } from '@/app/settings/disconnect-connection'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
@@ -112,7 +111,6 @@ import {
   setSessionsLoading
 } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
-import { parkedReconnectScopes, watchLiveTurns } from '@/store/session-live-source'
 import {
   $attentionSessionIds,
   $sessionOwnerHoldRevision,
@@ -1523,7 +1521,6 @@ export function useGatewayBoot({
         // to a route that no longer exists.
         forgetSessionOwnerHintsForConnection(payload.connectionId)
         forgetItemIndexOwner(payload.connectionId)
-        clearRemovedDraftBinding(payload.connectionId)
       }
     })
 
@@ -1571,7 +1568,7 @@ export function useGatewayBoot({
     }
 
     const recomputeKeptGateways = () => {
-      const keep = new Set([...liveWorkScopes(), ...parkedReconnectScopes(), ...foregroundSessionScopes()])
+      const keep = new Set([...liveWorkScopes(), ...foregroundSessionScopes()])
 
       for (const scope of openTileGatewayScopes()) {
         keep.add(scope)
@@ -1591,7 +1588,7 @@ export function useGatewayBoot({
     // its viewers); only this recompute tick remains.
     const pruneTimer = setInterval(() => recomputeKeptGateways(), 60_000)
 
-    const offWorking = watchLiveTurns(() => recomputeKeptGateways())
+    const offWorking = $workingSessionIds.subscribe(() => recomputeKeptGateways())
     const offAttention = $attentionSessionIds.subscribe(() => recomputeKeptGateways())
     const offActiveSession = $activeSessionId.subscribe(() => recomputeKeptGateways())
     const offSessionTiles = $sessionTiles.subscribe(() => recomputeKeptGateways())

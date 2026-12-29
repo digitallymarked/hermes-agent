@@ -838,28 +838,12 @@ def restore_project(conn: sqlite3.Connection, project_id: str, *, profile: Optio
     return _execute_rowcount(conn, "UPDATE projects SET archived = 0 WHERE id = ?", (project_id,)) > 0
 
 
-class ProjectAgentsChanged(ValueError):
-    """The project has other agents than the change was meant for: it is as it was. ``agents`` are its present ones."""
-
-    def __init__(self, agents: list[str]) -> None:
-        self.agents = agents
-        super().__init__(f"the project is attached to: {', '.join(agents)}")
-
-
-def delete_project(
-    conn: sqlite3.Connection, project_id: str, *, agents: Optional[Iterable[str]] = None,
-    profile: Optional[str] = None,
-) -> bool:
+def delete_project(conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None) -> bool:
     """Hard-delete a project and its folders/agent links (cascade). Clears a stale legacy
-    ``active_id`` mirror so older readers never point at a vanished project. ``agents`` are the ones it is
-    deleted for: a project that has any others by now stays (:class:`ProjectAgentsChanged`)."""
+    ``active_id`` mirror so older readers never point at a vanished project."""
     if get_project(conn, project_id, profile=profile) is None:
         return False
-    meant = None if agents is None else _canonical_agent_names(agents)
     with write_txn(conn):
-        present = _project_agents(conn, project_id)
-        if meant is not None and present and present != meant:
-            raise ProjectAgentsChanged(present)
         cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
         if cur.rowcount > 0 and _get_meta(conn, _ACTIVE_META_KEY) == project_id:
             conn.execute("DELETE FROM project_meta WHERE key = ?", (_ACTIVE_META_KEY,))
@@ -893,34 +877,18 @@ def set_project_agents(
                 [(project_id, name, now) for name in added],
             )
         if removed:
-            _detach_agents_locked(conn, project_id, removed)
+            conn.executemany(
+                "DELETE FROM project_agents WHERE project_id = ? AND profile = ?",
+                [(project_id, name) for name in removed],
+            )
+            conn.executemany(
+                "UPDATE project_active_by_profile SET project_id = NULL "
+                "WHERE profile = ? AND project_id = ?",
+                [(name, project_id) for name in removed],
+            )
+            if "default" in removed and _get_meta(conn, _ACTIVE_META_KEY) == project_id:
+                conn.execute("DELETE FROM project_meta WHERE key = ?", (_ACTIVE_META_KEY,))
     return _load_project(conn, conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone())
-
-
-def _detach_agents_locked(conn: sqlite3.Connection, project_id: str, names: list[str]) -> None:
-    """Take a project from these agents, as their active one too (caller holds a write txn)."""
-    conn.executemany(
-        "DELETE FROM project_agents WHERE project_id = ? AND profile = ?",
-        [(project_id, name) for name in names],
-    )
-    conn.executemany(
-        "UPDATE project_active_by_profile SET project_id = NULL "
-        "WHERE profile = ? AND project_id = ?",
-        [(name, project_id) for name in names],
-    )
-    if "default" in names and _get_meta(conn, _ACTIVE_META_KEY) == project_id:
-        conn.execute("DELETE FROM project_meta WHERE key = ?", (_ACTIVE_META_KEY,))
-
-
-def leave_project(conn: sqlite3.Connection, project_id: str, *, profile: Optional[str] = None) -> None:
-    """Detach *project_id* from *profile* alone, whoever else has it by now. Its last agent cannot leave it
-    (:class:`ProjectAgentsChanged`): that would be to delete it."""
-    name = _profile_name(profile)
-    with write_txn(conn):
-        present = _project_agents(conn, project_id)
-        if present == [name]:
-            raise ProjectAgentsChanged(present)
-        _detach_agents_locked(conn, project_id, [name])
 
 
 # --- Shared-store profile lifecycle (rename/delete) ---------------------------

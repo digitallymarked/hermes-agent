@@ -3,18 +3,18 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { ambientOwnerConnectionId } from '@/api/client'
 import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, type SessionInfo } from '@/hermes'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
-import { sameCronSignature, sameTurnsRead } from '@/lib/session-signatures'
+import { sameCronSignature } from '@/lib/session-signatures'
 import {
   allMessagingSessionSourceIds,
   isMessagingSource,
   LOCAL_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
-import { $inboxShowing } from '@/store/chat-inbox'
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { captureIaPinCounts } from '@/store/ia-pin-metrics'
+import { $inboxShowing } from '@/store/inbox-view'
 import {
   $pinnedSessionIds,
   $sessionsLimit,
@@ -24,7 +24,6 @@ import {
   SIDEBAR_FILTERED_PAGE_SIZE,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
-import { forgetPortalProjectReads } from '@/store/portal-project-delta'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
@@ -54,7 +53,6 @@ import {
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
-import { $settledWrites, freshAfterWrite } from '@/store/session-settled'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
 import {
@@ -103,26 +101,23 @@ function sidebarExcludedSources(): string[] {
 // external-platform conversations remain, then split per platform in the UI.
 const MESSAGING_EXCLUDED_SOURCES = ['cron', ...LOCAL_SESSION_SOURCE_IDS]
 
-// Only the Inbox has a shelf for settled chats, so only its lists leave them out.
-const listedSettled = () => ($inboxShowing.get() ? 'exclude' : undefined)
-
-/** Moves with everything that voids a page asked for before it: a gateway activation, which can put another source
- *  in front, and a settle or reopen made here, which the page does not know of. */
-const listEpoch = () => `${gatewayActivationEpoch()}:${$settledWrites.get()}`
+// Only the Inbox has a drawer for settled chats, so only its lists leave them out.
+const listedSettled = () => ($inboxShowing.get() ? ('exclude' as const) : undefined)
 
 /** Publish a messaging refresh page and report whether it hit the cap. A
  *  capped page keeps the rows "Load more" paged in past it (see
- *  {@link reconcileMessagingRefresh}), unless they were paged in for a sidebar
- *  that lists other chats (`replaces`); `fetched` is the raw page before the
+ *  {@link reconcileMessagingRefresh}); `fetched` is the raw page before the
  *  messaging-source filter and any carried-forward rows: the cap applies to
- *  its length and the window's edge is read from it. */
+ *  its length and the window's edge is read from it. `otherList`: what was
+ *  paged in belongs to the list on the other side of an Inbox switch, which
+ *  has other chats, so only the rows any refresh must preserve stay. */
 function publishMessagingRefresh(
   rows: SessionInfo[],
   fetched: readonly SessionInfo[] | undefined,
   profileScope: string,
   sessionProfile: string,
   listServer: MessagingListServer | null,
-  replaces: boolean
+  otherList: boolean
 ): { carried: SessionInfo[]; truncated: boolean } {
   const windowEdge = messagingWindowEdge(fetched, MESSAGING_SECTION_LIMIT)
 
@@ -132,8 +127,10 @@ function publishMessagingRefresh(
   }
 
   let carried: SessionInfo[] = []
+  const keep = otherList ? sessionsToKeep(sessionProfile) : null
   setMessagingSessions(prev => {
-    const next = reconcileMessagingRefresh(replaces ? [] : prev, rows, windowEdge, scope)
+    const reconciled = reconcileMessagingRefresh(prev, rows, windowEdge, scope)
+    const next = keep ? reconciled.filter((row, index) => index < rows.length || keep.has(row.id)) : reconciled
     // reconcileMessagingRefresh returns [...rows, ...paged]; everything past rows.length
     // is a Load-more survivor carried forward from `prev` without a fresh server row.
     carried = next.slice(rows.length)
@@ -345,8 +342,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
   const loadMoreMessagingRequestRef = useRef<Record<string, number>>({})
   const refreshMessagingSessionsRequestRef = useRef(0)
   const refreshSessionsRequestRef = useRef(0)
-  /** What the messaging rows on screen were asked for. */
-  const messagingSettledRef = useRef(listedSettled())
+  // Set by an Inbox switch, until the first page of the list it turned to is in.
+  const pagedInOtherListRef = useRef(false)
 
   useLayoutEffect(() => {
     profileScopeRef.current = profileScope
@@ -390,19 +387,18 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
         excludeSources: MESSAGING_EXCLUDED_SOURCES,
-        fresh: freshAfterWrite('messaging'),
         settled
       })
     }
 
     try {
-      let epoch = listEpoch()
+      let activationEpoch = gatewayActivationEpoch()
       let result = await fetchPage()
 
       // Same re-read as refreshSessions: a mid-request activation voids this
       // page, and nothing else asks again when the route atoms did not move.
-      while (owns() && listEpoch() !== epoch) {
-        epoch = listEpoch()
+      while (owns() && gatewayActivationEpoch() !== activationEpoch) {
+        activationEpoch = gatewayActivationEpoch()
         result = await fetchPage()
       }
 
@@ -440,9 +436,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         profileScope,
         sessionProfile,
         listServer,
-        messagingSettledRef.current !== settled
+        pagedInOtherListRef.current
       )
-      messagingSettledRef.current = settled
+      pagedInOtherListRef.current = false
       recordListSliceRefreshCommit('messaging', {
         carriedRows: [...failedCarriedMessaging, ...carriedMessaging],
         connectionId: fetchConn,
@@ -504,7 +500,6 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
-          fresh: freshAfterWrite(platform),
           settled,
           source: platform
         })
@@ -513,11 +508,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       let result
 
       try {
-        let epoch = listEpoch()
+        let activationEpoch = gatewayActivationEpoch()
         result = await fetchPage()
 
-        while (owns() && listEpoch() !== epoch) {
-          epoch = listEpoch()
+        while (owns() && gatewayActivationEpoch() !== activationEpoch) {
+          activationEpoch = gatewayActivationEpoch()
           result = await fetchPage()
         }
       } catch {
@@ -640,7 +635,6 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // (`fetchPage`), so a re-read page owns every move that landed before it was asked for.
       let membershipEpoch = captureMembershipWriteEpoch()
       const recordPinCounts = captureIaPinCounts(sessionProfile)
-      const settled = listedSettled()
 
       try {
         const limit = $sessionsLimit.get()
@@ -676,12 +670,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingExclude: MESSAGING_EXCLUDED_SOURCES,
-            fresh: freshAfterWrite('sidebar'),
-            settled
+            settled: listedSettled()
           })
         }
 
-        let epoch = listEpoch()
+        let activationEpoch = gatewayActivationEpoch()
         let result = await fetchPage()
 
         // A gateway activation that landed mid-request voids this page: it may
@@ -692,8 +685,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         // the page there left the sidebar on "No sessions" while the backend
         // held the rows (#67600). Still the newest refresh for this scope, so
         // re-read under the current epoch instead.
-        while (owns() && listEpoch() !== epoch) {
-          epoch = listEpoch()
+        while (owns() && gatewayActivationEpoch() !== activationEpoch) {
+          activationEpoch = gatewayActivationEpoch()
           result = await fetchPage()
         }
 
@@ -766,7 +759,6 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
             // Even a display-identical live row must replace a provisional snapshot row.
             return sameCronSignature(previous, next) &&
-              (!$inboxShowing.get() || sameTurnsRead(previous, next)) &&
               previous.every((row, index) => isSidebarSnapshotRow(row) === isSidebarSnapshotRow(next[index]))
               ? previous
               : next
@@ -885,9 +877,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             profileScope,
             sessionProfile,
             listServer,
-            messagingSettledRef.current !== settled
+            pagedInOtherListRef.current
           )
-          messagingSettledRef.current = settled
+          pagedInOtherListRef.current = false
           recordListSliceRefreshCommit('messaging', {
             carriedRows: [...failedCarriedMessaging, ...carriedMessaging],
             connectionId: fetchConn,
@@ -983,13 +975,12 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
     [refreshMessagingSessions, refreshSessions]
   )
 
-  // The Inbox and another sidebar change places. They do not list the same chats, so what was read for the
-  // one goes and the other's is read at once.
+  // The Inbox and the list by agent do not read the same pages, nor count the same chats.
   useEffect(
     () =>
       $inboxShowing.listen(() => {
+        pagedInOtherListRef.current = true
         setMessagingPlatformTotals({})
-        forgetPortalProjectReads()
         void refreshSessions().catch(() => undefined)
       }),
     [refreshSessions]

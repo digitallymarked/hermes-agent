@@ -13,14 +13,12 @@ import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/ch
 import { developerToolSizing, installDeveloperToolPanelWidth } from '@/app/redesign/developer-tool-panel'
 import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
-import { chatsWithoutTab } from '@/app/redesign/portal-zone-stripless'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
 import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
-import { registerUntabbedPanes } from '@/components/pane-shell/tree/pane-handlers'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import {
   $layoutTree,
@@ -884,7 +882,6 @@ registerPaneOpener('sessions', () => {
 registerPaneCloser('files', closeFilesPane)
 // The redesign's conversation header stands in for chat-only tab strips in every zone.
 provideZoneHeader(usePortalZoneHeader)
-registerUntabbedPanes(chatsWithoutTab)
 
 // ---------------------------------------------------------------------------
 

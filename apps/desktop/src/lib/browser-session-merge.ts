@@ -11,7 +11,6 @@ import {
   mergeProfileSessionWindow,
   tagRegistrySessionResponse
 } from '../../electron/profile-session-routing'
-import { sessionListSortField, settledPart } from '../../electron/session-slice-assembly'
 
 /** Bound background secondary gateway list reads so an offline or slow relay
  *  never blocks the primary sidebar render. Matches Electron's 10s budget. */
@@ -56,20 +55,20 @@ function rowsOf(payload: unknown): SessionRecord[] {
   return Array.isArray(list) ? list.filter((row): row is SessionRecord => Boolean(row && typeof row === 'object')) : []
 }
 
-/** A list's `order`, but `settled` for a settled page: Electron's merge puts that one by settle time too. */
+/** A list's `order`, but for settled chats alone, which go by when each was settled. */
 function listOrder(searchParams: URLSearchParams): string {
-  return sessionListSortField(searchParams) === 'settled_at'
-    ? 'settled'
-    : (searchParams.get('order') || 'recent').trim() || 'recent'
+  return searchParams.get('settled') === 'only' ? 'settled' : (searchParams.get('order') || 'recent').trim() || 'recent'
 }
 
 function rowTimestamp(row: SessionRecord, order: string): number {
+  if (order === 'settled') {
+    return Number(row.settled_at) || 0
+  }
+
   const raw =
-    order === 'settled'
-      ? row.settled_at
-      : order === 'created'
-        ? (row.started_at ?? row.last_active)
-        : (row.last_active ?? row.started_at)
+    order === 'created'
+      ? (row.started_at ?? row.last_active)
+      : (row.last_active ?? row.started_at)
 
   return Number(raw) || 0
 }
@@ -266,14 +265,15 @@ async function fetchLegacySessionsPrefix(
     path: pagePath,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
   })
-  const fetchPage = async (pagePath: string) =>
-    settledPart(searchParams, await browserApi<SessionSlicePayload>(bootstrap, buildRequest(pagePath)))
 
   if ((offset === 0 || options.singleGateway) && limit <= LEGACY_SESSION_PAGE_LIMIT) {
-    return fetchPage(`/api/sessions?${legacy}`)
+    return browserApi<SessionSlicePayload>(bootstrap, buildRequest(`/api/sessions?${legacy}`))
   }
 
-  return fetchPagedSessionPrefix('/api/sessions', legacy, prefixLimit, LEGACY_SESSION_PAGE_LIMIT, fetchPage, startOffset)
+  return fetchPagedSessionPrefix('/api/sessions', legacy, prefixLimit, LEGACY_SESSION_PAGE_LIMIT, pagePath =>
+    browserApi<SessionSlicePayload>(bootstrap, buildRequest(pagePath)),
+    startOffset
+  )
 }
 
 async function fetchSliceFallback(
@@ -452,16 +452,13 @@ async function fetchGatewayAggregatePage(
     pathname === '/api/profiles/sessions' &&
     ((!options.singleGateway && offset > 0) || limit > AGGREGATE_SESSION_PAGE_LIMIT)
 
-  const fetchPage = async <T>(path?: string) =>
-    settledPart(
-      searchParams,
-      await browserApi<T>(bootstrap, {
-        ...request,
-        ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
-        ...(path ? { path } : {}),
-        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
-      })
-    )
+  const fetchPage = <T>(path?: string) =>
+    browserApi<T>(bootstrap, {
+      ...request,
+      ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
+      ...(path ? { path } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
+    })
 
   if (pathname === '/api/profiles/sessions/sidebar') {
     return deepenSidebarRecents(await fetchPage<SidebarPayload>(), searchParams, fetchPage<SessionSlicePayload>)

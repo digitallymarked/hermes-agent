@@ -44,7 +44,7 @@ from ._store.portability import (
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
 from ._store.settled import drop_ended_marks
-from ._store.sql_common import _in_one_read, _sql_session_last_active
+from ._store.sql_common import _sql_session_last_active
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
     backfill_null_session_profiles, backfill_repo_roots,
@@ -1121,9 +1121,7 @@ class SQLiteSessionRepository:
     def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
         holder = self._store.holder()
         ids = json.dumps(list(session_ids))
-
-        # One read: a turn that settles meanwhile must not leave an idle chat with the outcome of the turn before.
-        def read(conn):
+        with refusals(holder), holder._read_ctx() as conn:
             target_expr = local_policy_target_expr('m.value')
             rows = conn.execute(
                 "SELECT s.id, s.source, s.title, s.started_at, s.ended_at, s.message_count, s.model, s.hidden, "
@@ -1137,19 +1135,6 @@ class SQLiteSessionRepository:
                 "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
                 "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
                 "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
-            # Only a claim stamps ``transcript_mark``, so steers and cancelled prompts are skipped. Turns run in the order
-            # they were sent, but for redirects, which go first: the last one sent, or the last that is no redirect, ran
-            # last. That is the higher generation of the two, and ``outcome`` is of its row. Two lookups for each chat,
-            # as this is polled and a chat can have run thousands.
-            ended = {row['target_session_id']: row for row in conn.execute(
-                "SELECT target_session_id, MAX(generation) AS generation, outcome FROM session_admissions WHERE seq IN ("
-                "SELECT (SELECT seq FROM session_admissions WHERE target_session_id = chat.value AND status = 'terminal' "
-                "AND transcript_mark IS NOT NULL AND (sent.value OR intent != 'redirect') ORDER BY seq DESC LIMIT 1) "
-                "FROM json_each(?) chat, json_each('[0, 1]') sent) GROUP BY target_session_id", (ids,))}
-            return rows, pending, ended
-
-        with refusals(holder):
-            rows, pending, ended = _in_one_read(holder, read)
         by_session: dict[SessionId, list[PendingAdmissionRef]] = {}
         for row in pending:
             by_session.setdefault(SessionId(row['target_session_id']), []).append(
@@ -1162,8 +1147,6 @@ class SQLiteSessionRepository:
                     message_count=row['message_count'], model=row['model'], hidden=bool(row['hidden']),
                     archived=bool(row['archived']), runtime_revision=int(row['runtime_revision'] or 0),
                     runtime_generation=int(row['runtime_generation'] or 0), target_ended_at=row['target_ended_at'],
-                    last_turn=ended[row['id']]['generation'] if row['id'] in ended else None,
-                    last_turn_outcome=ended[row['id']]['outcome'] if row['id'] in ended else None,
                 )
                 for row in rows
             },

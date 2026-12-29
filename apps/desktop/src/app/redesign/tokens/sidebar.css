@@ -81,9 +81,6 @@
   --portal-sidebar-row-selected-shadow: inset 0 0 0 1px var(--portal-sidebar-row-selected-rule);
   --portal-sidebar-row-hover-rule: var(--portal-raw-ink-20);
   --portal-sidebar-row-hover-rule-width: 1.5px;
-  /* A chat picked in the Inbox: the rule around its fill, at the hover rule's width. The dark palette's
-     open chat is grey with a rule of its own, so there a pick's is clearly the brighter one. */
-  --portal-sidebar-row-picked-rule: var(--portal-raw-ink-20);
   --portal-sidebar-card: var(--portal-raw-ink-5);
   /* New chat (16292:15511): 40px, radius 3, light/5 (dark/2 on light), 12px sides, 10px gap, a 16px
      glyph; rimless light/5 keycaps (16292:15520) in the mono font at 11px, 60% ink. The search
@@ -285,7 +282,6 @@
 
 :root.dark[data-shell='portal'] {
   --portal-sidebar-action: var(--portal-raw-ink-5);
-  --portal-sidebar-row-picked-rule: color-mix(in srgb, var(--ui-base) 45%, transparent);
 }
 
 /* HADESK-861 "After B": Portal's dark sidebar (never a custom skin) paints the open chat Solid Slate

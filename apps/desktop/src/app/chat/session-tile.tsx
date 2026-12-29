@@ -21,7 +21,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
-import { hidesChatTabs, opensOneChat } from '@/app/open-session'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from '@/app/session/hooks/use-resume-reattach'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
@@ -32,13 +31,7 @@ import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
-import {
-  $layoutTree,
-  closeTreePane,
-  moveTreePane,
-  revealTreePane,
-  setTreeGroupTabStrip
-} from '@/components/pane-shell/tree/store'
+import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
 import {
   $workspaceOwnerLabels,
   workspaceOwnerTitle,
@@ -51,7 +44,6 @@ import { runtimeTranslations, useI18n } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
-import { $tabsChangingAgent, isMeantElsewhere } from '@/store/draft-agent'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { useMachineState } from '@/store/machine-status'
@@ -88,18 +80,15 @@ import {
   sessionTileDelegate,
   unbindTileRuntime
 } from '@/store/session-states'
-import { stackLoneChatWithMain } from '@/store/session-states/chat-splits'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 import { $provisionalTileMessages, clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
 
-import { ChatOnScreen } from './chat-on-screen'
 import type { SessionDragPayload } from './composer/inline-refs'
 import { type ComposerScope, ComposerScopeProvider } from './composer/scope'
 import { transcribeVoiceClip } from './composer/transcribe-voice-clip'
 import { useComposerActions } from './hooks/use-composer-actions'
 import { paneMirror } from './pane-mirror'
-import { tileHasUnsentText } from './reuse-draft-tab'
 import { SessionDraftTitle } from './session-draft-title'
 import { startSessionDrag } from './session-drag'
 import { SessionStatusDot } from './session-status-dot'
@@ -165,13 +154,12 @@ export function unbindTilesForBackendIdentityChange<
   T extends { error?: string; ownerRoute?: { connectionId?: string }; runtimeId?: string }
 >(
   tiles: readonly T[],
-  activeConnection: { connectionId?: string | null; mode?: string | null } | null | undefined,
-  isMeant: (tile: T) => boolean = () => false
+  activeConnection: { connectionId?: string | null; mode?: string | null } | null | undefined
 ): T[] {
   let changed = false
 
   const next = tiles.map(tile => {
-    if (isMeant(tile) || !tileBackendIdentityChanged(tile.ownerRoute?.connectionId, activeConnection)) {
+    if (!tileBackendIdentityChanged(tile.ownerRoute?.connectionId, activeConnection)) {
       return tile
     }
 
@@ -406,7 +394,6 @@ function TileChat({
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const cwd = useStore(view.$cwd)
   const painted = !useStore(view.$messagesEmpty)
-  const changingAgent = storedSessionId in useStore($tabsChangingAgent)
   const gatewayOpen = useStore($gatewayState) === 'open'
 
   // One attachment set + focus key per tile, stable for the tile's lifetime.
@@ -583,10 +570,7 @@ function TileChat({
           requestModelOptionsForOwner={requestTileGateway}
           resumeError={resumeError}
           // A first open is loading, not reconnecting: only a painted chat waits on a re-attach.
-          resumePending={
-            changingAgent ||
-            (painted && !tiles.some(tile => tile.storedSessionId === storedSessionId && tile.runtimeId))
-          }
+          resumePending={painted && !tiles.some(tile => tile.storedSessionId === storedSessionId && tile.runtimeId)}
         />
       </ComposerScopeProvider>
     </SessionViewProvider>
@@ -927,7 +911,6 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   if (content.kind === 'error') {
     return (
       <div className="grid h-full place-items-center p-4">
-        <ChatOnScreen failed view={view} />
         <div className="max-w-[24rem] space-y-2 text-center font-mono text-[11px]">
           {/* Classic keeps its fixed English; the redesign speaks the app's language. */}
           <div className="text-(--ui-danger,#f87171)">
@@ -1063,7 +1046,7 @@ export function startTileBackendIdentityGuard(activeConnection = () => $connecti
   const run = () => {
     const connection = activeConnection()
     const tiles = $sessionTiles.get()
-    const next = unbindTilesForBackendIdentityChange(tiles, connection, tile => isMeantElsewhere(tile.storedSessionId))
+    const next = unbindTilesForBackendIdentityChange(tiles, connection)
 
     if (next !== tiles) {
       $sessionTiles.set(next)
@@ -1159,16 +1142,14 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
 const $confirmCloseTile = atom<null | string>(null)
 
 /** The tile closer, gated: a quiet session closes immediately; a busy or
- *  input-blocked one asks first, and so does one with a folder or site card open.
- *  With one chat open at a time, one that was never sent stays open with what was typed in it, as Close pane leaves it. */
+ *  input-blocked one asks first, and so does one with a folder or site card open. */
 export function requestCloseSessionTile(storedSessionId: string): void {
-  const tile = $sessionTiles.get().find(t => t.storedSessionId === storedSessionId)
-  const runtimeId = tile?.runtimeId
+  const runtimeId = $sessionTiles.get().find(t => t.storedSessionId === storedSessionId)?.runtimeId
   const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
 
   if (state?.busy || state?.awaitingResponse || (runtimeId && sessionNeedsInput(state, runtimeId))) {
     $confirmCloseTile.set(storedSessionId)
-  } else if (!(tile && opensOneChat() && tileHasUnsentText(tile) && stackLoneChatWithMain(storedSessionId))) {
+  } else {
     closeSessionTile(storedSessionId)
   }
 }
@@ -1212,11 +1193,6 @@ export function stackSessionTilesIntoMain(): void {
     if (mainGroup) {
       moveTreePane(`session-tile:${tile.storedSessionId}`, { groupId: mainGroup, pos: 'center' })
     }
-  }
-
-  // Each came to the front as it landed: with no tab bar over them, the last would be a chat nobody opened.
-  if (hidesChatTabs()) {
-    revealTreePane('workspace')
   }
 }
 
