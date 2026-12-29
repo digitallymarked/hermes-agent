@@ -103,11 +103,14 @@ describe('SidebarSurface', () => {
       </MemoryRouter>
     )
 
-  afterEach(() => $inboxSidebar.set(false))
+  afterEach(() => $inboxSidebar.set(true))
 
-  it('is the sidebar by agent until the one list is chosen, and swaps at once', () => {
+  it('is the one list for someone who never chose, and swaps at once when that is switched off or on', () => {
     $shellChoice.set(true)
     mount()
+    expect(shown()).toEqual(['one-list'])
+
+    act(() => $inboxSidebar.set(false))
     expect(shown()).toEqual(['by-agent'])
 
     act(() => $inboxSidebar.set(true))

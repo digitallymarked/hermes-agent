@@ -24,7 +24,7 @@ import {
 } from '../../../../tests-js/scripts/desktop-chat-smoke'
 import { resolveElectronBinary } from '../electron-binary'
 import { stopSandboxGatewayDaemons } from '../run-tmp-reaper'
-import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-seed'
+import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences, SIDEBAR_BY_AGENT } from '../ui-preferences-seed'
 
 import { installLoopbackNavigationRetry } from './loopback-navigation'
 import { type ProcInfo, sandboxProcessesOf } from './process-census'
@@ -129,7 +129,7 @@ export function writeProviderHome(
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'config.yaml'), providerConfigYaml(providerUrl, extra, approvals))
   fs.writeFileSync(path.join(dir, '.env'), 'MOCK_API_KEY=core-e2e-key\n')
-  seedUiPreferences(dir, DISCOVERY_SPLASHES_SEEN, { overwrite: false })
+  seedUiPreferences(dir, { ...DISCOVERY_SPLASHES_SEEN, ...SIDEBAR_BY_AGENT }, { overwrite: false })
 }
 
 const CREDENTIAL_RE = /(_API_KEY|_TOKEN|_SECRET|_PASSWORD|_CREDENTIALS|_ACCESS_KEY|_PRIVATE_KEY|_BASE_URL)$/

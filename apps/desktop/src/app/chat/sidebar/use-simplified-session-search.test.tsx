@@ -16,7 +16,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   $fleetRoster.set(null)
   $profiles.set([])
-  $inboxSidebar.set(false)
+  $inboxSidebar.set(true)
 })
 
 it.each([

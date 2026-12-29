@@ -61,6 +61,13 @@ these shortcuts preserve each destination's current agent and machine scope. The
 stays visible when sessions are hidden. Sessions appear only in Chats; other global pages
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
+The sidebar opens as **one list of chats**, across every project and agent. Pinned chats, chats that need input and
+finished ones you have not read come first. **Settle** on a row puts a chat away in **Settled**, at the foot of the list,
+without archiving or deleting it; **Undo** or **Reopen** brings it back, and so does a new message. Agents have no cards
+in this list: open one on the **Agents** page, or choose it when you start a new chat. For the sidebar by agent, open the
+sidebar's **Filters** menu and turn off **One list of chats**. The choice is saved. The rest of this section describes the
+sidebar by agent.
+
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
 live in Pinned and are not duplicated under their agents; pinned rows show the agent name, while

@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { type Browser, expect, type Locator, type Page, test } from '@playwright/test'
 
+import { seedUiPreferences, SIDEBAR_AS_SHIPPED } from '../ui-preferences-seed'
+
 import { composer, coreAppEnv, type CoreSandbox, REPO_ROOT, send, webappLaunchLink, withWebapp } from './harness'
 
 const SEED = `
@@ -29,12 +31,14 @@ const drawer = (page: Page) => page.getByRole('region', { exact: true, name: 'Se
 const byAgent = (page: Page) => page.locator('[data-slot="agent-section"]')
 const chat = (where: Locator, title: string) => where.getByText(title, { exact: true })
 
-async function toggleOneList(page: Page) {
+async function switchOffOneList(page: Page) {
   await page.getByRole('button', { exact: true, name: 'Filters' }).click()
-  await page.getByRole('menuitemcheckbox', { name: 'One list of chats' }).click()
+  const choice = page.getByRole('menuitemcheckbox', { name: 'One list of chats' })
+  await expect(choice).toBeChecked()
+  await choice.click()
 }
 
-/** The Webapp with these chats (id and title) in the one list, the last one the newest. */
+/** The Webapp with the sidebar as shipped and these chats (id and title) in it, the last one the newest. */
 async function openInbox(sandbox: CoreSandbox, browser: Browser, chats: [id: string, title: string][]) {
   execFileSync(process.env.HERMES_E2E_PYTHON || 'python3', ['-c', SEED], {
     cwd: REPO_ROOT,
@@ -42,6 +46,7 @@ async function openInbox(sandbox: CoreSandbox, browser: Browser, chats: [id: str
     env: { ...coreAppEnv(sandbox), SEED_CHATS: JSON.stringify(chats) },
     timeout: 60_000
   })
+  seedUiPreferences(sandbox.hermesHome, SIDEBAR_AS_SHIPPED)
 
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 900, width: 1360 } })
   await page.addInitScript(() => {
@@ -49,10 +54,9 @@ async function openInbox(sandbox: CoreSandbox, browser: Browser, chats: [id: str
   })
   await page.goto(webappLaunchLink(sandbox))
   await expect(composer(page)).toBeVisible({ timeout: 120_000 })
-  // As shipped it is the sidebar by agent.
-  await expect(byAgent(page)).toBeVisible()
-  await toggleOneList(page)
+  // As shipped it is the one list: nobody has chosen.
   await expect(inbox(page)).toBeVisible()
+  await expect(byAgent(page)).toHaveCount(0)
 
   return page
 }
@@ -131,9 +135,14 @@ test('chats settle alone or together, and come back by Undo, by Reopen or by bei
       expect(settled()).toEqual(['site-1', 'site-3'])
 
       // The sidebar by agent lists settled chats like any other.
-      await toggleOneList(page)
+      await switchOffOneList(page)
       await expect(byAgent(page)).toBeVisible()
       await expect(chat(byAgent(page), 'Site task 01')).toBeVisible()
+
+      // Switched off, it stays off.
+      await page.reload()
+      await expect(chat(byAgent(page), 'Site task 01')).toBeVisible({ timeout: 120_000 })
+      await expect(inbox(page)).toHaveCount(0)
     } finally {
       db.close()
     }

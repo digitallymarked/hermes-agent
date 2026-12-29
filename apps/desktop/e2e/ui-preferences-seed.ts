@@ -4,6 +4,13 @@ import * as path from 'node:path'
 /** The classic (pre-redesign) shell: the machine-shared rollback choice `store/shell-variant.ts` reads. */
 export const CLASSIC_SHELL = { 'hermes.desktop.agentShell.v1': 'false' } as const
 
+/** The redesigned sidebar by agent: One list of chats switched off in its Filters menu (`store/inbox-view.ts`). The one
+ *  list is on as shipped; the suites that drive the agents' own lists choose this. */
+export const SIDEBAR_BY_AGENT = { 'hermes.desktop.inboxSidebar.v1': 'false' } as const
+
+/** The sidebar as shipped, for the suites that drive the one list: nobody has chosen. */
+export const SIDEBAR_AS_SHIPPED = { 'hermes.desktop.inboxSidebar.v1': undefined } as const
+
 /** Terminal discovery-splash ledger marks (`store/guidance-ledger.ts`): keeps non-onboarding
  *  E2E suites from being covered by FirstTimeSplash or RenameSplash once `$sessions` settles,
  *  without touching unrelated guidance offers (such as `usageStatsOffer`). */
@@ -55,10 +62,11 @@ function readExistingUiPreferences(file: string): {
  * Write or merge keys into the machine's `ui-preferences.json` (the on-disk contract in
  * `electron/ui-preferences.ts`) before launch. Machine-shared keys hydrate from this file on the
  * first paint, so a value set only in localStorage would be overwritten by whatever the store holds.
+ * An undefined value takes the key out again.
  */
 export function seedUiPreferences(
   hermesHome: string,
-  values: Record<string, string>,
+  values: Record<string, string | undefined>,
   options: SeedUiPreferencesOptions = {}
 ): void {
   fs.mkdirSync(hermesHome, { recursive: true })

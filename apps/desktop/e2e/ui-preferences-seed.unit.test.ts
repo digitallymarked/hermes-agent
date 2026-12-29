@@ -4,7 +4,13 @@ import * as path from 'node:path'
 
 import { expect, test } from 'vitest'
 
-import { CLASSIC_SHELL, DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from './ui-preferences-seed'
+import {
+  CLASSIC_SHELL,
+  DISCOVERY_SPLASHES_SEEN,
+  seedUiPreferences,
+  SIDEBAR_AS_SHIPPED,
+  SIDEBAR_BY_AGENT
+} from './ui-preferences-seed'
 
 function readPrefs(home: string): { generation: string; revision: number; values: Record<string, string>; version: number } {
   return JSON.parse(fs.readFileSync(path.join(home, 'ui-preferences.json'), 'utf8'))
@@ -42,6 +48,20 @@ test('seedUiPreferences merges keys across calls and respects overwrite=false de
     })
     seedUiPreferences(home2, { 'hermes.desktop.guidance.v1': explicitGuidance })
     expect(readPrefs(home2).values['hermes.desktop.guidance.v1']).toBe(explicitGuidance)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('SIDEBAR_AS_SHIPPED takes the default harness choice out again and leaves the rest', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-prefs-seed-'))
+
+  try {
+    seedUiPreferences(home, { ...DISCOVERY_SPLASHES_SEEN, ...SIDEBAR_BY_AGENT }, { overwrite: false })
+    expect(readPrefs(home).values).toEqual({ ...DISCOVERY_SPLASHES_SEEN, ...SIDEBAR_BY_AGENT })
+
+    seedUiPreferences(home, SIDEBAR_AS_SHIPPED)
+    expect(readPrefs(home).values).toEqual(DISCOVERY_SPLASHES_SEEN)
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

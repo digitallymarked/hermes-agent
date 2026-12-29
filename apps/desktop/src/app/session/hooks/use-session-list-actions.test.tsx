@@ -1603,7 +1603,7 @@ describe('a switch between the Inbox and the sidebar by agent', () => {
   }
 
   afterEach(() => {
-    $inboxSidebar.set(false)
+    $inboxSidebar.set(true)
     $selectedStoredSessionId.set(null)
   })
 
