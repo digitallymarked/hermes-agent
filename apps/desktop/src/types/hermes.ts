@@ -666,6 +666,12 @@ export type ProjectMembershipEdit =
   | { state: 'auto' }
 
 export interface SessionInfo {
+  /** Its newest message, by which a settle names what the user had seen of the chat. */
+  last_message_id?: null | number
+  /** When the user settled the chat (epoch seconds), null while it is open. Absent from a gateway that cannot settle. */
+  settled_at?: null | number
+  /** Numbers the chat's settles and reopens; negative once the chat was used after the last of them. */
+  settle_revision?: number
   archived?: boolean
   cwd?: null | string
   /** Git branch checked out in {@link cwd} when the session started/resumed.
@@ -1533,6 +1539,17 @@ export interface SessionSearchResult {
    *  owning profile — the one a synthesized row's actions must route to.
    *  Older gateways omit it; callers fall back to the requested scope. */
   profile?: string | null
+  /** What files the hit as its listed row would be, settling included. An older gateway sends none of it. */
+  _branched_from?: null | string
+  _reset_from?: null | string
+  cwd?: null | string
+  git_repo_root?: null | string
+  last_message_id?: null | number
+  parent_session_id?: null | string
+  pinned?: boolean
+  project_id?: null | string
+  settle_revision?: number
+  settled_at?: null | number
 }
 
 export interface SessionSearchResponse {

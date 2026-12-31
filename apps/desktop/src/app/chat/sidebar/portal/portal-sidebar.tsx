@@ -10,7 +10,6 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { useListKeeper, useMapKeeper, useObjectKeeper } from '@/lib/keep-identical'
 import { forkParentId } from '@/lib/session-branch-tree'
-import { useStoreSelector } from '@/lib/use-session-slice'
 import {
   $portalAgentChatExpansion,
   $portalAgentChatOrder,
@@ -22,7 +21,6 @@ import { setPinnedSessionOrder } from '@/store/layout'
 import { $portalDensity } from '@/store/portal-density'
 import { backendProjectOwnerMapForAgent } from '@/store/portal-project-owner-map'
 import {
-  $pendingPortalProjectForNewChat,
   $portalAgentProjects,
   $portalLocalProjectSessions,
   $portalOptimisticSessionProject,
@@ -31,12 +29,8 @@ import {
   $portalProjectSessions,
   activePortalProjects,
   agentPortalProjectsFor,
-  claimPendingPortalProjectSession,
-  clearPendingPortalProjectNewChat,
-  markPendingPortalProjectLeftArmed,
   mergePortalProjectView,
   ownerSupportsProjectMembership,
-  pendingProjectClaimCandidate,
   type PortalLocalProjectReads,
   portalOptimisticKey,
   type PortalProjectBackendSessions,
@@ -46,7 +40,7 @@ import {
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
-import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
+import { $gatewayState, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
@@ -87,6 +81,7 @@ import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } f
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { PortalSubagentPopoverHost } from './portal-subagent-popover'
 import { UsageStatsCard } from './usage-stats-card'
+import { usePendingProjectNewChat } from './use-pending-project-new-chat'
 import { useSyncPortalBackendProjects } from './use-sync-portal-backend-projects'
 
 /** The owner pair an agent card filters its machine's sessions by: connection and served profile. */
@@ -149,7 +144,7 @@ interface PortalSidebarListStatesProps {
 
 /** What sits under the sections: skeletons while loading, the no-sessions note and errors. Paging
  *  is not here: it sits inside the expanded agent whose chats it loads (HADESK-268). */
-function PortalSidebarListStates(props: PortalSidebarListStatesProps) {
+export function PortalSidebarListStates(props: PortalSidebarListStatesProps) {
   const { t } = useI18n()
 
   return (
@@ -169,7 +164,7 @@ function PortalSidebarListStates(props: PortalSidebarListStatesProps) {
 }
 
 /** Group chats are Bot Mode's: their search runs only inside this, mounted while the plugin is loaded. */
-function BotModeGroupChats({ children, query }: { children: (groups: GroupChatMatches) => ReactNode; query: string }) {
+export function BotModeGroupChats({ children, query }: { children: (groups: GroupChatMatches) => ReactNode; query: string }) {
   return children(useGroupChatMatches(query))
 }
 
@@ -203,7 +198,7 @@ function PortalPinnedShelf() {
   )
 }
 
-function resolveAgentProjectSessions(
+export function resolveAgentProjectSessions(
   agentProjects: ReturnType<typeof agentPortalProjectsFor>,
   agentSessions: readonly SessionInfo[],
   backendOwnerMap?: ReadonlyMap<string, string>,
@@ -509,10 +504,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const removedSessionIds = useStore($removedSessionIds)
   const archivedSessions = useStore($archivedSessions)
   const archivedSessionIds = useMemo(() => new Set(archivedSessions.map(row => row.id)), [archivedSessions])
-  const pendingProjectNewChat = useStore($pendingPortalProjectForNewChat)
-  // The selection matters here only while a project's new chat waits to be claimed: every other
-  // click must leave the sidebar's root (and so every agent card) alone.
-  const selectedStoredSessionId = useStoreSelector($selectedStoredSessionId, id => (pendingProjectNewChat ? id : null))
   const keepOwners = useMapKeeper<string, string>()
   const keepResolved = useMapKeeper<string, string | null>()
   const keepTurns = useMapKeeper<SessionInfo, TurnRank>()
@@ -583,78 +574,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return keepIds(byOwner)
   }, [all, keepIds])
   useSyncPortalBackendProjects(gatewayState, agents.agents, agents.sessionsByAgent, activeConnection, activeProfile)
-
-  // When a user clicked "+" / "New chat" inside a project:
-  // - On `project_id`-capable backends with backend projects, `session.create(project_id)` binds
-  //   the initiating draft atomically on first Send (no baselineIds race across tabs). Here we
-  //   only disarm if the user navigates away to an already-existing chat.
-  // - On local-only projects or older backends lacking `project_id`, fall back to baselineIds.
-  useEffect(() => {
-    if (!pendingProjectNewChat) {
-      return
-    }
-
-    const pendingUsesCreateWire =
-      pendingProjectNewChat.backend !== false &&
-      ownerSupportsProjectMembership(pendingProjectNewChat.owner, undefined, backendSupport)
-
-    if (!selectedStoredSessionId) {
-      markPendingPortalProjectLeftArmed()
-    } else if (
-      selectedStoredSessionId !== pendingProjectNewChat.armedAtSessionId ||
-      pendingProjectNewChat.leftArmedSession
-    ) {
-      if (pendingProjectNewChat.baselineIds.has(selectedStoredSessionId)) {
-        clearPendingPortalProjectNewChat()
-
-        return
-      }
-
-      if (pendingUsesCreateWire) {
-        return
-      }
-
-      const selectedOwner = knownSessionOwner(all, selectedStoredSessionId)
-      const ownerMatches =
-        !selectedOwner ||
-        (typeof selectedOwner === 'string'
-          ? selectedOwner === pendingProjectNewChat.owner.profile
-          : agentSidebarKey({
-              connectionId: selectedOwner.connectionId,
-              profile: selectedOwner.targetProfile || selectedOwner.profile
-            }) === agentSidebarKey(pendingProjectNewChat.owner))
-
-      if (!ownerMatches) {
-        clearPendingPortalProjectNewChat()
-
-        return
-      }
-
-      if (claimPendingPortalProjectSession(pendingProjectNewChat.owner, selectedStoredSessionId)) {
-        return
-      }
-    }
-
-    if (pendingUsesCreateWire) {
-      return
-    }
-
-    const ownerKey = agentSidebarKey(pendingProjectNewChat.owner)
-
-    for (const agent of agents.agents) {
-      if (agentSidebarKey(agentOwner(agent)) !== ownerKey) {
-        continue
-      }
-
-      const list = agents.sessionsByAgent.get(agentKey(agent)) ?? []
-      const fresh = pendingProjectClaimCandidate(list, pendingProjectNewChat.baselineIds)
-
-      if (fresh) {
-        claimPendingPortalProjectSession(pendingProjectNewChat.owner, fresh.id)
-        break
-      }
-    }
-  }, [agents, all, backendSupport, pendingProjectNewChat, selectedStoredSessionId])
+  usePendingProjectNewChat({ agents, all })
   const botModeLoaded = useBotModeLoaded()
   useEffect(() => {
     if (!sectionsEl || typeof ResizeObserver === 'undefined') {

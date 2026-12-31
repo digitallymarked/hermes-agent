@@ -38,7 +38,11 @@ export function sameCronSignature(a: SessionInfo[], b: SessionInfo[]): boolean {
       session.archived === other.archived &&
       // Project membership filed on another device changes nothing else on the row. Strict
       // equality also tells an absent field (older backend) from an explicit NULL.
-      session.project_id === other.project_id
+      session.project_id === other.project_id &&
+      // A settle or reopen names the row it saw by these, and settling a quiet chat changes nothing else.
+      session.settled_at === other.settled_at &&
+      session.settle_revision === other.settle_revision &&
+      session.last_message_id === other.last_message_id
     )
   })
 }

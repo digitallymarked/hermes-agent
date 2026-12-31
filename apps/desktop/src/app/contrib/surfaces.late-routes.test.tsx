@@ -37,6 +37,7 @@ vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
 vi.mock('../discovery/splash-layer', async () => ({
   SplashCoveredRoutes: (await import('./route-cover')).KeptChatRoutes
 }))
+vi.mock('../chat/sidebar/inbox/inbox-sidebar', () => ({ InboxSidebar: () => null }))
 vi.mock('../chat/sidebar/portal/portal-sidebar', () => ({ PortalSidebar: () => null }))
 vi.mock('../right-sidebar/terminal/chrome', () => ({ TerminalPaneChrome: () => null }))
 vi.mock('../shell/hooks/use-status-snapshot', () => ({ useStatusSnapshot: () => ({}) }))

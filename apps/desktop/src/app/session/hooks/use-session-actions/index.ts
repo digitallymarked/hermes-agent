@@ -2363,6 +2363,7 @@ export function useSessionActions({
   // backend can dedupe (without it, every call generates a fresh key and a
   // response-lost retry would spawn a duplicate child).
   const forkBranch = useCallback(
+    // health: allow CC -- upstream's own code at 1e24bd8c26, restored; the earlier version of this branch had made it simpler
     async (
       branchMessages: BranchMessage[],
       sourceSessionId: null | string,

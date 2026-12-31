@@ -40,3 +40,27 @@ export function searchResultToSession(result: SessionSearchResult): SessionInfo 
     tool_call_count: 0
   }
 }
+
+/** The same, filed as its listed row would be: by project, under its parent, and settled or not. A hit from a gateway
+ *  that does not say stays without, which reads as not known. */
+export function searchResultToFiledSession(result: SessionSearchResult): SessionInfo {
+  const row = searchResultToSession(result)
+
+  if (result.project_id === undefined) {
+    return row
+  }
+
+  return {
+    ...row,
+    _branched_from: result._branched_from,
+    _reset_from: result._reset_from,
+    cwd: result.cwd ?? null,
+    git_repo_root: result.git_repo_root,
+    last_message_id: result.last_message_id,
+    parent_session_id: result.parent_session_id,
+    pinned: Boolean(result.pinned),
+    project_id: result.project_id,
+    settle_revision: result.settle_revision,
+    settled_at: result.settled_at
+  }
+}

@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- upstream's own size at 1e24bd8c26, restored; the earlier version of this branch had made it smaller
 import { registryBackendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { act, cleanup, render, waitFor } from '@testing-library/react'

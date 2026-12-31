@@ -92,6 +92,7 @@ import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { useListedKeys, useSessionRowExtras } from './session-row-extras'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
@@ -822,6 +823,7 @@ function StoredSessionRow({
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const archived = archivedRowMark(row, props.markArchived, t)
+  const extras = useSessionRowExtras(row)
   const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
   const rowAccessibleName = archived.spoken(spokenName)
 
@@ -890,7 +892,11 @@ function StoredSessionRow({
       className="portal-session-row"
       data-archived={archived.attr}
       data-working={liveTurn ? 'true' : undefined}
-      onClick={event =>
+      onClick={event => {
+        if (extras.onClick(event)) {
+          return
+        }
+
         activateSessionRow({
           event,
           navigate,
@@ -899,7 +905,7 @@ function StoredSessionRow({
           row,
           surface
         })
-      }
+      }}
       // Alt+Up/Down moves the row a place, the keyboard's way to the order a drag makes.
       onKeyDown={
         onMove &&
@@ -966,6 +972,7 @@ function StoredSessionRow({
         aria-current={selected ? 'page' : undefined}
         aria-describedby={popoverOpenHere ? popoverId : undefined}
         aria-label={rowAccessibleName}
+        aria-pressed={extras.picked}
         className="portal-session-open"
         onBlur={() => {
           setBranchTipOpen(false)
@@ -1032,8 +1039,10 @@ function StoredSessionRow({
       data-session-key={sessionRowKey(row)}
       ref={sortable?.ref}
       style={sortable?.style}
+      {...extras.attrs}
     >
       {button}
+      {extras.detail}
       <SessionRowActionsButton
         actions={actions}
         ambiguous={ambiguous}
@@ -1041,6 +1050,7 @@ function StoredSessionRow({
         pinned={pinned}
         title={title}
       />
+      {extras.action}
     </div>
   )
 
@@ -1343,6 +1353,21 @@ export function SimplifiedSessionList({
   const { shown } = fold
   const reorder = props.searching ? undefined : onReorder
 
+  const branchesOf = (cluster: PortalBranchCluster) =>
+    visibleBranchesForCluster(
+      cluster.branches,
+      Boolean(props.searching || expandedBranchParents[sessionRowKey(cluster.parent)]),
+      isSelected,
+      cluster.nesting
+    )
+
+  const listRef = useListedKeys(() =>
+    partitionClusters(shown)
+      .flat()
+      .flatMap(cluster => [cluster.parent, ...branchesOf(cluster).visible])
+      .map(row => sessionRowKey(row))
+  )
+
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
   const clusterByParentKey = new Map(orderedClusters.map(cluster => [sessionRowKey(cluster.parent), cluster]))
   const byKey = new Map(orderedClusters.flatMap(cluster => clusterRows(cluster).map(row => [sessionRowKey(row), row])))
@@ -1453,13 +1478,7 @@ export function SimplifiedSessionList({
         return parentRow
       }
 
-      const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
-      const { hiddenCount, visible } = visibleBranchesForCluster(
-        cluster.branches,
-        branchesExpanded,
-        isSelected,
-        cluster.nesting
-      )
+      const { hiddenCount, visible } = branchesOf(cluster)
 
       return (
         <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>
@@ -1527,7 +1546,7 @@ export function SimplifiedSessionList({
   })
 
   return (
-    <div className="portal-session-list">
+    <div className="portal-session-list" ref={listRef}>
       {lists}
       {fold.foldable && cap && (
         <SessionFoldBar cap={cap} fold={fold} onCollapse={() => setVisited({ held: opened, keys: [] })} />

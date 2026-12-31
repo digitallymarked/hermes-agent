@@ -5,9 +5,10 @@ import { capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/clie
 import type { SessionInfo, SessionSearchResponse } from '@/hermes'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $inboxShowing } from '@/store/inbox-view'
 import { $profiles } from '@/store/profile'
 
-import { searchResultToSession } from './search-result-to-session'
+import { searchResultToFiledSession, searchResultToSession } from './search-result-to-session'
 import { sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { useSimplifiedOwner } from './use-simplified-agents'
 
@@ -98,6 +99,8 @@ export function useSimplifiedSessionSearch(query: string) {
     const targets: SearchScope[] = JSON.parse(scopeKey)
     // Stamped once: a connection switch mid-flight must not relabel rows that answer the old one.
     const ambientStamp = getApiRequestConnection() ?? undefined
+    // Only the Inbox files a hit; the sidebar by agent lists it as it always has.
+    const toSession = $inboxShowing.get() ? searchResultToFiledSession : searchResultToSession
 
     const timer = window.setTimeout(async () => {
       const results = await Promise.allSettled(
@@ -121,7 +124,7 @@ export function useSimplifiedSessionSearch(query: string) {
             .map(hit => ({
               connectionId,
               profile: (hit.profile ?? '').trim() || scope.profile,
-              row: searchResultToSession(hit),
+              row: toSession(hit),
               reported: hit.last_active
             }))
         })
