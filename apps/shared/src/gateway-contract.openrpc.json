@@ -2762,7 +2762,7 @@
     },
     {
       "name": "process.settle",
-      "summary": "Stop the services of chats the user has just settled, except those marked Keep running and those of a project that still has an open chat. A chat not named as settled, or that has moved on, counts as open.",
+      "summary": "Stop the services of chats the user has just settled, except those of a project that still has an open chat. A chat not named as settled, or that has moved on, counts as open.",
       "params": [
         {
           "name": "params",
@@ -25709,7 +25709,6 @@
       },
       "KeptReason": {
         "enum": [
-          "keep_running",
           "project",
           "chat_open",
           "unconfirmed"

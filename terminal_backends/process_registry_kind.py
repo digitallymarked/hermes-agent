@@ -61,7 +61,7 @@ class ProcessKindMixin:
         return session
 
     def set_keep_running(self, session_id: str, keep: bool) -> Optional[Any]:
-        """Whether settling the chat leaves this process up; None when it is not running."""
+        """Whether the agent's own clean-up leaves this process up; None when it is not running. Settling its chat stops it."""
         session = self.get(session_id)
         if session is None or session.exited:
             return None

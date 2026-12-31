@@ -115,8 +115,7 @@
   font-weight: var(--portal-weight-display);
 }
 
-.portal-inbox-failed,
-.portal-inbox-server[data-trouble] {
+.portal-inbox-failed {
   color: var(--ui-red);
 }
 
@@ -215,7 +214,7 @@
   pointer-events: none;
 }
 
-.portal-inbox-line :is(button, [data-slot='session-source-badge'], [data-slot='server-mark']) {
+.portal-inbox-line :is(button, [data-slot='session-source-badge'], [data-slot='process-mark']) {
   pointer-events: auto;
 }
 
@@ -302,34 +301,21 @@
   color: var(--ui-text-primary);
 }
 
-/* What a chat has up, quiet beside its names; the tip and the chat's menu say more. */
-.portal-inbox-server {
+/* How many background processes a chat has, quiet beside its names; easier to hit than it is large. */
+.portal-inbox-processes {
   display: inline-flex;
   flex: none;
-}
-
-/* Easier to hit than it is large. */
-.portal-inbox-server[data-slot='server-mark'] {
+  align-items: center;
+  gap: 0.25rem;
   margin: -0.25rem;
   padding: 0.25rem;
+  font-family: var(--portal-font-signal);
+  font-variant-numeric: tabular-nums;
 }
 
-.portal-inbox-server-tip {
+.portal-inbox-process-tip {
   display: flex;
   flex-direction: column;
-}
-
-/* As wide as the other items' icons. */
-.portal-inbox-menu-server {
-  flex: none;
-  margin-inline: 0.125rem;
-}
-
-.portal-inbox-menu-name {
-  max-width: 14rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .portal-inbox-robot {

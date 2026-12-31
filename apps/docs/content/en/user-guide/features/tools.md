@@ -292,8 +292,8 @@ process_manage(action="set_kind", session_id="proc_abc123", data="service http:/
 list of running processes. They are shown as declared and never looked up.
 
 A job that ends before its `ready` line has failed, whatever its exit code. A client that lets you settle chats can ask the
-gateway to stop a settled chat's services (`process.settle`). Services marked Keep running stay up, and so do those of a
-project that still has an open chat. No background process survives a gateway restart.
+gateway to stop a settled chat's services (`process.settle`). Those of a project that
+still has an open chat stay up. No background process survives a gateway restart.
 
 What a separate `hermes -p <profile> chat -q` run leaves running (`persist_on_release=true`) belongs to the chat whose
 terminal command launched that run: it is listed there and stops when that chat is settled. The gateway proves the launch

@@ -200,8 +200,7 @@ def test_settling_the_launching_chat_stops_the_runs_server_and_no_unlinked_one(h
     host.chat("chat")
     linked, own, kept, stale = run("chat"), run(), run("chat", keep_running=True), run("gone")
     result = host.settle("chat")
-    assert [p["process_id"] for p in result["stopped"]] == [linked.id]
-    assert [p["process_id"] for p in result["kept"]] == [kept.id]
+    assert {p["process_id"] for p in result["stopped"]} == {linked.id, kept.id} and result["kept"] == []
     assert not own.exited and not stale.exited
     listed = {p["process_id"]: p["session_id"] for p in host.call("subagent.roster", profile="coach")["processes"]}
     assert listed == {own.id: "run", stale.id: "run"}, "a link that leads nowhere leaves it with its own run"
@@ -280,18 +279,17 @@ def test_settling_stops_the_chats_services_with_everything_under_them(host):
     assert until(listening)
 
     result = host.settle("chat")
-    assert {p["process_id"] for p in result["stopped"]} == {server.id, helpers.id}
-    assert [(p["process_id"], p["reason"]) for p in result["kept"]] == [(kept.id, "keep_running")]
-    assert result["failed"] == [] and not listening()
-    assert not silent.exited and not kept.exited
+    # A flag from before does not hold it back.
+    assert {p["process_id"] for p in result["stopped"]} == {server.id, helpers.id, kept.id}
+    assert result["kept"] == [] and result["failed"] == [] and not listening()
+    assert not silent.exited
     assert host.registry.completion_queue.empty()
 
 
 def test_what_a_settled_chat_leaves_up_no_longer_calls_it(host):
     host.chat("chat")
-    kept = host.start("chat", command="sleep 0.5; echo READY; exec sleep 60")
+    kept = host.start("chat", Declared(), command="sleep 0.5; echo READY; exec sleep 60")
     kept.watch_patterns, kept.notify_on_complete = ["READY"], True
-    host.registry.set_keep_running(kept.id, True)
     host.settle("chat")
     assert until(lambda: "READY" in kept.output_buffer)
     host.registry.kill_process(kept.id, consume_output=False)
@@ -328,9 +326,8 @@ def test_a_projects_services_stop_with_its_last_open_chat(host):
     assert not menu.exited
 
     last = host.settle("photos", settled=[host.mark("menu"), host.mark("photos")])
-    assert {p["process_id"] for p in last["stopped"]} == {menu.id, photos.id}
-    assert [p["process_id"] for p in last["kept"]] == [kept.id]
-    assert not alone.exited and not kept.exited
+    assert {p["process_id"] for p in last["stopped"]} == {menu.id, photos.id, kept.id}
+    assert last["kept"] == [] and not alone.exited
 
 
 def test_settling_both_chats_of_a_project_at_once_stops_its_services(host):

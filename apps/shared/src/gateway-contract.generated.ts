@@ -2941,7 +2941,7 @@ export interface KeptProcess {
   project_name?: string
   open_chats?: number
 }
-export type KeptReason = 'keep_running' | 'project' | 'chat_open' | 'unconfirmed'
+export type KeptReason = 'project' | 'chat_open' | 'unconfirmed'
 export interface UnstoppedProcess {
   process_id: string
   session_id: string | null
@@ -7688,7 +7688,7 @@ export interface RpcMethods {
   'process.kill': { params: ProcessKillParams; result: ProcessKillResult }
   /** Background processes owned by the caller's session (desktop status stack poll). */
   'process.list': { params: ProcessListParams; result: ProcessListResult }
-  /** Stop the services of chats the user has just settled, except those marked Keep running and those of a project that still has an open chat. A chat not named as settled, or that has moved on, counts as open. */
+  /** Stop the services of chats the user has just settled, except those of a project that still has an open chat. A chat not named as settled, or that has moved on, counts as open. */
   'process.settle': { params: ProcessSettleParams; result: ProcessSettleResult }
   /** ``/stop``: on the shared owner, kill the background processes ``session_id`` owns (required); a standalone sidecar kills every process it holds. Answers the count killed. */
   'process.stop': { params: ProcessStopParams; result: ProcessStopResult }

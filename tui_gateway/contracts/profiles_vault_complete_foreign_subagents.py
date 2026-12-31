@@ -909,7 +909,6 @@ class SettledProcess(Result):
 
 
 class KeptReason(WireEnum):
-    keep_running = "keep_running"
     project = "project"
     chat_open = "chat_open"
     unconfirmed = "unconfirmed"
@@ -932,7 +931,7 @@ class ProcessSettleResult(Result):
 
 
 method("process.settle", params=ProcessSettleParams, result=ProcessSettleResult,
-       doc="Stop the services of chats the user has just settled, except those marked Keep running and those of a "
+       doc="Stop the services of chats the user has just settled, except those of a "
            "project that still has an open chat. A chat not named as settled, or that has moved on, counts as open.")
 
 

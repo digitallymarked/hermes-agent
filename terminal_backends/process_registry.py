@@ -152,7 +152,7 @@ class ProcessSession:
     kind: str = "unknown"                       # job | service | unknown: declared, never inferred (process_kind)
     ready_pattern: str = ""                     # text of the output line that makes a job a service
     ready_at: float = 0.0                       # when that happened (0 = it has not)
-    keep_running: bool = False                  # the user's: settling the chat leaves it up
+    keep_running: bool = False                  # the user's: outlives the agent's own clean-up, not a settle of its chat
     address: str = ""                           # where its launcher or its ready line says it answers, never probed
     label: str = ""                             # its launcher's few words for the user
     launched_from_id: str = ""                  # conversation whose turn launched the finite run that started it, and

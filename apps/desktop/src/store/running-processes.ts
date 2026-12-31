@@ -1,16 +1,11 @@
 /**
- * The background processes of every chat, as `subagent.roster` tells them: what a chat's row shows of its
- * servers and has in its menu, and the jobs that ended without a turn to speak of them.
+ * The background processes of every chat, as `subagent.roster` tells them: what a chat's row counts,
+ * and the jobs that ended without a turn to speak of them.
  *
  * A gateway that predates process kinds sends none of this. It then has no entry here, no control for it is shown, and
  * settling asks nothing of it.
  */
-import type {
-  ProcessEndResult,
-  ProcessUpdateResult,
-  RosterFinished,
-  RosterProcess
-} from '@hermes/shared'
+import type { RosterFinished, RosterProcess } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { sessionOwnerKey } from '@/app/chat/sidebar/simplified-session-identity'
@@ -18,7 +13,6 @@ import { persistentAtom } from '@/lib/persisted'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $gateway } from './gateway'
-import { askForRosterRead } from './live-work-roster'
 import { $lastReadAtBySessionId, $selectedStoredSessionId, lineageAliases, ownerLookupSessionRows } from './session'
 import { ambientRequestFor } from './session-gone-latch'
 import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from './session-request-router'
@@ -38,7 +32,7 @@ export interface RunningProcess extends RosterProcess {
   source: ProcessSource
 }
 
-export interface EndedProcess extends RosterFinished {
+interface EndedProcess extends RosterFinished {
   source: ProcessSource
 }
 
@@ -197,8 +191,6 @@ $selectedStoredSessionId.listen(id => {
 
 // ── what is shown ─────────────────────────────────────────────────────────────
 
-const $dismissed = atom<ReadonlySet<string>>(new Set())
-
 /** Everything running, the newest first; one that two reads name is listed once. */
 export const $runningProcesses = computed($reads, reads => [
   ...new Map(
@@ -208,21 +200,6 @@ export const $runningProcesses = computed($reads, reads => [
       .map(process => [process.process_id, process] as const)
   ).values()
 ])
-
-/** Servers that were to be kept and are gone, until the user takes the line away. */
-export const $lostServers = computed([$reads, $told, $dismissed], (reads, told, dismissed) => [
-  ...new Map(
-    Object.values(reads)
-      .flatMap(({ finished }) => finished)
-      .filter(({ event_id, kind }) => kind === 'service' && !Object.hasOwn(told, event_id) && !dismissed.has(event_id))
-      .map(row => [row.event_id, row] as const)
-  ).values()
-])
-
-export function dismissLostServer({ ended_at, event_id }: EndedProcess): void {
-  $dismissed.set(new Set([...$dismissed.get(), event_id]))
-  $told.set({ ...$told.get(), [event_id]: { at: ended_at, failed: false, key: null } })
-}
 
 /** By the chat they belong to. */
 function byChat<T extends { session_id?: null | string; source: ProcessSource }>(rows: readonly T[]): Map<string, T[]> {
@@ -239,7 +216,6 @@ function byChat<T extends { session_id?: null | string; source: ProcessSource }>
 }
 
 const $runningByChat = computed($runningProcesses, byChat)
-const $lostByChat = computed($lostServers, byChat)
 
 const $newsByChat = computed($told, told => {
   const news = new Map<string, { at: number; failed: boolean }>()
@@ -255,28 +231,26 @@ const $newsByChat = computed($told, told => {
 })
 
 export interface ChatProcesses {
-  /** Servers that were to be kept and are gone. */
-  lost: readonly EndedProcess[]
   /** What the chat's ended jobs came to, if the user has not seen it. */
   news: { at: number; failed: boolean } | null
+  /** Its background processes, each once: jobs, servers and those of no known kind, its subagents' included. */
   running: readonly RunningProcess[]
 }
 
-const NOTHING: ChatProcesses = { lost: [], news: null, running: [] }
+const NOTHING: ChatProcesses = { news: null, running: [] }
 
 /** What a chat has in the background. */
 export const $chatProcesses = computed(
-  [$runningByChat, $lostByChat, $newsByChat],
-  (running, lost, news) =>
+  [$runningByChat, $newsByChat],
+  (running, news) =>
     (row: SessionInfo): ChatProcesses => {
-      if (running.size + lost.size + news.size === 0) {
+      if (running.size + news.size === 0) {
         return NOTHING
       }
 
       const keys = rowKeys(row)
 
       return {
-        lost: keys.flatMap(key => lost.get(key) ?? []),
         news: keys.map(key => news.get(key)).find(Boolean) ?? null,
         running: keys.flatMap(key => running.get(key) ?? [])
       }
@@ -298,30 +272,4 @@ export async function askProcesses<T>({ owner }: ProcessSource, method: string, 
   }
 
   return requestForSessionProfile<T>(owner, ambientRequestFor(gateway), method, params, CALL_MS)
-}
-
-/** Whether it was changed; the next read shows it. */
-export async function updateProcess(
-  { process_id, session_id, source }: RunningProcess,
-  change: { keep_running?: boolean; kind?: 'job' | 'service' }
-): Promise<boolean> {
-  try {
-    await askProcesses<ProcessUpdateResult>(source, 'process.update', { process_id, session_id, ...change })
-
-    return true
-  } catch {
-    return false
-  } finally {
-    askForRosterRead()
-  }
-}
-
-export async function endProcess({ process_id, session_id, source }: RunningProcess): Promise<boolean> {
-  try {
-    return (await askProcesses<ProcessEndResult>(source, 'process.end', { process_id, session_id })).stopped
-  } catch {
-    return false
-  } finally {
-    askForRosterRead()
-  }
 }

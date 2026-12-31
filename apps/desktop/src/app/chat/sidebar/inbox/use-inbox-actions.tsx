@@ -16,10 +16,10 @@ import { sessionRowKey } from '../simplified-session-identity'
 import type { useAgentSidebar } from '../use-agent-sidebar'
 import { agentKey, sessionAgentKey } from '../use-simplified-agents'
 
-import { ProcessItems, serverLines } from './chat-processes'
-import { CardCells, CardLine, type CardNames, spokenBackground, spokenNames } from './inbox-card'
+import { CardCells, CardLine, type CardNames, spokenNames } from './inbox-card'
 import { useInboxCopy } from './inbox-copy'
 import { focusPast } from './inbox-focus'
+import { processLines, spokenProcesses } from './process-mark'
 import { useRunningCopy } from './running-copy'
 import { settleAndTell } from './settle-notice'
 import { settleServers } from './settle-servers'
@@ -121,28 +121,21 @@ export function useInboxActions(
     }
   })
 
-  const menuOf = (row: SessionInfo, kind: null | PickKind): SessionMenuLead | undefined => {
-    const batch = kind !== null && selection.chats.length > 1 && selection.has(row)
+  const menuOf = (row: SessionInfo, kind: PickKind): SessionMenuLead | undefined => {
+    const batch = selection.chats.length > 1 && selection.has(row)
     const chats = batch ? selection.chats : [row]
-    const ready = kind ? chats.filter(canMove) : []
-    const processes = processesOf(row)
-    const hasProcesses = !batch && processes.running.length + processes.lost.length > 0
+    const ready = chats.filter(canMove)
 
-    return batch || ready.length > 0 || hasProcesses
+    return batch || ready.length > 0
       ? {
           items: kit => (
-            <>
-              {kind && (batch || ready.length > 0) && (
-                <MoveItems
-                  chats={chats}
-                  kind={kind}
-                  kit={kit}
-                  onAct={moving => void act(moving, kind === 'open')}
-                  ready={ready}
-                />
-              )}
-              {hasProcesses && <ProcessItems kit={kit} processes={processes} row={row} />}
-            </>
+            <MoveItems
+              chats={chats}
+              kind={kind}
+              kit={kit}
+              onAct={moving => void act(moving, kind === 'open')}
+              ready={ready}
+            />
           ),
           only: batch
         }
@@ -158,8 +151,7 @@ export function useInboxActions(
 
       const background = {
         failed: processes.news?.failed ? running.jobFailed : undefined,
-        servers: serverLines(processes, Boolean(row.settled_at), running),
-        trouble: processes.lost.length > 0
+        processes: processLines(processes.running, Boolean(row.settled_at), running)
       }
 
       return {
@@ -176,9 +168,9 @@ export function useInboxActions(
             />
           ),
           mark: <CardCells row={row} />,
-          spoken: [...(pinned ? [t.sidebar.pinned] : []), ...spokenNames(names), ...spokenBackground(background)]
+          spoken: [...(pinned ? [t.sidebar.pinned] : []), ...spokenNames(names), ...(background.failed ? [background.failed] : []), ...spokenProcesses(background.processes, running)]
         },
-        menu: menuOf(row, kind),
+        menu: kind ? menuOf(row, kind) : undefined,
         onClick: event => selection.onRowClick(event, row),
         picked: selection.picking && kind ? selection.has(row) : undefined
       }

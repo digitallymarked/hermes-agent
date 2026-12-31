@@ -422,7 +422,7 @@ class SettleRun:
 
     def _keep(self, owned: Iterable, reason: str, project: Optional[_Project] = None) -> None:
         self.result.kept += [
-            self._report(p, c, reason="keep_running" if p.keep_running else reason,
+            self._report(p, c, reason=reason,
                          project_name=project.name if project else "", open_chats=project.open_chats if project else 0)
             for p, c in owned if p.id not in self._done and p.kind == SERVICE]
 
@@ -430,9 +430,6 @@ class SettleRun:
         from terminal_backends.process_registry import process_registry
         for process, chat in owned:
             if process.id in self._done or process.exited or process.kind != SERVICE:
-                continue
-            if process.keep_running:
-                self._keep([(process, chat)], "keep_running")
                 continue
             outcome = process_registry.kill_process(process.id, source="chat.settled")
             if outcome.get("status") in {"killed", "already_exited"} and "scope_stop_failed" not in outcome:

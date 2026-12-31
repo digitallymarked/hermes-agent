@@ -22,13 +22,8 @@ import type { RunningCopy } from './running-copy'
 
 const NOTICE = 'inbox-servers'
 
-/** What the last settle did to servers, for a screen reader: on screen, the chats' own marks show it. */
+/** What the last settle did to servers, for a screen reader: on screen, the chats' own counts show it. */
 export const $serversSaid = atom('')
-
-/** Something about a server did not work: it stays on screen, with a way to try again. */
-export function tellServerTrouble(message: string, retry: () => void): void {
-  notify({ action: { label: translateNow('common.retry'), onClick: retry }, id: NOTICE, kind: 'warning', message })
-}
 
 interface SettleReport extends Required<ProcessSettleResult> {
   /** The gateway did not answer: nothing is known to have stopped. */
@@ -125,9 +120,14 @@ export async function settleServers(rows: readonly SessionInfo[], copy: RunningC
 
   $serversSaid.set(message)
 
-  // Left up by the project or by the user is as it should be; anything else is for the user to know.
+  // Left up for its project is as it should be; anything else stays on screen, with a way to try again.
   if (report.failed.length > 0 || report.unanswered || report.kept.some(({ reason }) => reason === 'unconfirmed')) {
-    tellServerTrouble(message, () => void settleServers(rows, copy))
+    notify({
+      action: { label: translateNow('common.retry'), onClick: () => void settleServers(rows, copy) },
+      id: NOTICE,
+      kind: 'warning',
+      message
+    })
   } else {
     dismissNotification(NOTICE)
   }
