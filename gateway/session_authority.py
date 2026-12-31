@@ -1093,12 +1093,11 @@ class SessionAuthority:
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_ingress_media import admit_attachments, capture_lease, release_refused_capture
-        from gateway.session_finite import admit_finite
+        from gateway.session_finite import admit_run
         from gateway.session_surface import admit_surface
         from gateway.session_display import admit_display
         from gateway.session_cli_turn import admit_cli_turn
-        from agent.turn_launch import admit_launch
-        finite = {**admit_finite(request.payload), **admit_launch(request.payload)}
+        finite = admit_run(request.payload)
         store = authority_persistence(self)
         def replayed():
             # The exact durable identity (authenticated principal + target + request id); the

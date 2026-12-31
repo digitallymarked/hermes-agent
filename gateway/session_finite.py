@@ -130,6 +130,12 @@ def admit_finite(params, *, submitter=None):
             **({'hermes_launched': True} if params.get('hermes_launched') else {})}
 
 
+def admit_run(params):
+    """The committed facts of a finite run: its flags, and which chat's turn launched it (``agent.turn_launch``)."""
+    from agent.turn_launch import admit_launch
+    return {**admit_finite(params), **admit_launch(params)}
+
+
 def _may_run_unattended(connection, ref):
     """``hermes -z`` parity: main auto-approved only inside the one-shot's own process. Over the wire that
     is the private local bootstrap ticket (no dashboard / remote identity), the session's creator (no

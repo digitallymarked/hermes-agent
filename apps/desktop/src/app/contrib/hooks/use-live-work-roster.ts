@@ -74,6 +74,10 @@ interface RosterSource {
   rowless?: boolean
 }
 
+/** How often a source without an open socket is read again; one with rows and no work is not. */
+const closedCadence = (source: RosterSource, busy: boolean, busyMs: number, idleMs: number): number =>
+  busy ? busyMs : source.rowless ? idleMs : Infinity
+
 const routeOf = (owner: SessionOwnerScope) =>
   isSessionOwnerRoute(owner)
     ? gatewayRouteState(owner.connectionId, owner.profile)
@@ -316,8 +320,7 @@ export function useLiveWorkRoster() {
         const warm =
           hydrate ||
           last === undefined ||
-          (source.rowless === true && now - last >= idleCadenceMs) ||
-          (source.open ? now - last >= openCadenceMs : busy && now - last >= coldBusyCadenceMs)
+          now - last >= (source.open ? openCadenceMs : closedCadence(source, busy, coldBusyCadenceMs, idleCadenceMs))
 
         if (due && warm) {
           void readSource(key, source, ambient)
