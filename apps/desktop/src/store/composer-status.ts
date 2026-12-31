@@ -699,6 +699,14 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
     holdForFollowUp(sid)
   }
 
+  // The chat's row counts what runs from the roster: one that came or went is there with the next read, so read now.
+  const live = (items: Iterable<ComposerStatusItem>) =>
+    [...items].flatMap(({ id, kind, state }) => (kind !== undefined && state === 'running' ? [id] : [])).sort().join()
+
+  if (live(prev) !== live(fresh.values())) {
+    askForRosterRead()
+  }
+
   const kept = prev.flatMap(old => {
     const next = fresh.get(old.id)
     fresh.delete(old.id)

@@ -14,6 +14,7 @@ import {
   stopBackgroundProcess
 } from './composer-status'
 import { $gateway } from './gateway'
+import { $rosterReadAsked } from './live-work-roster'
 import { markSessionGone } from './runtime-gone'
 import { $sessions } from './session'
 import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
@@ -52,6 +53,23 @@ describe('reconcileBackgroundProcesses', () => {
   afterEach(() => {
     vi.clearAllTimers()
     vi.useRealTimers()
+  })
+
+  it('asks for the roster when what runs changes, and not for output or a gateway without kinds', () => {
+    const asks = (procs: Parameters<typeof reconcileBackgroundProcesses>[1]) => {
+      const before = $rosterReadAsked.get()
+      reconcileBackgroundProcesses(SID, procs)
+
+      return $rosterReadAsked.get() - before
+    }
+
+    const server = { ...running('site'), kind: 'service' }
+    expect(asks([server])).toBe(1)
+    expect(asks([{ ...server, output_tail: 'GET /' } as never])).toBe(0)
+    expect(asks([server, { ...running('b'), kind: 'service' }])).toBe(1)
+    expect(asks([server])).toBe(1)
+    expect(asks([{ ...exited('site'), kind: 'service' }])).toBe(1)
+    expect(asks([running('plain')])).toBe(0)
   })
 
   it('carries the completion transition across a resume exactly once', () => {
