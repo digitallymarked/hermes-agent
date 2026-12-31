@@ -319,6 +319,12 @@
   flex-direction: column;
 }
 
+/* As wide as the other items' icons. */
+.portal-inbox-menu-server {
+  flex: none;
+  margin-inline: 0.125rem;
+}
+
 .portal-inbox-menu-name {
   max-width: 14rem;
   overflow: hidden;

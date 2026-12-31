@@ -160,7 +160,7 @@ function ProcessMenu({ kit, process, row }: { kit: MenuKit; process: RunningProc
   return (
     <kit.Sub>
       <kit.SubTrigger data-process={process.process_id}>
-        <span aria-hidden className="portal-inbox-robot portal-inbox-server" style={{ maskImage: `url("${server}")` }} />
+        <span aria-hidden className="portal-inbox-robot portal-inbox-menu-server" style={{ maskImage: `url("${server}")` }} />
         <span className="portal-inbox-menu-name">{nameOf(process)}</span>
       </kit.SubTrigger>
       <kit.SubContent>
