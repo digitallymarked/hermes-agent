@@ -431,6 +431,8 @@ class SettleRun:
         for process, chat in owned:
             if process.id in self._done or process.exited or process.kind != SERVICE:
                 continue
+            # First, not with the kill: its end can be told before the kill returns, and would wake the settled chat.
+            process_registry.mute_notices(process)
             outcome = process_registry.kill_process(process.id, source="chat.settled")
             if outcome.get("status") in {"killed", "already_exited"} and "scope_stop_failed" not in outcome:
                 self.result.stopped.append(self._report(process, chat))

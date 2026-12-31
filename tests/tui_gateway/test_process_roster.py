@@ -296,6 +296,21 @@ def test_what_a_settled_chat_leaves_up_no_longer_calls_it(host):
     assert host.registry.completion_queue.empty()
 
 
+def test_a_server_that_was_to_tell_of_its_end_does_not_wake_the_settled_chat(host, monkeypatch):
+    host.chat("chat")
+    server = host.start("chat")
+    server.notify_on_complete = True
+    kill, quiet = host.registry.kill_process, []
+
+    def killed(process_id, **more):
+        # From here on the reader thread can see the exit at any moment, ahead of the kill's own bookkeeping.
+        quiet.append(host.registry.is_completion_consumed(process_id) and not server.notify_on_complete)
+        return kill(process_id, **more)
+    monkeypatch.setattr(host.registry, "kill_process", killed)
+    assert [p["process_id"] for p in host.settle("chat")["stopped"]] == [server.id]
+    assert quiet == [True] and host.registry.completion_queue.empty()
+
+
 @pytest.mark.parametrize("change", ["message", "reopened"])
 def test_a_chat_that_moved_on_keeps_its_server(host, change):
     host.chat("chat")
