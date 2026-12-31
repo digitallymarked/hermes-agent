@@ -89,15 +89,14 @@ function RunningRow({ onOpenChat, process, row }: RowProps) {
 
   const items = (kit: MenuKit) => (
     <>
-      {address && renderActionItem(kit, { icon: 'link-external', label: copy.open, onSelect: () => openExternalLink(address) })}
+      {address && renderActionItem(kit, { label: copy.open, onSelect: () => openExternalLink(address) })}
       {kind === 'service' &&
         renderActionItem(kit, {
-          icon: keep_running ? 'pinned' : 'pin',
           label: keep_running ? copy.unkeep : copy.keep,
           onSelect: change({ keep_running: !keep_running })
         })}
-      {kind !== 'service' && renderActionItem(kit, { icon: 'server', label: copy.asService, onSelect: change({ kind: 'service' }) })}
-      {kind !== 'job' && renderActionItem(kit, { icon: 'tools', label: copy.asJob, onSelect: change({ kind: 'job' }) })}
+      {kind !== 'service' && renderActionItem(kit, { label: copy.asService, onSelect: change({ kind: 'service' }) })}
+      {kind !== 'job' && renderActionItem(kit, { label: copy.asJob, onSelect: change({ kind: 'job' }) })}
     </>
   )
 

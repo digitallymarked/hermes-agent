@@ -136,7 +136,7 @@
 
 .portal-running-notice[data-trouble],
 .portal-inbox-failed {
-  color: var(--destructive);
+  color: var(--ui-red);
 }
 
 /* ── Settle keeps the row's end, and the menu stands before it ── */

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import time
 from contextlib import suppress
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from agent.redaction.cut import clean_cut
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.process_kind import DECLARABLE_KINDS, JOB, SERVICE, explicit_address
 from terminal_backends.process_registry_results import raw_output_tail, result_path, save_completed_result, secret_hider
 from utils.text import strip_ansi
@@ -15,6 +16,12 @@ _READY_LINE_CARRY = 4096
 
 
 class ProcessKindMixin:
+    if TYPE_CHECKING:  # ``ProcessRegistry``'s
+        _completion_consumed: set[str]
+
+        def get(self, session_id: str) -> Any: ...
+        def _write_checkpoint(self, extra_entries: Optional[list[dict[str, Any]]] = None) -> Any: ...
+
     def _note_ready(self, session: Any, new_text: str) -> None:
         """Turn a job into a service on the line that holds its ready pattern. Chunks split lines, so the unfinished
         last line is carried over to the next one."""
@@ -71,9 +78,8 @@ class ProcessKindMixin:
     def _persist_change(self, session: Any) -> None:
         """In each home whose checkpoint may name this process: recovery takes the first record it meets, launch
         profile first, and the file written at the spawn is the owning profile's."""
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         for home in {None, session.profile_home or None}:
-            token = set_hermes_home_override(home)
+            token = set_hermes_home_override(home)  # health: allow HX016 -- picks the checkpoint file, runs nothing else
             try:
                 self._write_checkpoint()
             finally:

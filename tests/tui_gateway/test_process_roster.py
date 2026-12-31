@@ -308,9 +308,8 @@ def test_a_job_with_a_turn_to_come_keeps_the_chat_working(host):
     assert host.counts("chat")["follow_ups"] == 1 and host.finished() == {}
 
     host.registry.completion_queue.get_nowait()  # handed over: its turn has not begun yet
-    job.follow_up_at = time.time()
+    job.follow_up_at = time.time() - 0.05
     assert host.counts("chat")["follow_ups"] == 1
-    time.sleep(0.02)
     seed_messages(host.stores["default"], "chat", {"role": "assistant", "content": "It is done."})
     assert host.counts("chat") is None and host.finished() == {}
 

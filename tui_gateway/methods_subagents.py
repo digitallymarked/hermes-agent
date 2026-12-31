@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     # Installed by bind_module against the owning server namespace.
     _session_home_scope: Callable[..., AbstractContextManager]
     _profile_home: Callable[[str | None], Path | None]
+    _profile_db: Callable[[dict], AbstractContextManager]
+    _hermes_home: Path
     _ok: Callable[..., dict]
     _err: Callable[..., dict]
     _current_session_steer_authority: Callable[[str], tuple[object | None, dict | None]]
@@ -237,7 +239,7 @@ def _roster(rid, params):
                 row["background"] += 1
                 row[_KIND_COUNTS[process.kind]] += 1
         for process, chat in over:
-            if follow_up_pending(process, chat):
+            if chat is not None and follow_up_pending(process, chat):
                 counts.setdefault(chat.session_id, _new_row())["follow_ups"] += 1
     for row in counts.values():
         row["tasks"].sort(key=lambda t: (t["started_at"] is None, t["started_at"], t["subagent_id"]))

@@ -215,7 +215,7 @@ def continued_result(receipt, session, task_id, session_key) -> bool:
 def ended_with_kind(home: Path) -> list:
     """The receipts of *home*'s profile that name a kind, as finished sessions without their output. Whose chat each one
     is stays the caller's to prove."""
-    from terminal_backends.process_registry import ProcessSession
+    from terminal_backends.process_registry import ProcessSession  # health: allow PLC0415 -- the registry imports this module
     ended = []
     for path in _result_paths(home / "logs" / "process-results"):
         try:

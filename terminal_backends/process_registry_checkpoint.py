@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
 from gateway.systemd_scope import _stop_systemd_unit
@@ -16,6 +16,10 @@ class ProcessCheckpointMixin:
     def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
         """Subclass supplies the live PID decision. See ProcessRegistry."""
         raise NotImplementedError
+
+    if TYPE_CHECKING:  # ``ProcessKindMixin``'s
+        @staticmethod
+        def _record_lost(session: Any) -> None: ...
 
     # ----- Checkpoint (crash recovery) -----
 
@@ -86,7 +90,8 @@ class ProcessCheckpointMixin:
     @staticmethod
     def _entry_fields(entry: dict[str, Any]) -> dict[str, Any]:
         """``ProcessSession`` fields of a checkpoint entry; one an older version wrote has the defaults for the rest."""
-        from terminal_backends.process_registry import _CHECKPOINT_DEFAULTS, _CHECKPOINT_FIELDS
+        from terminal_backends.process_registry import (  # health: allow PLC0415 -- the registry imports this module
+            _CHECKPOINT_DEFAULTS, _CHECKPOINT_FIELDS)
         fields = {f: entry.get(f, _CHECKPOINT_DEFAULTS[f]) for f in _CHECKPOINT_FIELDS}
         fields.update(
             command=entry.get("command", "unknown"),
