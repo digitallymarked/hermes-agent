@@ -2,9 +2,11 @@
 chat (``methods_subagents``).
 
 A process belongs to the conversation whose stored id it was spawned under. One spawned by a subagent belongs to the
-chat that delegated: the parent links of the delegate rows lead there. Anything else is not guessed: a process whose
-conversation is gone is listed without one, for the profile that started it, and a process of another profile is never
-named. Only processes this host tracks are known here; the machine is not searched for others.
+chat that delegated: the parent links of the delegate rows lead there. One a separate ``hermes chat -q`` run started
+belongs to the chat whose turn launched that run, also across profiles, by the link the gateway signed and recorded
+(``agent.turn_launch``): that chat's profile then sees that process and nothing else of the other. Anything else is not
+guessed: a process whose conversation is gone is listed without one, for the profile that started it, and any other
+process of another profile is never named. Only processes this host tracks are known here; the machine is not searched.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -26,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 # After its exit notice was handed over, how long a chat counts as working before its turn has begun.
 FOLLOW_UP_START_S = 20.0
+# Runs nobody can settle: no client lists them among the chats, so none of them keeps a project open.
+_NO_CHAT_SOURCES = ("cron", "kanban", "oneshot", "subagent", "tool")
 _MEMORY_TTL_S = 5.0
 
 
@@ -41,6 +45,8 @@ class Chat:
     delegated: bool
     last_active: float
     turn_started_at: Optional[float]
+    #: The process was started by a separate ``hermes chat -q`` run a turn of this chat launched: that run's profile.
+    helper: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +75,9 @@ class ChatLookup:
     def __init__(self, stores: Stores, profile: Optional[str], db: Any) -> None:
         self.db, self._stored_owner = db, stores.stored_owner
         self._namespaces, self._home = stores.namespaces(profile), Path(stores.home(profile))
+        self._stores = stores
         self._chats: dict[str, Optional[Chat]] = {}
+        self._elsewhere: dict[tuple[str, str], bool] = {}
 
     def chat(self, session_id: str) -> Optional[Chat]:
         if session_id not in self._chats:
@@ -97,12 +105,35 @@ class ChatLookup:
             last_active=float(self.db.sessions.last_active(tip.session_id) or 0), turn_started_at=tip.turn_started_at)
 
     def of(self, process: Any) -> tuple[bool, Optional[Chat]]:
-        """``(this profile's, its chat)``."""
+        """``(this profile's, its chat)``. What a finite run started belongs to the chat whose turn launched the run,
+        for that chat's profile alone; to the run's own conversation when nothing launched it, or that chat is gone."""
+        if process.launched_from_id:
+            if _same_home(process.launched_from_home, self._home):
+                launching = self.chat(process.launched_from_id)
+                if launching is not None:
+                    return True, replace(launching, helper=_profile_name(process.profile_home))
+            elif self._launched_elsewhere(process.launched_from_id, process.launched_from_home):
+                return False, None
         owner = self._stored_owner(self.db, (process.parent_session_id or "", process.session_key or ""), self._namespaces)
         chat = self.chat(owner) if owner else None
         if chat is not None:
             return True, chat
         return bool(process.profile_home) and _same_home(process.profile_home, self._home), None
+
+    def _launched_elsewhere(self, session_id: str, home: str) -> bool:
+        """Whether another profile lists the process, under the chat its launch link names. Unless that is certain it is
+        listed here: twice is better than nowhere."""
+        if (session_id, home) not in self._elsewhere:
+            found = False
+            try:
+                profile = _profile_name(home)
+                if profile:
+                    with self._stores.open(profile) as db:
+                        found = db is not None and ChatLookup(self._stores, profile, db).chat(session_id) is not None
+            except Exception:
+                logger.debug("The launching chat's profile could not be read", exc_info=True)
+            self._elsewhere[session_id, home] = found
+        return self._elsewhere[session_id, home]
 
     def mine(self, processes: Iterable[Any]) -> list[tuple[Any, Optional[Chat]]]:
         return [(process, chat) for process in processes for ours, chat in (self.of(process),) if ours]
@@ -161,9 +192,13 @@ def process_row(process: Any, chat: Optional[Chat], project_name: str) -> dict:
     return {
         "process_id": process.id, "session_id": chat.session_id if chat else None,
         "session_title": chat.title if chat else "", "from_subagent": bool(chat and chat.delegated),
+        "helper": chat.helper or None if chat else None,
         "project_id": chat.project_id or None if chat else None, "project_name": project_name,
+        "label": redact_sensitive_text(process.label),
         "command": redact_sensitive_text(process.command, code_file=True)[:400], "kind": process.kind,
-        "keep_running": process.keep_running, "address": process.address or None, "started_at": process.started_at,
+        # A job that is to serve is not up yet.
+        "address": redact_sensitive_text(process.address) or None if process.kind != JOB else None,
+        "keep_running": process.keep_running, "started_at": process.started_at,
         "memory_bytes": tree_memory(process.pid) if process.pid_scope == "host" else None,
     }
 
@@ -179,9 +214,13 @@ def project_names(profile: Optional[str], home: Path, ids: Iterable[str]) -> dic
     return {project_id: project.name for project_id, project in found.items() if project is not None}
 
 
-def _agent_name(profile: Optional[str], home: Path) -> str:
+def _profile_name(home: str | Path) -> str:
     from hermes_constants import profile_name_for_home
-    return profile or profile_name_for_home(str(home)) or "default"
+    return profile_name_for_home(str(home)) or ""
+
+
+def _agent_name(profile: Optional[str], home: Path) -> str:
+    return profile or _profile_name(home) or "default"
 
 
 # ── what ended ───────────────────────────────────────────────────────────────
@@ -192,6 +231,8 @@ def follow_up_pending(process: Any, chat: Optional[Chat]) -> bool:
     from terminal_backends.process_registry import process_registry
     if chat is None or not process.exited or process._retained_result or not process.notify_on_complete:
         return False
+    if chat.helper:
+        return False  # its notices go to the run's own conversation
     if chat.delegated and not process.handoff_note:
         return False  # a subagent's notices never reach the chat
     if process.follow_up_at:
@@ -227,7 +268,11 @@ def finished_row(process: Any, chat: Optional[Chat]) -> Optional[dict]:
     if chat is None or stopped_on_purpose(process) or (chat.delegated and not process.handoff_note):
         return None
     base = {"process_id": process.id, "session_id": chat.session_id, "command": process.command[:200],
-            "exit_code": process.exit_code, "announce": False, "failed": False, "event_id": process.id}
+            "label": process.label, "exit_code": process.exit_code, "announce": False, "failed": False, "event_id": process.id}
+    if chat.helper and process.kind == JOB and not process.persist_on_release:
+        return None  # the run's own step: it ended with the run, whose result the chat gets
+    if chat.helper and process.kind == SERVICE and not process.exited:
+        return None  # nor is it news that a server of the run came up
     if process.kind == SERVICE:
         if process.exited and process.keep_running and process.exited_at:
             return {**base, "kind": SERVICE, "ended_at": process.exited_at, "reason": _reason(process)}
@@ -352,7 +397,8 @@ class SettleRun:
                 if db is None:
                     raise RuntimeError("a session store of the project is unavailable")
                 rows = db.sessions.list_sessions(
-                    SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1), SessionWindow(limit=None),
+                    SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, exclude_sources=_NO_CHAT_SOURCES),
+                    SessionWindow(limit=None),
                     compact_rows=True, include_preview=False)
                 for entry in rows:
                     session = entry.session

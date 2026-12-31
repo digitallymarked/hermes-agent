@@ -160,6 +160,106 @@ def test_stopping_and_changing_a_process_needs_its_own_chat(host):
     assert host.finished() == {}, "a stop the user asked for is no news"
 
 
+# ── a separate run a chat launched ───────────────────────────────────────────
+
+
+@pytest.fixture()
+def run(host):
+    """``coach``'s own ``hermes chat -q`` session, and what it starts when *launcher*'s turn launched it."""
+    host.chat("run", profile="coach", source="tool", title="Private words of coach")
+
+    def start(launcher=None, declared=SERVICE, command="exec sleep 60", home="default", **fields):
+        process = host.start("run", declared, command, profile="coach")
+        if launcher:
+            process.launched_from_id, process.launched_from_home = launcher, str(host.homes[home])
+        for name, value in fields.items():
+            setattr(process, name, value)
+        return process
+    return start
+
+
+def test_a_launched_runs_server_is_the_launching_chats_alone(host, run):
+    host.chat("chat")
+    linked, own = run("chat"), run()
+    (row,) = host.call("subagent.roster")["processes"]
+    assert (row["process_id"], row["session_id"], row["session_title"], row["helper"]) == (linked.id, "chat", "Chat", "coach")
+    assert host.counts("chat")["services"] == 1
+    assert "Private words" not in str(host.call("subagent.roster")), "nothing else of the other profile"
+
+    (row,) = host.call("subagent.roster", profile="coach")["processes"]
+    assert (row["process_id"], row["session_id"], row["helper"]) == (own.id, "run", None)
+
+    for verb, more in (("process.end", {}), ("process.update", {"keep_running": True})):
+        assert host.call(verb, process_id=own.id, session_id="chat", **more)["code"] == 4044
+        assert host.call(verb, process_id=own.id, session_id="run", **more)["code"] == 4044
+        assert host.call(verb, process_id=linked.id, session_id="run", profile="coach", **more)["code"] == 4044
+    assert host.call("process.update", process_id=linked.id, session_id="chat", keep_running=True)["keep_running"] is True
+
+
+def test_settling_the_launching_chat_stops_the_runs_server_and_no_unlinked_one(host, run):
+    host.chat("chat")
+    linked, own, kept, stale = run("chat"), run(), run("chat", keep_running=True), run("gone")
+    result = host.settle("chat")
+    assert [p["process_id"] for p in result["stopped"]] == [linked.id]
+    assert [p["process_id"] for p in result["kept"]] == [kept.id]
+    assert not own.exited and not stale.exited
+    listed = {p["process_id"]: p["session_id"] for p in host.call("subagent.roster", profile="coach")["processes"]}
+    assert listed == {own.id: "run", stale.id: "run"}, "a link that leads nowhere leaves it with its own run"
+
+
+def test_a_launched_runs_server_follows_the_launching_chats_project(host, run):
+    bakery = project("Bakery")
+    host.chat("menu", bakery), host.chat("photos", bakery)
+    host.chat("worker", bakery, source="tool")  # a run is no chat anybody could settle
+    process = run("menu")
+    assert [(p["reason"], p["open_chats"]) for p in host.settle("menu")["kept"]] == [("project", 1)]
+    last = host.settle("photos", settled=[host.mark("menu"), host.mark("photos")])
+    assert [p["process_id"] for p in last["stopped"]] == [process.id]
+
+
+def test_a_launch_link_follows_subagents_and_compression(host, run):
+    host.chat("chat")
+    host.chat("helper", source="subagent", parent_session_id="chat", lineage_kind=SessionLineageKind.DELEGATE)
+    host.stores["default"].sessions.end("chat", "compression")
+    host.chat("chat-2", parent_session_id="chat")
+    processes = {run("helper").id, run("chat").id}
+    rows = host.call("subagent.roster")["processes"]
+    assert {r["process_id"] for r in rows} == processes and {r["session_id"] for r in rows} == {"chat-2"}
+
+
+def test_a_launched_runs_own_steps_are_no_news_but_a_job_it_leaves_is(host, run):
+    host.chat("chat")
+    step, left = run("chat", JOB, "exit 3"), run("chat", JOB, "exit 3", persist_on_release=True)
+    ended(step), ended(left)
+    assert set(host.finished()) == {left.id} and host.finished()[left.id]["failed"]
+    assert host.finished(profile="coach") == {}
+
+
+def test_a_kept_server_of_a_run_is_said_to_be_gone_after_a_restart(host, run, monkeypatch):
+    from terminal_backends import process_registry as registry_module
+    host.chat("chat")
+    kept = run("chat", keep_running=True, label="Shop preview")
+    host.registry.kill_all(source="agent_close")
+    host.registry.kill_all(kept.owner_task_id)
+    assert not kept.exited, "the end of an agent is no reason to stop what the user keeps"
+    host.registry.kill_all(source="gateway_shutdown")
+    monkeypatch.setattr(registry_module, "process_registry", registry_module.ProcessRegistry())
+    (row,) = host.finished().values()
+    assert (row["reason"], row["label"]) == ("gateway_stopped", "Shop preview")
+    assert host.finished(profile="coach") == {}
+
+
+def test_a_row_names_the_process_and_where_it_answers(host):
+    host.chat("chat")
+    named = Declared("service", label="Shop\n preview\u202e", address="http://localhost:4000/")
+    host.start("chat", named)
+    building = host.start("chat", Declared("job", "Local:", address="http://localhost:4001"))
+    rows = {r["process_id"]: r for r in host.call("subagent.roster")["processes"]}
+    assert rows.pop(building.id)["address"] is None, "not up yet"
+    (row,) = rows.values()
+    assert (row["label"], row["address"]) == ("Shop preview", "http://localhost:4000/")
+
+
 # ── settling ─────────────────────────────────────────────────────────────────
 
 

@@ -782,12 +782,16 @@ class RosterProcess(Result):
     session_id: str | None
     session_title: str
     from_subagent: bool
+    #: The profile whose separate ``hermes chat -q`` run started it, when a turn of this chat launched that run.
+    helper: str | None = None
     project_id: str | None
     project_name: str
     command: str
     kind: ProcessKind
     keep_running: bool
-    #: The URL its launcher or its own ready line named; never probed.
+    #: Its launcher's few words for the user, "" without any.
+    label: str = ""
+    #: The http(s) URL or ``host:port`` its launcher or its own ready line named; never probed.
     address: str | None
     started_at: float
     #: Resident memory of its whole process tree; null when this host cannot read it.
@@ -807,6 +811,8 @@ class RosterFinished(Result):
     event_id: str
     process_id: str
     session_id: str
+    #: Its launcher's words for it, "" without any.
+    label: str = ""
     command: str
     kind: DeclaredProcessKind
     ended_at: float

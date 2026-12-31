@@ -42,6 +42,14 @@ def terminal_schema(description: str, foreground_max: int) -> dict:
                     "enum": ["job", "service"],
                     "description": "With background=true, always say which. job: ends by itself (build, tests, download); the chat shows as working until it does. service: stays up until stopped (dev server, watcher, tunnel, database); it may be stopped once the user is done with the chat. Independent of notify.",
                 },
+                "label": {
+                    "type": "string",
+                    "description": "With background=true: 2-5 words that tell the user what this is ('Shop preview', 'Client tunnel'). They see it in their list of running processes instead of the command.",
+                },
+                "address": {
+                    "type": "string",
+                    "description": "Where a service will answer, when you know it: its URL ('http://localhost:3000') or host:port. Shown to the user as a link.",
+                },
                 "ready": {
                     "type": "string",
                     "description": "With kind=job, for one command that builds and then serves: text of the output line that means it is up (e.g. 'Local:'). From that line on it is a service; ending before it is a failure.",

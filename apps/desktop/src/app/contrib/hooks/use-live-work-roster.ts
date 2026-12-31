@@ -23,7 +23,8 @@ import {
 } from '@/store/live-work-roster'
 import { $portalProjectSessions } from '@/store/portal-projects'
 import { $onBattery, batteryPollInterval } from '@/store/power'
-import { clearProcessReads, setProcessRead } from '@/store/running-processes'
+import { $profiles, normalizeProfileKey } from '@/store/profile'
+import { clearProcessReads, processSources, setProcessRead } from '@/store/running-processes'
 import {
   $cronSessions,
   $gatewayState,
@@ -69,6 +70,8 @@ interface RosterSource {
   covers: string[]
   open: boolean
   owner: SessionOwnerScope
+  /** No row leads to it, so nothing but a slow sweep would notice what it runs. */
+  rowless?: boolean
 }
 
 const routeOf = (owner: SessionOwnerScope) =>
@@ -156,6 +159,18 @@ function rosterSources(): Map<string, RosterSource> {
   for (const entry of Object.values($portalProjectSessions.get())) {
     for (const row of entry.sessions ?? []) {
       addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
+    }
+  }
+
+  // A run that is no chat (`hermes -p <agent> chat -q`) gives its agent no row here, so an agent whose servers would
+  // be listed nowhere is asked too. Only a gateway that tells of processes is worth the extra sockets.
+  if (processSources().length > 0) {
+    for (const { name } of $profiles.get()) {
+      const route = gatewayRouteState(null, name)
+
+      if (!sources.has(route.key) && normalizeProfileKey(name) !== activeGatewayProfileKey()) {
+        sources.set(route.key, { covers: [], open: route.open, owner: name, rowless: true })
+      }
     }
   }
 
@@ -301,6 +316,7 @@ export function useLiveWorkRoster() {
         const warm =
           hydrate ||
           last === undefined ||
+          (source.rowless === true && now - last >= idleCadenceMs) ||
           (source.open ? now - last >= openCadenceMs : busy && now - last >= coldBusyCadenceMs)
 
         if (due && warm) {

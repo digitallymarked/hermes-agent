@@ -13536,6 +13536,18 @@
             "title": "Hermes Launched",
             "type": "boolean"
           },
+          "launched_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Launched From"
+          },
           "surface": {
             "anyOf": [
               {
@@ -42763,6 +42775,11 @@
             "title": "Session Id",
             "type": "string"
           },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
           "command": {
             "title": "Command",
             "type": "string"
@@ -42839,6 +42856,18 @@
             "title": "From Subagent",
             "type": "boolean"
           },
+          "helper": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Helper"
+          },
           "project_id": {
             "anyOf": [
               {
@@ -42864,6 +42893,11 @@
           "keep_running": {
             "title": "Keep Running",
             "type": "boolean"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
           },
           "address": {
             "anyOf": [

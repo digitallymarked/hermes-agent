@@ -4,7 +4,7 @@ terminal(background=true) processes held by the process registry."""
 import json
 
 from terminal_backends.process_registry import _not_found, _redact_process_result, process_registry
-from terminal_backends.process_kind import DECLARABLE_KINDS, explicit_address
+from terminal_backends.process_kind import DECLARABLE_KINDS, clean_address, clean_label
 from terminal_backends.process_registry_wait import process_deadline_floor
 from tools.registry import registry, tool_error
 
@@ -24,8 +24,8 @@ PROCESS_SCHEMA = {
         "handoff (subagents only): transfer a running process you started to your parent agent, which then "
         "receives its completion; `data` = one sentence on its purpose. Subagent-owned processes are otherwise "
         "killed when the subagent finishes and their notifications never reach the parent. "
-        "set_kind: say what a running process is, `data` = 'job' or 'service', optionally followed by the service's URL; "
-        "use it when a job has become a server ('service http://localhost:3000')."
+        "set_kind: say what a running process is, `data` = 'job' or 'service', then optionally its address and a short label; "
+        "use it when a job has become a server ('service http://localhost:3000 Shop preview')."
     ),
     "parameters": {
         "type": "object",
@@ -74,13 +74,16 @@ def _list_processes(task_id) -> dict:
 
 
 def _set_kind(session_id: str, args: dict) -> dict:
-    kind, _, address = str(args.get("data") or "").strip().partition(" ")
+    kind, _, rest = str(args.get("data") or "").strip().partition(" ")
     if kind not in DECLARABLE_KINDS:
-        return {"status": "error", "error": "set_kind needs data='job' or data='service', optionally followed by the service's URL."}
-    session = process_registry.set_kind(session_id, kind, explicit_address(address))
+        return {"status": "error", "error": "set_kind needs data='job' or data='service', then optionally its address and a short label."}
+    first, _, after = rest.strip().partition(" ")
+    address = clean_address(first)
+    session = process_registry.set_kind(session_id, kind, address, clean_label(after if address else rest))
     if session is None:
         return {"status": "error", "error": f"{session_id} is not running."}
-    return {"status": "ok", "session_id": session.id, "kind": session.kind, **({"address": session.address} if session.address else {})}
+    return {"status": "ok", "session_id": session.id, "kind": session.kind,
+            **{name: value for name in ("address", "label") if (value := getattr(session, name))}}
 
 
 # action -> (handler(session_id, args) -> dict, redact output?). Output-bearing

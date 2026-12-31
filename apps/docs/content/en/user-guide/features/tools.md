@@ -282,15 +282,22 @@ wait for it. The kind is independent of `notify` and is never guessed: a launch 
 holds no chat and is never stopped automatically.
 
 ```python
-terminal(command="npm run dev", background=true, kind="service")
+terminal(command="npm run dev", background=true, kind="service", label="Shop preview", address="http://localhost:3000")
 # One command that builds and then serves: a job until an output line contains `ready`, a service from then on.
-terminal(command="npm run build && npm start", background=true, kind="job", ready="Local:")
-process_manage(action="set_kind", session_id="proc_abc123", data="service http://localhost:3000")  # correct it later
+terminal(command="npm run build && npm start", background=true, kind="job", ready="Local:", label="Shop preview")
+process_manage(action="set_kind", session_id="proc_abc123", data="service http://localhost:3000 Shop preview")  # correct it later
 ```
+
+`label` (up to 60 characters) and `address` (an http(s) URL without a login, or `host:port`) are what the user sees in a
+list of running processes. They are shown as declared and never looked up.
 
 A job that ends before its `ready` line has failed, whatever its exit code. A client that lets you settle chats can ask the
 gateway to stop a settled chat's services (`process.settle`). Services marked Keep running stay up, and so do those of a
 project that still has an open chat. No background process survives a gateway restart.
+
+What a separate `hermes -p <profile> chat -q` run leaves running (`persist_on_release=true`) belongs to the chat whose
+terminal command launched that run: it is listed there and stops when that chat is settled. The gateway proves the launch
+with a signed `HERMES_SESSION_LAUNCH` in the command's environment, so a run you start from your own shell is never linked.
 
 ### Repeated waits on a quiet process
 

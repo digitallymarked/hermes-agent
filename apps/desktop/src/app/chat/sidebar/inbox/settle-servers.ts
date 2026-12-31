@@ -6,6 +6,7 @@ import {
   $runningProcesses,
   askProcesses,
   connectionOf,
+  dropProcesses,
   processChatKey,
   processSources,
   sayRunning,
@@ -54,6 +55,7 @@ async function stopSettledServers(rows: readonly SessionInfo[]): Promise<null | 
       report.stopped.push(...(answer.stopped ?? []))
       report.kept.push(...(answer.kept ?? []))
       report.failed.push(...(answer.failed ?? []))
+      dropProcesses(source, (answer.stopped ?? []).map(({ process_id }) => process_id))
     } catch {
       // Only news where there was something to stop.
       report.unanswered ||= $runningProcesses

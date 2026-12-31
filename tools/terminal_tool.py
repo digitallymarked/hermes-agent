@@ -187,7 +187,7 @@ from terminal_backends.environment import EnvironmentConnectionError
 # Tool description for LLM
 TERMINAL_TOOL_DESCRIPTION = """Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output.
 
-Foreground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Declare kind on every background launch. Health-check background servers separately; use process_manage for jobs. Trust the result's "cwd" after a cd."""
+Foreground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Declare kind and label on every background launch, and address for a server. Health-check background servers separately; use process_manage for jobs. Trust the result's "cwd" after a cd."""
 
 # Appended by tools.schemas._rewrite_terminal only when the session has the tools they name: a
 # terminal-only session must not be told to avoid its only file route. Kept last in the description
@@ -1731,6 +1731,8 @@ def terminal_tool(
     persist_on_release: bool = False,
     kind: Optional[str] = None,
     ready: Optional[str] = None,
+    label: str = "",
+    address: str = "",
 ) -> str:
     """Execute *command* in the configured terminal environment; returns a JSON string.
 
@@ -1801,7 +1803,7 @@ def terminal_tool(
                     pty_disabled_reason=_PTY_DISABLED_REASON if pty_disabled else None,
                     completion_output_chars=_completion_output_chars,
                     heartbeat_seconds=heartbeat,
-                    persist_on_release=persist_on_release, declared=declared_launch(kind, ready),
+                    persist_on_release=persist_on_release, declared=declared_launch(kind, ready, label, address),
                     auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
                 )
                 if plan.promoted_from_foreground_timeout is not None:
@@ -1918,6 +1920,8 @@ def _handle_terminal(args, **kw):
         persist_on_release=persist_on_release,
         kind=kind,
         ready=ready,
+        label=str(args.get("label") or ""),
+        address=str(args.get("address") or ""),
     )
 
 

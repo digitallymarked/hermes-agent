@@ -2859,11 +2859,13 @@ export interface RosterProcess {
   session_id: string | null
   session_title: string
   from_subagent: boolean
+  helper?: string | null
   project_id: string | null
   project_name: string
   command: string
   kind: ProcessKind
   keep_running: boolean
+  label?: string
   address: string | null
   started_at: number
   memory_bytes: number | null
@@ -2875,6 +2877,7 @@ export interface RosterFinished {
   event_id: string
   process_id: string
   session_id: string
+  label?: string
   command: string
   kind: DeclaredProcessKind
   ended_at: number
@@ -6243,6 +6246,7 @@ export interface CanonicalSubmitParams {
   finite?: boolean
   unattended?: boolean
   hermes_launched?: boolean
+  launched_from?: string | null
   surface?: string | null
   voice_context?: string | null
   interrupted?: boolean

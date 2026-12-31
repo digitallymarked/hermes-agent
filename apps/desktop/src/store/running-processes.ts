@@ -152,6 +152,24 @@ export function setProcessRead(
   takeNews(read.finished)
 }
 
+/** The gateway stopped these: they leave the list now, not with the next read. */
+export function dropProcesses(source: ProcessSource, ids: readonly string[]): void {
+  const here = chatKey(source, '')
+
+  if (ids.length > 0) {
+    $reads.set(
+      Object.fromEntries(
+        Object.entries($reads.get()).map(([key, read]) => [
+          key,
+          chatKey(read.source, '') === here
+            ? { ...read, processes: read.processes.filter(({ process_id }) => !ids.includes(process_id)) }
+            : read
+        ])
+      )
+    )
+  }
+}
+
 /** The gateways and profiles that tell of processes, each once. */
 export const processSources = (): ProcessSource[] => [
   ...new Map(Object.values($reads.get()).map(({ source }) => [chatKey(source, ''), source] as const)).values()

@@ -6,9 +6,11 @@ import type { HermesGateway } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $backgroundRunningSessionIds, reconcileBackgroundProcesses, resetSessionBackground } from '@/store/composer-status'
 import { $gateway } from '@/store/gateway'
+import { $profiles } from '@/store/profile'
 import { $runningProcesses } from '@/store/running-processes'
 import { $gatewayState, $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { $sessionDotStateById } from '@/store/session-dot-state'
+import * as router from '@/store/session-request-router'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -98,6 +100,23 @@ it('keeps an open chat working from the end of its job to the end of the turn ab
 
   expect(states.filter((state, at) => state !== states[at - 1])).toEqual(['background', 'working', 'background', 'unread'])
   expect($backgroundRunningSessionIds.get()).toEqual([])
+})
+
+it('asks an agent no row leads to as well, once the gateway tells of processes', async () => {
+  $profiles.set([{ name: 'default' }, { name: 'coach' }] as never)
+  const routed = vi.spyOn(router, 'requestForSessionProfile')
+  const asked = () => routed.mock.calls.map(([owner]) => owner).filter(owner => owner === 'coach')
+  answer = { sessions: [] }
+  const { unmount } = renderHook(() => useLiveWorkRoster())
+  await settle(20_000)
+  expect(asked()).toEqual([])
+  unmount()
+
+  answer = NOTHING
+  renderHook(() => useLiveWorkRoster())
+  await settle(20_000)
+  expect(asked()).toHaveLength(1)
+  $profiles.set([])
 })
 
 it('does not hold an open chat for a server', () => {

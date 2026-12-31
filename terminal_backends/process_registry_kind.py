@@ -40,7 +40,7 @@ class ProcessKindMixin:
             session.address = session.address or explicit_address(line)
         self._persist_change(session)
 
-    def set_kind(self, session_id: str, kind: str, address: str = "") -> Optional[Any]:
+    def set_kind(self, session_id: str, kind: str, address: str = "", label: str = "") -> Optional[Any]:
         """Declare a running process's kind; None when it is not running. A job that becomes a service is ready."""
         if kind not in DECLARABLE_KINDS:
             raise ValueError(f"unknown process kind: {kind}")
@@ -56,6 +56,7 @@ class ProcessKindMixin:
                 session.ready_at, session.ready_pattern = 0.0, ""
             session.kind = kind
             session.address = address or session.address
+            session.label = label or session.label
         self._persist_change(session)
         return session
 

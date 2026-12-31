@@ -10,7 +10,7 @@ import pytest
 
 from terminal_backends import process_registry as registry_module
 from terminal_backends.process_registry import ProcessRegistry
-from terminal_backends.process_kind import Declared, explicit_address, job_failed
+from terminal_backends.process_kind import Declared, clean_address, clean_label, explicit_address, job_failed
 from terminal_backends.process_registry_results import ended_with_kind
 
 pytestmark = pytest.mark.platforms("posix")
@@ -193,6 +193,31 @@ def test_terminal_declares_and_process_manage_corrects(tools):
     serving = terminal(command="exec sleep 60", background=True, kind="service", ready="Local:")
     assert serving["kind"] == "job", "a ready line belongs to work that is not a service yet"
     assert "error" in terminal(command="exec sleep 60", background=True, kind="daemon")
+
+
+@pytest.mark.parametrize("address, kept", [
+    ("http://localhost:3000", True), (" https://a.example/x?y=1 ", True), ("localhost:5432", True), ("[::1]:80", True),
+    ("javascript:alert(1)", False), ("file:///etc/passwd", False), ("http://me:secret@host/", False), ("http://", False),
+    ("http://a b", False), ("http://host:99999999", False), ("http://good.example\\@evil.example", False),
+    ("http://h\u0430st", False), ("http://h/" + "x" * 400, False), ("port 3000", False)])
+def test_an_address_is_a_plain_web_url_or_a_host_and_port(address, kept):
+    assert clean_address(address) == (address.strip() if kept else "")
+
+
+def test_a_label_is_one_short_printable_line():
+    assert clean_label("  Shop\n\tpreview\x1b\u202e ") == "Shop preview"
+    assert len(clean_label("x" * 200)) == 60
+
+
+def test_a_launch_names_its_service_and_is_told_what_is_missing(tools):
+    terminal, manage = tools
+    named = terminal(command="exec sleep 60", background=True, kind="service", label="Shop preview", address="http://localhost:9")
+    assert not {"label_hint", "address_ignored"} & set(named)
+    silent = terminal(command="exec sleep 60", background=True, kind="service", address="javascript:alert(1)")
+    assert "set_kind" in silent["label_hint"] and silent["address_ignored"]
+    said = manage(action="set_kind", session_id=silent["session_id"], data="service http://localhost:9 Client tunnel")
+    assert (said["address"], said["label"]) == ("http://localhost:9", "Client tunnel")
+    assert manage(action="set_kind", session_id=silent["session_id"], data="service Other tunnel")["label"] == "Other tunnel"
 
 
 def test_kind_on_a_foreground_call_changes_nothing(tools):

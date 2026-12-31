@@ -137,6 +137,39 @@ it('names a process by its command, without the folders before it', () => {
   expect(screen.getByText('node /srv/app.js')).toBeTruthy()
 })
 
+it('titles a process by its label, else its address, else its command, and links a web address alone', () => {
+  $runningShelfOpen.set(true)
+  read([
+    process('a', { address: 'http://localhost:4000/', label: 'Shop preview' }),
+    process('b', { address: 'https://tunnel.example' }),
+    process('c', { address: 'localhost:5432', label: 'Database' }),
+    process('d')
+  ])
+  const { container } = mount()
+  const titles = [...container.querySelectorAll('.portal-running-name')].map(node => node.textContent)
+  expect(new Set(titles)).toEqual(new Set(['Shop preview', 'tunnel.example', 'Database', 'run d']))
+  expect(screen.getByRole('button', { name: 'localhost:4000' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'tunnel.example' })).toBeTruthy()
+  expect(screen.getByText('localhost:5432').tagName).toBe('SPAN')
+  expect(screen.getByRole('button', { name: 'Stop: Shop preview' })).toBeTruthy()
+})
+
+it('names the helper of a launched run, and opens a run that is no chat where it belongs', () => {
+  $runningShelfOpen.set(true)
+  read([process('a', { helper: 'coach' })])
+  act(() =>
+    setProcessRead('there', { ...source, profile: 'coach' }, {
+      finished: [],
+      processes: [process('b', { session_id: 'run', session_title: 'Build the page' })]
+    })
+  )
+  mount()
+  expect(screen.getAllByText('Server · by coach · 2m · 50 MB')).toHaveLength(2)
+  expect($chatProcesses.get()(chat('menu')).servers).toBe(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Build the page' }))
+  expect(openChat).toHaveBeenCalledWith('run', expect.objectContaining({ connection_id: 'local', profile: 'coach' }))
+})
+
 it('labels a settled chat\u2019s server that its project shares', () => {
   $runningShelfOpen.set(true)
   read([process('site', { project_id: 'p', project_name: 'Bakery' })])
@@ -193,6 +226,7 @@ it('tells the gateway every settle on record, and says what stopped', async () =
   expect(params.settled).toHaveLength(2)
   expect(params.settled).toContainEqual({ last_active: 90, message_count: 2, profile: 'default', session_ids: ['photos'] })
   expect(screen.getByRole('status').textContent).toBe('Stopped 1 server. Server kept: 2 other chats in Bakery are open.')
+  expect($chatProcesses.get()(chat('menu')).servers).toBe(0)
 })
 
 it('asks nothing for a chat that was reopened before it could', async () => {
@@ -246,7 +280,7 @@ it('says that a kept server is gone, until that is dismissed', () => {
   $runningShelfOpen.set(true)
   read([], [ended('kept-1', { announce: false, command: 'npm run dev', kind: 'service', reason: 'gateway_stopped' })])
   mount()
-  expect(screen.getByText('Ended with the gateway')).toBeTruthy()
+  expect(screen.getByText('Ended when Hermes restarted')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss: npm run dev' }))
   expect(screen.queryByRole('region')).toBeNull()
 })

@@ -76,12 +76,23 @@
 
 .portal-running-list {
   display: flex;
+  min-height: 0;
   flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding-block-end: 0.375rem;
+}
+
+/* The list scrolls under its header, so the header keeps its distance from the line above. */
+.portal-inbox-dock[data-slot='running-shelf'] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .portal-running-row {
   display: flex;
+  flex-shrink: 0;
   align-items: flex-start;
   padding-block: 0.25rem;
   padding-inline: var(--portal-sidebar-bleed) 0.25rem;

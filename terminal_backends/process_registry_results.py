@@ -38,7 +38,8 @@ _RESULT_FIELDS = (
     "termination_source", "notify_on_complete",
 )
 # Later additions, absent from the receipts of older versions.
-_KIND_FIELDS = ("kind", "ready_pattern", "ready_at", "keep_running", "address", "profile_home", "exited_at")
+_KIND_FIELDS = ("kind", "ready_pattern", "ready_at", "keep_running", "address", "profile_home", "exited_at", "label",
+                "launched_from_id", "launched_from_home", "persist_on_release")
 
 
 def secret_hider(command: str | None, *, force: bool = False) -> Hide:
@@ -168,16 +169,25 @@ def save_completed_result(session) -> None:
         from agent.redact import redact_sensitive_text, redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
         record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
         record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
-        path = result_path(session)
-        directory = path.parent
-        try:
-            assert_named_profile_home_live(directory)
-            make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
-            atomic_json_write(path, record, mode=0o600)
-            _result_paths(directory)
-        except OSError:
-            # Preserve live delivery on disk failure, but never silently claim durability.
-            logger.warning("Could not retain completed process result %s", session.id, exc_info=True)
+        for path in _receipt_paths(session):
+            directory = path.parent
+            try:
+                assert_named_profile_home_live(directory)
+                make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
+                atomic_json_write(path, record, mode=0o600)
+                _result_paths(directory)
+            except OSError:
+                # Preserve live delivery on disk failure, but never silently claim durability.
+                logger.warning("Could not retain completed process result %s", session.id, exc_info=True)
+
+
+def _receipt_paths(session) -> list[Path]:
+    """Its own profile's, and that of the chat that launched the run it came from, which shows how it ended. No agent of
+    that profile can read the copy: a receipt opens only to its own conversation (``_owns_result``)."""
+    own = result_path(session)
+    if not session.launched_from_home:
+        return [own]
+    return list(dict.fromkeys((own, Path(session.launched_from_home) / "logs" / "process-results" / own.name)))
 
 
 def _owns_result(owner: str, parent: str | None) -> bool:

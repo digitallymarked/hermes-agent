@@ -92,11 +92,30 @@ _UNDECLARED_KIND_HINT = (
 )
 
 
-def declared_launch(kind: Optional[str], ready: Optional[str]) -> Declared:
+# A service the user could not tell from another by its row.
+_UNNAMED_SERVICE_HINT = (
+    "The user's list shows this service by its raw command. Name it with process_manage(action='set_kind', "
+    "session_id=..., data='service <URL if it has one> <2-5 word label>'), and pass label and address at launch."
+)
+
+
+def declared_launch(kind: Optional[str], ready: Optional[str], label: str = "", address: str = "") -> Declared:
     """What the launch says of its process. A ready line belongs to work that turns into a service, so it makes the
     launch a job until then, whatever ``kind`` says."""
     ready = (ready or "").strip()
-    return Declared(kind="job" if ready else kind or "unknown", ready_pattern=ready)
+    return Declared(kind="job" if ready else kind or "unknown", ready_pattern=ready, label=label, address=address)
+
+
+def _kind_result(declared: Declared) -> dict:
+    said = declared.fields()
+    if declared.kind == UNKNOWN:
+        return {"kind_hint": _UNDECLARED_KIND_HINT}
+    result = {"kind": declared.kind}
+    if declared.address and not said["address"]:
+        result["address_ignored"] = "address must be an http(s) URL without a login, or host:port"
+    if not said["label"] and (declared.kind == "service" or declared.ready_pattern):
+        result["label_hint"] = _UNNAMED_SERVICE_HINT
+    return result
 
 
 def _looks_like_homebrew_ci_poller(command: str) -> bool:
@@ -238,10 +257,7 @@ def spawn_background_process(
         )
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}
-        if declared.kind == UNKNOWN:
-            result_data["kind_hint"] = _UNDECLARED_KIND_HINT
-        else:
-            result_data["kind"] = declared.kind
+        result_data.update(_kind_result(declared))
         if persist_on_release:
             result_data["persist_on_release"] = True
         if effective_cwd:

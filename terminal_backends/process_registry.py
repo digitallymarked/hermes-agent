@@ -35,6 +35,7 @@ from gateway.systemd_scope import (
 
 from agent.completion_notices.rendering import (
     HEARTBEAT_OUTPUT_CHARS, format_process_notification, is_child_process_notification, should_surface_notification)
+from agent.turn_launch import current_launch
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_kind import UNDECLARED, Declared
@@ -152,7 +153,10 @@ class ProcessSession:
     ready_pattern: str = ""                     # text of the output line that makes a job a service
     ready_at: float = 0.0                       # when that happened (0 = it has not)
     keep_running: bool = False                  # the user's: settling the chat leaves it up
-    address: str = ""                           # URL the process or its launcher named, never probed
+    address: str = ""                           # where its launcher or its ready line says it answers, never probed
+    label: str = ""                             # its launcher's few words for the user
+    launched_from_id: str = ""                  # conversation whose turn launched the finite run that started it, and
+    launched_from_home: str = ""                # that conversation's profile home: signed, never inferred (turn_launch)
     profile_home: str = ""                      # home of the profile that started it
     follow_up_at: float = 0.0                   # when its exit was handed to the chat as a turn
     output_log: str = ""                        # file the process writes to (worker spawns; no pipe to lose)
@@ -252,7 +256,8 @@ _CHECKPOINT_FIELDS = (
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
     "heartbeat_seconds", "persist_on_release", "output_log",
-    "kind", "ready_pattern", "ready_at", "keep_running", "address", "profile_home")
+    "kind", "ready_pattern", "ready_at", "keep_running", "address", "profile_home",
+    "label", "launched_from_id", "launched_from_home")
 _CHECKPOINT_DEFAULTS = {
     f.name: ([] if f.name == "watch_patterns" else f.default)
     for f in ProcessSession.__dataclass_fields__.values()
@@ -691,11 +696,13 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         from gateway.session_context import get_session_env
         from terminal_backends.hosted_scope import current_sandbox_key
 
+        launch = current_launch()
         return ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
             owner_task_id=owner_task_id, session_key=session_key, cwd=cwd, sandbox_key=current_sandbox_key(),
             parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
             wsl_chain=_is_wsl_launcher_command(command), profile_home=str(get_hermes_home()),
+            launched_from_id=launch.session_id if launch else "", launched_from_home=launch.home if launch else "",
             started_at=time.time(), **extra)
 
     @staticmethod
@@ -791,7 +798,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
         safe_command = _append_dropped_path_entries(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", "") if restore_login_path else "")
         session = self._new_session(command, task_id, owner_task_id, session_key, _resolve_safe_cwd(cwd or os.getcwd()),
-                                    persist_on_release=persist_on_release, kind=declared.kind, ready_pattern=declared.ready_pattern)
+                                    persist_on_release=persist_on_release, **declared.fields())
         pty_scope_attempted = False
         # A worker's pipe or PTY dies with the worker (the child's next write is SIGPIPE): write to a log.
         log = worker_output_log(session.id)
@@ -881,7 +888,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if refusal := getattr(env, "background_refusal", ""):  # HostSandbox.supports_background is False
             raise RuntimeError(refusal)
         session = self._new_session(command, task_id, owner_task_id, session_key, cwd, env_ref=env, pid_scope="sandbox",
-                                    persist_on_release=persist_on_release, kind=declared.kind, ready_pattern=declared.ready_pattern)
+                                    persist_on_release=persist_on_release, **declared.fields())
         temp_dir, q = self._env_temp_dir(env), shlex.quote
         log_path, pid_path, exit_path = (f"{temp_dir}/hermes_bg_{session.id}.{ext}" for ext in ("log", "pid", "exit"))
         bg_command = (
@@ -2008,7 +2015,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 s for s in (*self._running.values(), *self._finished.values())
                 if (task_id is None or s.owner_task_id == task_id) and sandbox_visible(s.sandbox_key)
                 and s.id not in exclude_ids and (not s.exited or s._scope_stop_pending)
-                and not (lifecycle and s.persist_on_release)
+                and not (lifecycle and (s.persist_on_release or s.keep_running))
             ]
         results = [self.kill_process(s.id, source=source, consume_output=consume_output) for s in targets]
         return sum(

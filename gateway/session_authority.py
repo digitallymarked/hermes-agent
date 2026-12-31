@@ -1087,7 +1087,7 @@ class SessionAuthority:
                       api_target=None, hosted=None, resumes_hold=False, _trace=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
-                'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
+                'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'launched_from', 'surface', 'voice_context', 'interrupted',
                 'voice_turn', 'voice_aside', 'hud_origin', 'display_kind', 'title_preview', 'reply_to', 'turn_author', 'api_text', 'goal_resume', 'model_override',
                 'clarify_batch', 'observe_computer', 'client'}
                 or not isinstance(request.payload['text'], str)):
@@ -1097,7 +1097,8 @@ class SessionAuthority:
         from gateway.session_surface import admit_surface
         from gateway.session_display import admit_display
         from gateway.session_cli_turn import admit_cli_turn
-        finite = admit_finite(request.payload)
+        from agent.turn_launch import admit_launch
+        finite = {**admit_finite(request.payload), **admit_launch(request.payload)}
         store = authority_persistence(self)
         def replayed():
             # The exact durable identity (authenticated principal + target + request id); the
