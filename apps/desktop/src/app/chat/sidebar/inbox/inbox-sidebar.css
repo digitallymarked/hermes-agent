@@ -11,6 +11,17 @@
   --inbox-cell-gap: 3px;
 }
 
+/* The whole panel stands 8px closer to its edges than the sidebar by agent: the head, New chat, the cards and the docks
+   move together. A compact window is as tight already. */
+@media (min-width: 640px) {
+  .portal-inbox {
+    --portal-sidebar-inset: 1.5rem;
+    --portal-sidebar-gutter: 0.75rem;
+    --portal-sidebar-head-start: 1.375rem;
+    --portal-sidebar-head-end: 1.25rem;
+  }
+}
+
 /* The panel rounds its fill at the frame's floor corner. The cover that the frame paints there (portal-shell.css,
    layout-tree) is a flat square over the frame's shadow: only the other corner still needs one. The panel does not clip,
    since a rounded clip over the lists would take their scrolling off the compositor; the column in it and the zone around
@@ -86,10 +97,12 @@
 }
 
 .portal-inbox-dock-count {
-  color: var(--ui-text-primary);
+  margin-inline-start: auto;
+  color: var(--portal-sidebar-meta);
   font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-variant-numeric: tabular-nums;
+  font-weight: var(--portal-weight-regular);
 }
 
 /* ── Running: what the chats have up, each with its chat and what can be done ── */
@@ -109,7 +122,7 @@
   flex-shrink: 0;
   align-items: flex-start;
   padding-block: 0.25rem;
-  padding-inline: calc(var(--portal-sidebar-gutter) + var(--inbox-card-start)) calc(var(--portal-sidebar-gutter) + 0.25rem);
+  padding-inline: calc(var(--portal-sidebar-gutter) + var(--inbox-card-start)) calc(var(--portal-sidebar-gutter) + var(--inbox-card-end) - 0.3125rem);
   color: var(--ui-text-tertiary);
 }
 
@@ -173,7 +186,6 @@
   width: 0.875rem;
   height: 0.875rem;
   flex-shrink: 0;
-  margin-inline-start: auto;
 }
 
 .portal-inbox-dock-header[aria-expanded='false'] > .portal-inbox-dock-chevron {
@@ -218,15 +230,9 @@
 
 /* A title is lighter and quieter until its chat is open or picked; under the pointer only its colour changes. */
 .portal-inbox .portal-session-item[data-card] .portal-session-title {
-  display: -webkit-box;
-  overflow: hidden;
   font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.1875rem;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
 }
 
 .portal-inbox

@@ -6,7 +6,7 @@ import { $workspaceIsPage } from '@/app/routes'
 import { ActionsContextMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
-import { Tip } from '@/components/ui/tooltip'
+import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -173,9 +173,11 @@ function DraftCard({ names, onResume, open, row }: DraftCardProps) {
             aria-label={[copy.draft, title, ...spokenNames(names)].join(', ')}
             className="portal-session-open"
           >
-            <span className="portal-session-title" data-slot="session-title">
-              {title}
-            </span>
+            <OverflowTip label={title}>
+              <span className="portal-session-title" data-slot="session-title">
+                {title}
+              </span>
+            </OverflowTip>
           </RowButton>
         </div>
         <div className="portal-inbox-line">
