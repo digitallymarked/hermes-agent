@@ -910,6 +910,8 @@ export function TreeGroup({
   // A minimized group IS its header, so it shows one regardless. A conversation bar (Engineer mode's
   // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const stripShown = zoneStripShown({ conversationBar, minimized: node.minimized, stripVisible })
+  // A folded zone is its tabs: they are what opens it again.
+  const tabsShown = stripShown && (!zoneHeader.tabless || Boolean(node.minimized))
   const headerVisible = isZoneHeaderVisible({ headerLeading, isEmpty, pageHeader, stripShown, verticalCollapse })
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
@@ -1090,7 +1092,7 @@ export function TreeGroup({
               <PageHeaderMenu menu={zoneMenu}>
                 <ZonePageHeader belowControls={tabsBelowControls} render={pageHeader} />
               </PageHeaderMenu>
-            ) : headerVisible && stripShown && compactTabs ? (
+            ) : headerVisible && tabsShown && compactTabs ? (
               <CompactZoneTabs
                 activeId={activeId}
                 belowControls={tabsBelowControls}
@@ -1101,7 +1103,7 @@ export function TreeGroup({
                 tabActions={paneId => paneChrome(paneFor(paneId)).tabActions?.()}
                 tabs={shown.map(id => ({ id, label: tabLabel(id), title: tabText(id) }))}
               />
-            ) : headerVisible && stripShown ? (
+            ) : headerVisible && tabsShown ? (
               <ZoneMenu {...zoneMenu}>
                 <PaneTabStrip
                   className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}

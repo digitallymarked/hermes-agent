@@ -37,6 +37,16 @@
   }
 }
 
+/* The chat bar has the agent where its tabs were, on one line with the controls at its other end. */
+:root[data-shell='portal'] [data-panel-header] > .portal-simple-chip-host {
+  align-self: center;
+}
+
+:root[data-shell='portal'] [data-panel-header]:has(> .portal-simple-chip-host) {
+  min-block-size: var(--portal-chat-bar-height);
+  align-items: center;
+}
+
 /* ── Lists: drafts, pins and the rest scroll; the docks hold their places under them ── */
 
 .portal-inbox-scroll {
@@ -102,7 +112,7 @@
   font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-display);
 }
 
 /* ── Running: what the chats have up, each with its chat and what can be done ── */

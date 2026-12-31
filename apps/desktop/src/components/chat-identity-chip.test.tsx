@@ -10,6 +10,7 @@ import {
 import { publishSimpleChatChipHost, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $inboxSidebar } from '@/store/inbox-view'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 import { $sessions } from '@/store/session'
@@ -71,6 +72,8 @@ describe('ChatIdentityChip', () => {
   }
 
   beforeEach(() => {
+    // The Inbox docks it in its chat bar; everything else here is the sidebar by agent.
+    $inboxSidebar.set(false)
     compactTabsState.value = false
     setPortalPreferred(true)
     $chatAgentChipCompact.set(false)
@@ -363,6 +366,25 @@ describe('ChatIdentityChip', () => {
     } finally {
       previewInterfaceMode(null)
       $sessionTiles.set([])
+    }
+  })
+
+  it('names a bot-mode agent in the Inbox, whose bar has no tab to do it', () => {
+    $inboxSidebar.set(true)
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $botChatScopes.set({
+      'hidden-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' } as never
+    })
+    registerIdentity(botIdentityContribution)
+    previewInterfaceMode('advanced')
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(screen.getByTestId('chat-agent-chip').textContent).toContain('Ada Lovelace')
+    } finally {
+      previewInterfaceMode(null)
     }
   })
 

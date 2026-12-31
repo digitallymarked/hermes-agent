@@ -34,6 +34,8 @@ export interface ZoneHeaderChrome {
    *  the strip toggle (it would be a no-op) and the dead tab rows. */
   stripless?: boolean
   stripVisible: boolean
+  /** The bar goes without its tabs: the shell lists the zone's chats elsewhere (the Inbox). */
+  tabless?: boolean
 }
 
 export type ZoneHeaderHook = (node: GroupNode, zone: ZoneStripInput) => ZoneHeaderChrome

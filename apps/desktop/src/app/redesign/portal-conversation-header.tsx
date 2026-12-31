@@ -43,6 +43,7 @@ import {
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
 import { canUseHud, toggleHud } from '@/store/hud'
+import { $inboxShowing } from '@/store/inbox-view'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
@@ -119,13 +120,15 @@ function CloseConversationPane({ groupId }: { groupId: string }) {
 function conversationZoneChrome(opts: {
   active: string
   compact: boolean
+  /** The Inbox lists every chat, so the bar has no tabs: the chat's agent leads it. */
+  inbox: boolean
   isAdvanced: boolean
   node: GroupNode
   overflowTabs: () => OverflowTabEntry[]
   shown: readonly string[]
   zones: PortalConversationZones
 }): ZoneHeaderChrome {
-  const { active, compact, isAdvanced, node, overflowTabs, shown, zones } = opts
+  const { active, compact, inbox, isAdvanced, node, overflowTabs, shown, zones } = opts
   const isSplit = zones.count > 1
   const isLeading = !isSplit || zones.leadingId === node.id
   const isTrailing = !isSplit || zones.trailingId === node.id
@@ -137,6 +140,23 @@ function conversationZoneChrome(opts: {
         (isAdvanced ? <PortalConversationHeader paneId={active} /> : <PortalSimpleStackedTools paneId={active} />)}
     </>
   )
+
+  if (inbox && (isAdvanced || shown.length > 1 || isSplit || active !== 'workspace')) {
+    return {
+      conversationBar: true,
+      conversationHeader,
+      headerLeading: (
+        <>
+          {compact && isLeading && <PortalCompactNavToggle paneId={active} />}
+          <ChatChipHost groupId={node.id} />
+        </>
+      ),
+      hideNewTab: true,
+      stripless: true,
+      stripVisible: false,
+      tabless: true
+    }
+  }
 
   if (!isAdvanced) {
     // One chat keeps the lone floating toggle: no top bar, no tabs — but only the workspace
@@ -210,6 +230,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const conversationZones = useStore($portalConversationZones)
+  const inbox = useStore($inboxShowing)
   useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const tree = $layoutTree.get()
@@ -294,6 +315,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   if (zoneKind === 'conversation') {
     return conversationZoneChrome({
       compact,
+      inbox,
       isAdvanced: advanced,
       node,
       overflowTabs: toOverflowEntries,
@@ -368,6 +390,25 @@ function simplePageTabChrome(zone: {
       }
 }
 
+/** Where the zone's chat docks its agent chip. */
+function ChatChipHost({ groupId }: { groupId: string }) {
+  const hostId = simpleChatChipHostId(groupId)
+  // Stable, so React attaches it once per mount: the chip docks here for as long as the bar is up.
+  const publishHost = useCallback(
+    (host: HTMLDivElement | null) => (host ? publishSimpleChatChipHost(hostId, host) : undefined),
+    [hostId]
+  )
+
+  return (
+    <div
+      className="portal-simple-chip-host [-webkit-app-region:no-drag]"
+      data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
+      id={hostId}
+      ref={publishHost}
+    />
+  )
+}
+
 /** Simple mode's floating header strip: the chat list's own show/hide control (always present, so
  *  the list can be folded and restored without the rail), the agent chip host, and the 32px
  *  right-sidebar toggle at the trailing edge (Figma M0/J1/N1). Below wide the chat list is a sheet;
@@ -375,13 +416,7 @@ function simplePageTabChrome(zone: {
 function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
-  const hostId = simpleChatChipHostId(groupId)
   const compact = useStore($widthClass) === 'compact'
-  // Stable, so React attaches it once per mount: the chip docks here for as long as the band is up.
-  const publishHost = useCallback(
-    (host: HTMLDivElement | null) => (host ? publishSimpleChatChipHost(hostId, host) : undefined),
-    [hostId]
-  )
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
@@ -392,12 +427,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
       {/* Compact leads with the one navigation button, before the chat identity chip
           (HADESK-999); wider windows keep the chats-only control after the chip. */}
       {compact && <PortalCompactChatsButton />}
-      <div
-        className="portal-simple-chip-host [-webkit-app-region:no-drag]"
-        data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
-        id={hostId}
-        ref={publishHost}
-      />
+      <ChatChipHost groupId={groupId} />
       {!compact && <PortalChatsToggle variant="simple" />}
       <PortalSimplePanelToggle />
     </div>
