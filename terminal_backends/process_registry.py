@@ -37,6 +37,8 @@ from agent.completion_notices.rendering import (
     HEARTBEAT_OUTPUT_CHARS, format_process_notification, is_child_process_notification, should_surface_notification)
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
+from terminal_backends.process_kind import UNDECLARED, Declared
+from terminal_backends.process_registry_kind import ProcessKindMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
@@ -146,6 +148,13 @@ class ProcessSession:
     handoff_note: str = ""                      # why a subagent handed this process to its parent (rides the notice)
     persist_on_release: bool = False           # opt out of agent-lifecycle cleanup (release()/turn-abandon kill
                                                 # sweeps), per terminal(background=true, persist_on_release=true) (#41225)
+    kind: str = "unknown"                       # job | service | unknown: declared, never inferred (process_kind)
+    ready_pattern: str = ""                     # text of the output line that makes a job a service
+    ready_at: float = 0.0                       # when that happened (0 = it has not)
+    keep_running: bool = False                  # the user's: settling the chat leaves it up
+    address: str = ""                           # URL the process or its launcher named, never probed
+    profile_home: str = ""                      # home of the profile that started it
+    follow_up_at: float = 0.0                   # when its exit was handed to the chat as a turn
     output_log: str = ""                        # file the process writes to (worker spawns; no pipe to lose)
     pty_fallback: str = ""                      # why a pty=true local spawn runs in pipe mode instead
     # Watcher/notification routing (persisted for crash recovery)
@@ -190,6 +199,7 @@ class ProcessSession:
     _pty: Any = field(default=None, repr=False)  # ptyprocess handle (use_pty=True)
     _owned_pgid: Optional[int] = field(default=None, repr=False)  # see ProcessOwnershipMixin
     _retained_result: bool = field(default=False, repr=False)
+    _ready_carry: str = field(default="", repr=False)  # unfinished last line, for ready_pattern
 
     def __post_init__(self):
         # A session built without an explicit owner is owned by its own task, so ownership checks compare
@@ -241,7 +251,8 @@ _CHECKPOINT_FIELDS = (
     "started_at", "task_id", "owner_task_id", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
-    "heartbeat_seconds", "persist_on_release", "output_log")
+    "heartbeat_seconds", "persist_on_release", "output_log",
+    "kind", "ready_pattern", "ready_at", "keep_running", "address", "profile_home")
 _CHECKPOINT_DEFAULTS = {
     f.name: ([] if f.name == "watch_patterns" else f.default)
     for f in ProcessSession.__dataclass_fields__.values()
@@ -257,7 +268,7 @@ _WSL_CHAIN_NOTE = (
 
 
 class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin,
-                      ProcessLingerMixin):
+                      ProcessLingerMixin, ProcessKindMixin):
     """In-memory registry of running and finished background processes.
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
@@ -389,6 +400,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         window, a match inside the window is one strike, WATCH_STRIKE_LIMIT consecutive
         strikes or WATCH_LIFETIME_MAX_HITS total deliveries disable watching and
         promote the session to notify_on_complete."""
+        self._note_ready(session, new_text)
         if not session.watch_patterns or session._watch_disabled:
             return
         # Late chunks after the reader declared exit are post-exit noise; dropping them
@@ -617,6 +629,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 session.exited_at = time.time()
                 self._running.pop(session.id, None)
             self._finished[session.id] = session
+        self._record_lost(session)
         self._write_checkpoint()
         session._completion_event.set()
 
@@ -635,6 +648,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 self._finished[session.id] = session
             else:
                 self._finished.pop(session.id, None)
+        self._record_lost(session)
         self._write_checkpoint()
         session._completion_event.set()
         return session if session.systemd_unit else None
@@ -681,7 +695,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
             owner_task_id=owner_task_id, session_key=session_key, cwd=cwd, sandbox_key=current_sandbox_key(),
             parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
-            wsl_chain=_is_wsl_launcher_command(command),
+            wsl_chain=_is_wsl_launcher_command(command), profile_home=str(get_hermes_home()),
             started_at=time.time(), **extra)
 
     @staticmethod
@@ -767,7 +781,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     def spawn_local(
         self, command: str, cwd: str | None = None, task_id: str = "", session_key: str = "",
         env_vars: dict | None = None, use_pty: bool = False, owner_task_id: str = "",
-        persist_on_release: bool = False, restore_login_path: bool = False) -> ProcessSession:
+        persist_on_release: bool = False, restore_login_path: bool = False, declared: Declared = UNDECLARED) -> ProcessSession:
         """Spawn a background process locally (TERMINAL_ENV=local; other backends: spawn_via_env()).
         ``use_pty`` asks ptyprocess/pywinpty for a pseudo-terminal; on failure: pipe + ``pty_fallback``.
         ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: re-add reset PATH dirs (#56634)."""
@@ -777,7 +791,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
         safe_command = _append_dropped_path_entries(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", "") if restore_login_path else "")
         session = self._new_session(command, task_id, owner_task_id, session_key, _resolve_safe_cwd(cwd or os.getcwd()),
-                                    persist_on_release=persist_on_release)
+                                    persist_on_release=persist_on_release, kind=declared.kind, ready_pattern=declared.ready_pattern)
         pty_scope_attempted = False
         # A worker's pipe or PTY dies with the worker (the child's next write is SIGPIPE): write to a log.
         log = worker_output_log(session.id)
@@ -839,7 +853,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         The caller has stopped its own drain thread; the registry's reader continues from
         the pipe's current position and ``output_so_far`` seeds the buffer so nothing
         already captured is lost."""
-        session = self._new_session(command, task_id, owner_task_id, session_key, cwd)
+        session = self._new_session(command, task_id, owner_task_id, session_key, cwd, kind="job")  # its caller was waiting for it
         session.process = proc
         session.pid = proc.pid
         session.host_start_time = self._safe_host_start_time(session.pid)
@@ -859,6 +873,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     def spawn_via_env(
         self, env: Any, command: str, cwd: str | None = None, task_id: str = "", session_key: str = "",
         timeout: int = 10, owner_task_id: str = "", persist_on_release: bool = False, allow_cwd_fallback: bool = False,
+        declared: Declared = UNDECLARED,
     ) -> ProcessSession:
         """Spawn a background process inside a non-local backend's sandbox: wrapped to capture its in-sandbox PID
         and log to a file later execute() calls poll (no live pipe/stdin). ``persist_on_release`` keeps it out of
@@ -866,7 +881,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if refusal := getattr(env, "background_refusal", ""):  # HostSandbox.supports_background is False
             raise RuntimeError(refusal)
         session = self._new_session(command, task_id, owner_task_id, session_key, cwd, env_ref=env, pid_scope="sandbox",
-                                    persist_on_release=persist_on_release)
+                                    persist_on_release=persist_on_release, kind=declared.kind, ready_pattern=declared.ready_pattern)
         temp_dir, q = self._env_temp_dir(env), shlex.quote
         log_path, pid_path, exit_path = (f"{temp_dir}/hermes_bg_{session.id}.{ext}" for ext in ("log", "pid", "exit"))
         bg_command = (
@@ -1883,38 +1898,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # List-only refreshes must observe child exit even while descendants
             # keep the capture pipe open; retain the existing completion owner.
             self._reconcile_local_exit(s)
-            entry = {
-                "session_id": s.id,
-                "command": s.command[:clean_cut(s.command, 200, secret_hider(None), keep="head")],
-                "cwd": s.cwd,
-                "pid": s.pid,
-                "owner_task_id": s.owner_task_id,
-                "started_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(s.started_at)),
-                "uptime_seconds": int(time.time() - s.started_at),
-                "status": "exited" if s.exited else "running",
-                "output_preview": raw_output_tail(s, 200),
-            }
-            # Flag processes surfaced only because they share the gateway session (not the current task) —
-            # these are the long-lived background processes a user may have forgotten about (#29177).
-            if task_id and session_key and s.owner_task_id != task_id and s.session_key == session_key:
-                entry["session_scoped"] = True
-            if s.wsl_chain:
-                entry["wsl_chain"] = True
-                entry["wsl_note"] = _WSL_CHAIN_NOTE
-            # Trigger metadata for goal-loop judges (a watcher may never exit).
-            if s.watch_patterns and not s._watch_disabled:
-                entry.update(watch_patterns=list(s.watch_patterns), watch_hit=s._watch_hits > 0)
-            if s.notify_on_complete:
-                entry["notify_on_complete"] = True
-            if s.persist_on_release:
-                entry["persist_on_release"] = True
-            if s.exited:
-                entry["exit_code"] = s.exit_code
-                entry["exited_at"] = s.exited_at
-                entry["completion_reason"] = s.completion_reason
-            if s.detached:
-                entry["detached"] = True
-            result.append(entry)
+            result.append(self._list_entry(s, task_id, session_key))
         return result
 
     # ----- Session/Task Queries (for gateway integration) -----

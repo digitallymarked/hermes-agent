@@ -101,9 +101,9 @@ def _child_session_id(record):
 def _live_work_snapshot():
     """Immutable snapshot of live top-level children and running background processes in this process.
     Children carry their stamped ``owner_profile_home`` and ``goal_preview`` (computed at registration
-    outside the registry lock); background processes carry ``(parent_session_id, session_key)``."""
+    outside the registry lock)."""
     from agent.subagents.registry import _active_subagents, _active_subagents_lock, snapshot_started_at
-    from terminal_backends.process_registry import process_registry
+    from tui_gateway.process_roster import running_processes
 
     with _active_subagents_lock:
         children = [
@@ -118,14 +118,7 @@ def _live_work_snapshot():
             for sid, r in _active_subagents.items()
             if not r.get("depth")
         ]
-    processes = []
-    for entry in process_registry.list_sessions():
-        proc = process_registry.get(entry.get("session_id"))
-        if proc is not None and not getattr(proc, "exited", True):
-            processes.append((
-                str(getattr(proc, "parent_session_id", "") or ""),
-                str(getattr(proc, "session_key", "") or ""),
-            ))
+    processes = running_processes()
     return children, processes
 
 
@@ -174,51 +167,134 @@ def _(rid, params):
         return _roster(rid, params)
 
 
+def _scoped_profile(params):
+    """The profile a sessionless request is about: the one it names, else the one a legacy-fallback socket ticketed to
+    a non-launch profile answers for, else None (the launch profile)."""
+    if name := str((params if isinstance(params, dict) else {}).get("profile") or "").strip():
+        return name
+    from tui_gateway.ws_legacy_fallback import connection_profile_home
+    home = connection_profile_home()
+    return Path(home).name if home else None
+
+
+def _process_stores():
+    from tui_gateway.process_roster import Stores
+    return Stores(
+        open=lambda profile: _profile_db({"profile": profile} if profile else {}),
+        home=lambda profile: _profile_home(profile) or Path(_hermes_home),
+        namespaces=lambda profile: _route_namespaces(_profile_home(profile)),
+        stored_owner=_stored_owner)
+
+
+def _new_row():
+    return {"subagents": 0, "background": 0, "jobs": 0, "services": 0, "unknown": 0, "follow_ups": 0, "tasks": []}
+
+
+_KIND_COUNTS = {"job": "jobs", "service": "services", "unknown": "unknown"}
+
+
 def _roster(rid, params):
     from persistence_assembly import profile_scope, store_home_key
+    from tui_gateway.process_roster import (
+        ChatLookup, ended_processes, finished_row, follow_up_pending, process_row, project_names)
 
+    nothing = {"sessions": [], "processes": [], "finished": []}
     children, processes = _live_work_snapshot()
-    if not children and not processes:
-        return _ok(rid, {"sessions": []})
-    scope = params if isinstance(params, dict) else {}
-    if not str(scope.get("profile") or "").strip():
-        # A legacy-fallback socket ticketed to a non-launch profile answers for that profile only.
-        from tui_gateway.ws_legacy_fallback import connection_profile_home
-        if home := connection_profile_home():
-            scope = {"profile": Path(home).name}
-    counts = {}
-    profile_home = _profile_home(scope.get("profile"))
-    if profile_home is not None and not processes:
+    profile, stores = _scoped_profile(params), _process_stores()
+    profile_home = _profile_home(profile)
+    home = stores.home(profile)
+    ended = ended_processes(home)
+    if not children and not processes and not ended:
+        return _ok(rid, nothing)
+    if profile_home is not None and not processes and not ended:
         # Desktop asks once per profile. A child names its owner's home, so a profile that owns none is answered
         # without opening its store; a background process names no home, so only the store can place it.
         home_key = profile_scope(home=profile_home).hermes_home_key  # ``store_home_key`` of the store opened below
         if not any(owner_home == home_key for _sid, owner_home, *_rest in children):
-            return _ok(rid, {"sessions": []})
-    namespaces = _route_namespaces(profile_home)
-    with _profile_db(scope) as db:
+            return _ok(rid, nothing)
+    counts = {}
+    with _profile_db({"profile": profile} if profile else {}) as db:
         if db is None:
-            return _ok(rid, {"sessions": []})
-        target_key = store_home_key(db)
-        if target_key is not None:
-            for owner_sid, owner_home, sub_id, goal_preview, status, started_at in children:
-                if not owner_home or owner_home != target_key:
-                    continue
-                if sid := _stored_owner(db, (owner_sid, ""), namespaces):
-                    row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
-                    row["subagents"] += 1
-                    row["tasks"].append({
-                        "subagent_id": sub_id,
-                        "goal": goal_preview,
-                        "status": status,
-                        "started_at": started_at,
-                    })
-        for owner_ids in processes:
-            if sid := _stored_owner(db, owner_ids, namespaces):
-                row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
+            return _ok(rid, nothing)
+        target_key, namespaces = store_home_key(db), stores.namespaces(profile)
+        for owner_sid, owner_home, sub_id, goal_preview, status, started_at in children if target_key is not None else ():
+            if not owner_home or owner_home != target_key:
+                continue
+            if sid := _stored_owner(db, (owner_sid, ""), namespaces):
+                row = counts.setdefault(sid, _new_row())
+                row["subagents"] += 1
+                row["tasks"].append({
+                    "subagent_id": sub_id,
+                    "goal": goal_preview,
+                    "status": status,
+                    "started_at": started_at,
+                })
+        lookup = ChatLookup(stores, profile, db)
+        mine, over = lookup.mine(processes), lookup.mine(ended)
+        for process, chat in mine:
+            if chat is not None:
+                row = counts.setdefault(chat.session_id, _new_row())
                 row["background"] += 1
+                row[_KIND_COUNTS[process.kind]] += 1
+        for process, chat in over:
+            if follow_up_pending(process, chat):
+                counts.setdefault(chat.session_id, _new_row())["follow_ups"] += 1
     for row in counts.values():
         row["tasks"].sort(key=lambda t: (t["started_at"] is None, t["started_at"], t["subagent_id"]))
-    return _ok(rid, {"sessions": [{"session_id": sid, **c} for sid, c in counts.items()]})
+    names = project_names(profile, home, {chat.project_id for _process, chat in mine if chat})
+    return _ok(rid, {
+        "sessions": [{"session_id": sid, **c} for sid, c in counts.items()],
+        "processes": [process_row(process, chat, names.get(chat.project_id, "") if chat else "") for process, chat in mine],
+        "finished": [row for process, chat in over if (row := finished_row(process, chat))]})
+
+
+@method("process.update")
+def _(rid, params):
+    """Say what one of a chat's running processes is, or whether settling the chat leaves it up."""
+    from persistence.core.answering import answering_client
+    from terminal_backends.process_registry import process_registry
+    from tui_gateway.process_roster import owned_process
+    with answering_client():
+        process = owned_process(_process_stores(), _scoped_profile(params), params["process_id"], params.get("session_id"))
+    if process is None:
+        return _err(rid, 4044, "no such process")
+    changed = True
+    if (kind := params.get("kind")) is not None:
+        changed = process_registry.set_kind(process.id, kind) is not None
+    if changed and (keep := params.get("keep_running")) is not None:
+        changed = process_registry.set_keep_running(process.id, keep) is not None
+    if not changed:
+        return _err(rid, 4044, "no such process")
+    return _ok(rid, {"process_id": process.id, "kind": process.kind, "keep_running": process.keep_running})
+
+
+@method("process.end")
+def _(rid, params):
+    """Stop one process of a chat that need not be open. Its notices end with it: the user, not the agent, asked."""
+    from persistence.core.answering import answering_client
+    from terminal_backends.process_registry import process_registry
+    from tui_gateway.process_roster import owned_process
+    with answering_client():
+        process = owned_process(_process_stores(), _scoped_profile(params), params["process_id"], params.get("session_id"))
+    if process is None:
+        return _err(rid, 4044, "no such process")
+    result = process_registry.kill_process(process.id, source="process.end")
+    stopped = result.get("status") in ("killed", "already_exited") and "scope_stop_failed" not in result
+    return _ok(rid, {"process_id": process.id, "stopped": stopped, "error": None if stopped else str(result.get("error") or "")})
+
+
+@method("process.settle")
+def _(rid, params):
+    """The user settled these chats: stop the services nobody needs any more. The client alone knows what is settled, so
+    it says so of every chat, with how far each had come; a chat it does not name, or that has moved on, is open."""
+    from persistence.core.answering import answering_client
+    from tui_gateway.process_roster import Mark, SettleRun
+    profile = _scoped_profile(params)
+    marks = [Mark(profile=mark.get("profile") or profile or "", ids=frozenset(mark["session_ids"]),
+                  last_active=mark["last_active"], message_count=mark["message_count"]) for mark in params["settled"]]
+    with answering_client():
+        result = SettleRun(_process_stores(), profile, marks).run(params["session_ids"])
+    return _ok(rid, {"stopped": result.stopped, "kept": result.kept, "failed": result.failed})
 
 
 def _finished_delegations(session_id, owner):

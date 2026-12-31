@@ -1936,11 +1936,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     # turn itself installs the guard).
                     turn_busy = await self._launching_turn_active(platform_name, watcher)
                     delivered = await self._enqueue_process_completion_notification(synth_text, completion_evt)
+                    session.follow_up_at = 0.0 if delivered is False else time.time()  # working until that turn is over
                     if delivered is not False:
-                        # The agent normally reports the result itself, so the chat gets no separate
-                        # receipt. While the launching turn is still running the injection only queues a
-                        # follow-up, and the chat would stay mute for as long as that turn lasts
-                        # (#112033): send the concise receipt now.
+                        # The agent normally reports the result itself, so the chat gets no separate receipt. While
+                        # the launching turn is still running the injection only queues a follow-up, and the chat
+                        # would stay mute for as long as that turn lasts (#112033): send the concise receipt now.
                         if turn_busy and (notify_mode in {"concise", "all", "result"} or (
                             notify_mode == "error" and session.exit_code not in {0, None}
                         )):

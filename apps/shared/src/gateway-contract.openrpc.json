@@ -2707,6 +2707,24 @@
       }
     },
     {
+      "name": "process.end",
+      "summary": "Stop one of a chat's running processes and everything under it. Needs no attached session; a process of another chat or profile is not found.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProcessEndParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProcessEndResult"
+        }
+      }
+    },
+    {
       "name": "process.kill",
       "summary": "Kill one background process the caller's session owns and return its output snapshot.",
       "params": [
@@ -2743,6 +2761,24 @@
       }
     },
     {
+      "name": "process.settle",
+      "summary": "Stop the services of chats the user has just settled, except those marked Keep running and those of a project that still has an open chat. A chat not named as settled, or that has moved on, counts as open.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProcessSettleParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProcessSettleResult"
+        }
+      }
+    },
+    {
       "name": "process.stop",
       "summary": "``/stop``: on the shared owner, kill the background processes ``session_id`` owns (required); a standalone sidecar kills every process it holds. Answers the count killed.",
       "params": [
@@ -2757,6 +2793,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ProcessStopResult"
+        }
+      }
+    },
+    {
+      "name": "process.update",
+      "summary": "Declare the kind of one of a chat's running processes, or whether settling the chat leaves it up. Needs no attached session; a process of another chat or profile is not found.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProcessUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProcessUpdateResult"
         }
       }
     },
@@ -4382,7 +4436,7 @@
     },
     {
       "name": "subagent.roster",
-      "summary": "Per-conversation counts of live delegated children and running background processes, limited to conversations stored in the named profile (launch profile when omitted). Needs no attached session.",
+      "summary": "Per-conversation counts of live delegated children and running background processes, limited to conversations stored in the named profile (launch profile when omitted), with those processes and the jobs that ended. Needs no attached session.",
       "params": [
         {
           "name": "params",
@@ -19250,6 +19304,14 @@
         "title": "CurrentSubscription",
         "type": "object"
       },
+      "DeclaredProcessKind": {
+        "enum": [
+          "job",
+          "service"
+        ],
+        "title": "DeclaredProcessKind",
+        "type": "string"
+      },
       "DelegationOutcome": {
         "additionalProperties": false,
         "description": "``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation.",
@@ -21427,6 +21489,16 @@
         ],
         "title": "FileAttachResult",
         "type": "object"
+      },
+      "FinishedReason": {
+        "enum": [
+          "exited",
+          "ready",
+          "lost",
+          "gateway_stopped"
+        ],
+        "title": "FinishedReason",
+        "type": "string"
       },
       "ForeignSessionRow": {
         "additionalProperties": false,
@@ -25578,6 +25650,60 @@
         ],
         "title": "KanbanRunResult",
         "type": "object"
+      },
+      "KeptProcess": {
+        "additionalProperties": false,
+        "properties": {
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProcessKind"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/KeptReason"
+          },
+          "project_name": {
+            "default": "",
+            "title": "Project Name",
+            "type": "string"
+          },
+          "open_chats": {
+            "default": 0,
+            "title": "Open Chats",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "process_id",
+          "session_id",
+          "kind",
+          "reason"
+        ],
+        "title": "KeptProcess",
+        "type": "object"
+      },
+      "KeptReason": {
+        "enum": [
+          "keep_running",
+          "project",
+          "chat_open",
+          "unconfirmed"
+        ],
+        "title": "KeptReason",
+        "type": "string"
       },
       "LanguageOption": {
         "additionalProperties": false,
@@ -34523,6 +34649,75 @@
         "title": "PreviewVaultOperation",
         "type": "object"
       },
+      "ProcessEndParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "process_id"
+        ],
+        "title": "ProcessEndParams",
+        "type": "object"
+      },
+      "ProcessEndResult": {
+        "additionalProperties": false,
+        "properties": {
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "required": [
+          "process_id",
+          "stopped",
+          "error"
+        ],
+        "title": "ProcessEndResult",
+        "type": "object"
+      },
       "ProcessEntry": {
         "additionalProperties": true,
         "description": "``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``.",
@@ -34600,6 +34795,42 @@
             "default": "running",
             "title": "Status",
             "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "keep_running": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keep Running"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Address"
           },
           "output_preview": {
             "default": "",
@@ -34875,6 +35106,16 @@
         "title": "ProcessKillStatus",
         "type": "string"
       },
+      "ProcessKind": {
+        "description": "What a background process is for, as its launcher declared it.",
+        "enum": [
+          "job",
+          "service",
+          "unknown"
+        ],
+        "title": "ProcessKind",
+        "type": "string"
+      },
       "ProcessListParams": {
         "additionalProperties": false,
         "properties": {
@@ -34913,6 +35154,71 @@
           }
         },
         "title": "ProcessListResult",
+        "type": "object"
+      },
+      "ProcessSettleParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Session Ids",
+            "type": "array"
+          },
+          "settled": {
+            "items": {
+              "$ref": "#/components/schemas/SettledChat"
+            },
+            "title": "Settled",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_ids",
+          "settled"
+        ],
+        "title": "ProcessSettleParams",
+        "type": "object"
+      },
+      "ProcessSettleResult": {
+        "additionalProperties": false,
+        "properties": {
+          "stopped": {
+            "items": {
+              "$ref": "#/components/schemas/SettledProcess"
+            },
+            "title": "Stopped",
+            "type": "array"
+          },
+          "kept": {
+            "items": {
+              "$ref": "#/components/schemas/KeptProcess"
+            },
+            "title": "Kept",
+            "type": "array"
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/UnstoppedProcess"
+            },
+            "title": "Failed",
+            "type": "array"
+          }
+        },
+        "title": "ProcessSettleResult",
         "type": "object"
       },
       "ProcessStopParams": {
@@ -34963,6 +35269,90 @@
           "killed"
         ],
         "title": "ProcessStopResult",
+        "type": "object"
+      },
+      "ProcessUpdateParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeclaredProcessKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "keep_running": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keep Running"
+          }
+        },
+        "required": [
+          "process_id"
+        ],
+        "title": "ProcessUpdateParams",
+        "type": "object"
+      },
+      "ProcessUpdateResult": {
+        "additionalProperties": false,
+        "properties": {
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProcessKind"
+          },
+          "keep_running": {
+            "title": "Keep Running",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "process_id",
+          "kind",
+          "keep_running"
+        ],
+        "title": "ProcessUpdateResult",
         "type": "object"
       },
       "ProfileCanonicalSession": {
@@ -42357,6 +42747,168 @@
         "title": "RoomTombstone",
         "type": "object"
       },
+      "RosterFinished": {
+        "additionalProperties": false,
+        "description": "A job that ended (or became a service: ``ready``), or a service marked Keep running that is gone.",
+        "properties": {
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DeclaredProcessKind"
+          },
+          "ended_at": {
+            "title": "Ended At",
+            "type": "number"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "boolean"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/FinishedReason"
+          },
+          "announce": {
+            "title": "Announce",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "event_id",
+          "process_id",
+          "session_id",
+          "command",
+          "kind",
+          "ended_at",
+          "exit_code",
+          "failed",
+          "reason",
+          "announce"
+        ],
+        "title": "RosterFinished",
+        "type": "object"
+      },
+      "RosterProcess": {
+        "additionalProperties": false,
+        "description": "One running background process of the profile, for a list across chats.",
+        "properties": {
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "session_title": {
+            "title": "Session Title",
+            "type": "string"
+          },
+          "from_subagent": {
+            "title": "From Subagent",
+            "type": "boolean"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "project_name": {
+            "title": "Project Name",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProcessKind"
+          },
+          "keep_running": {
+            "title": "Keep Running",
+            "type": "boolean"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "number"
+          },
+          "memory_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Bytes"
+          }
+        },
+        "required": [
+          "process_id",
+          "session_id",
+          "session_title",
+          "from_subagent",
+          "project_id",
+          "project_name",
+          "command",
+          "kind",
+          "keep_running",
+          "address",
+          "started_at",
+          "memory_bytes"
+        ],
+        "title": "RosterProcess",
+        "type": "object"
+      },
       "RuleProposal": {
         "additionalProperties": false,
         "description": "The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):\nthis profile's ``command_allowlist`` entries for these detector keys. Present only when saving\none is safe, so a client offers \"save a rule for next time\" on an expired card only then.",
@@ -48009,6 +48561,76 @@
         "title": "SessionsChangedPayload",
         "type": "object"
       },
+      "SettledChat": {
+        "additionalProperties": false,
+        "description": "A chat the user has settled, by any of its stored ids, and how far it had come then.",
+        "properties": {
+          "session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Session Ids",
+            "type": "array"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "last_active": {
+            "title": "Last Active",
+            "type": "number"
+          },
+          "message_count": {
+            "title": "Message Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_ids",
+          "last_active",
+          "message_count"
+        ],
+        "title": "SettledChat",
+        "type": "object"
+      },
+      "SettledProcess": {
+        "additionalProperties": false,
+        "properties": {
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProcessKind"
+          }
+        },
+        "required": [
+          "process_id",
+          "session_id",
+          "kind"
+        ],
+        "title": "SettledProcess",
+        "type": "object"
+      },
       "SetupBeat": {
         "enum": [
           "name",
@@ -51710,6 +52332,26 @@
             "title": "Background",
             "type": "integer"
           },
+          "jobs": {
+            "default": 0,
+            "title": "Jobs",
+            "type": "integer"
+          },
+          "services": {
+            "default": 0,
+            "title": "Services",
+            "type": "integer"
+          },
+          "unknown": {
+            "default": 0,
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "follow_ups": {
+            "default": 0,
+            "title": "Follow Ups",
+            "type": "integer"
+          },
           "tasks": {
             "items": {
               "$ref": "#/components/schemas/SubagentRosterTask"
@@ -51732,6 +52374,20 @@
               "$ref": "#/components/schemas/SubagentRosterEntry"
             },
             "title": "Sessions",
+            "type": "array"
+          },
+          "processes": {
+            "items": {
+              "$ref": "#/components/schemas/RosterProcess"
+            },
+            "title": "Processes",
+            "type": "array"
+          },
+          "finished": {
+            "items": {
+              "$ref": "#/components/schemas/RosterFinished"
+            },
+            "title": "Finished",
             "type": "array"
           }
         },
@@ -54313,6 +54969,41 @@
           "text"
         ],
         "title": "UndoRollbackHint",
+        "type": "object"
+      },
+      "UnstoppedProcess": {
+        "additionalProperties": false,
+        "properties": {
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProcessKind"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          }
+        },
+        "required": [
+          "process_id",
+          "session_id",
+          "kind",
+          "error"
+        ],
+        "title": "UnstoppedProcess",
         "type": "object"
       },
       "Usage": {

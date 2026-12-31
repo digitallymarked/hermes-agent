@@ -11,6 +11,7 @@ import sys
 from functools import partial
 from typing import Any, List, Optional
 
+from terminal_backends.process_kind import UNDECLARED, UNKNOWN, Declared
 from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -84,6 +85,20 @@ _ROUTING_FIELDS = (
 )
 
 
+# A launch that does not say what it is: shown to the user as unknown, neither waited for nor stopped with the chat.
+_UNDECLARED_KIND_HINT = (
+    "kind was not declared, so the user sees this process as unknown. Declare it now with "
+    "process_manage(action='set_kind', session_id=..., data='job' or 'service'), and pass kind on every background launch."
+)
+
+
+def declared_launch(kind: Optional[str], ready: Optional[str]) -> Declared:
+    """What the launch says of its process. A ready line belongs to work that turns into a service, so it makes the
+    launch a job until then, whatever ``kind`` says."""
+    ready = (ready or "").strip()
+    return Declared(kind="job" if ready else kind or "unknown", ready_pattern=ready)
+
+
 def _looks_like_homebrew_ci_poller(command: str) -> bool:
     has_gh = "gh pr view" in command or "gh pr checks" in command
     has_jq = " jq " in command or "| jq" in command or "$(jq" in command
@@ -105,7 +120,8 @@ def _stamp_gateway_routing(proc_session, get_session_env) -> None:
 
 
 def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, task_id,
-           session_key, effective_pty, persist_on_release: bool = False, allow_cwd_fallback: bool = False):
+           session_key, effective_pty, persist_on_release: bool = False, allow_cwd_fallback: bool = False,
+           declared: Declared = UNDECLARED):
     from tools.user_device.binding import current_process_owner  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
     # The device environment is shared by a chat and its children, not the owner of their jobs.
     call = current_call.get() if env_type == "device" else None
@@ -114,7 +130,7 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
     owner = current_process_owner() or task_id or effective_task_id
     common = dict(command=command, cwd=cwd, task_id=effective_task_id,
                   owner_task_id=owner, session_key=session_key,
-                  persist_on_release=persist_on_release)
+                  persist_on_release=persist_on_release, declared=declared)
     if env_type == "local":
         return process_registry.spawn_local(
             env_vars=env.env if hasattr(env, 'env') else None, use_pty=effective_pty,
@@ -193,6 +209,7 @@ def spawn_background_process(
     persist_on_release: bool = False,
     mounted_host: Optional[str] = None,
     auto_backgrounded: bool = False,
+    declared: Declared = UNDECLARED,
 ) -> str:
     """Spawn *command* as a tracked background process and return the JSON result.
 
@@ -217,10 +234,14 @@ def spawn_background_process(
             process_registry, env=env, env_type=env_type, command=command, cwd=effective_cwd,
             effective_task_id=effective_task_id, task_id=task_id, session_key=session_key,
             effective_pty=effective_pty, persist_on_release=persist_on_release,
-            allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
+            declared=declared, allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
         )
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}
+        if declared.kind == UNKNOWN:
+            result_data["kind_hint"] = _UNDECLARED_KIND_HINT
+        else:
+            result_data["kind"] = declared.kind
         if persist_on_release:
             result_data["persist_on_release"] = True
         if effective_cwd:

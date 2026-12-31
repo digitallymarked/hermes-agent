@@ -1,0 +1,348 @@
+"""``subagent.roster``'s processes and the ``process.*`` verbs: whose chat a process is, what a settle stops, and what a
+finished job tells the sidebar. Real processes, real stores of two profiles."""
+
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from persistence.conversation.sessions import SessionLineageKind
+from terminal_backends.process_kind import Declared
+from tests.fixtures.storage_seed import seed_messages, seed_session
+
+pytestmark = pytest.mark.platforms("posix")
+
+SERVICE, JOB = Declared("service"), Declared("job")
+
+
+def until(check, seconds=10.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class Host:
+    """One gateway process with a launch profile and ``coach``."""
+
+    def __init__(self, server, registry, stores, homes):
+        self.server, self.registry, self.stores, self.homes = server, registry, stores, homes
+
+    def call(self, name, **params):
+        answer = self.server.handle_request({"jsonrpc": "2.0", "id": 1, "method": name, "params": params})
+        return answer.get("result") or answer["error"]
+
+    def chat(self, session_id, project_id=None, profile="default", **fields):
+        store = self.stores[profile]
+        seed_session(store, session_id, fields.pop("source", "desktop"), title=fields.pop("title", session_id.title()), **fields)
+        seed_messages(store, session_id, {"role": "user", "content": "hello"})
+        if project_id:
+            from tests.fixtures.storage_holder import raw_holder
+            raw_holder(store)._execute_write(
+                lambda conn: conn.execute("UPDATE sessions SET project_id=? WHERE id=?", (project_id, session_id)))
+        return session_id
+
+    def start(self, chat, declared=SERVICE, command="exec sleep 60", profile="default"):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        token = set_hermes_home_override(self.homes[profile])
+        try:
+            process = self.registry.spawn_local(command, session_key=f"key-{chat}", declared=declared)
+        finally:
+            reset_hermes_home_override(token)
+        process.parent_session_id = chat
+        return process
+
+    def mark(self, chat, profile="default"):
+        store = self.stores[profile]
+        record = store.sessions.get(chat)
+        return {"session_ids": [chat], "profile": profile, "last_active": store.sessions.last_active(chat),
+                "message_count": record.message_count}
+
+    def settle(self, *chats, settled=None, profile="default"):
+        marks = [self.mark(chat, profile) for chat in chats] if settled is None else settled
+        return self.call("process.settle", profile=profile, session_ids=list(chats), settled=marks)
+
+    def counts(self, chat, **params):
+        row = next((r for r in self.call("subagent.roster", **params)["sessions"] if r["session_id"] == chat), None)
+        return row and {key: row[key] for key in ("background", "jobs", "services", "unknown", "follow_ups")}
+
+    def finished(self, **params):
+        return {row["event_id"]: row for row in self.call("subagent.roster", **params)["finished"]}
+
+
+@pytest.fixture()
+def host(tmp_path, monkeypatch):
+    from agent import secret_scope
+    from agent.subagents import registry as subagents
+    from persistence_assembly import open_persistence, profile_scope
+    from terminal_backends import process_registry as registry_module
+    from tui_gateway import launch_profile_policy, process_roster, server
+
+    launch, coach = tmp_path / "home", tmp_path / "home" / "profiles" / "coach"
+    coach.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
+    monkeypatch.setattr(server, "_hermes_home", launch)
+    monkeypatch.setattr(server, "_served_profile_homes", set())
+    monkeypatch.setattr(subagents, "_active_subagents", {})
+    monkeypatch.setattr(subagents, "_active_subagents_lock", threading.RLock())
+    monkeypatch.setattr(process_roster, "_MEMORY_TTL_S", 0.0)
+    registry = registry_module.ProcessRegistry()
+    monkeypatch.setattr(registry_module, "process_registry", registry)
+    stores = {"default": open_persistence(profile_scope(home=launch)), "coach": open_persistence(profile_scope(home=coach))}
+    monkeypatch.setattr(server, "_get_db", lambda: stores["default"])
+    yield Host(server, registry, stores, {"default": launch, "coach": coach})
+    registry.kill_all(source="test")
+    for store in stores.values():
+        store.close()
+
+
+def project(name, *agents):
+    from hermes_cli import projects_db
+    with projects_db.connect_closing() as conn:
+        return projects_db.create_project(conn, name=name, agents=agents or ["default"])
+
+
+# ── whose process it is ──────────────────────────────────────────────────────
+
+
+def test_a_subagents_process_is_the_delegating_chats(host):
+    host.chat("chat")
+    host.chat("helper", source="subagent", parent_session_id="chat", lineage_kind=SessionLineageKind.DELEGATE)
+    host.chat("branch", parent_session_id="chat", lineage_kind=SessionLineageKind.BRANCH)
+    host.start("helper")
+    host.start("branch", JOB)
+
+    assert host.counts("chat") == {"background": 1, "jobs": 0, "services": 1, "unknown": 0, "follow_ups": 0}
+    assert host.counts("branch")["jobs"] == 1, "a branch is a chat of its own"
+    listed = {p["session_id"]: p for p in host.call("subagent.roster")["processes"]}
+    assert listed["chat"]["from_subagent"] and not listed["branch"]["from_subagent"]
+    assert listed["chat"]["session_title"] == "Chat" and listed["chat"]["memory_bytes"] > 0
+
+
+def test_a_profile_is_never_told_of_anothers_processes(host):
+    host.chat("chat")
+    host.chat("run", profile="coach")
+    mine, theirs = host.start("chat"), host.start("run", profile="coach")
+
+    assert [p["process_id"] for p in host.call("subagent.roster")["processes"]] == [mine.id]
+    assert [p["process_id"] for p in host.call("subagent.roster", profile="coach")["processes"]] == [theirs.id]
+    for verb, more in (("process.end", {}), ("process.update", {"kind": "job"})):
+        assert host.call(verb, process_id=theirs.id, session_id="run", **more)["code"] == 4044
+        assert host.call(verb, process_id=theirs.id, **more)["code"] == 4044
+    assert not theirs.exited and theirs.kind == "service"
+
+
+def test_a_process_whose_chat_is_gone_is_listed_without_one(host):
+    process = host.start("deleted")
+    (row,) = host.call("subagent.roster")["processes"]
+    assert (row["process_id"], row["session_id"]) == (process.id, None)
+    assert host.call("subagent.roster", profile="coach")["processes"] == []
+    assert host.call("process.end", process_id=process.id)["stopped"] is True
+
+
+def test_stopping_and_changing_a_process_needs_its_own_chat(host):
+    host.chat("chat"), host.chat("other")
+    process = host.start("chat", Declared())
+    assert host.call("process.end", process_id=process.id, session_id="other")["code"] == 4044
+    assert host.call("process.end", process_id=process.id)["code"] == 4044
+    changed = host.call("process.update", process_id=process.id, session_id="chat", kind="service", keep_running=True)
+    assert changed == {"process_id": process.id, "kind": "service", "keep_running": True}
+    assert host.call("process.end", process_id=process.id, session_id="chat") == {
+        "process_id": process.id, "stopped": True, "error": None}
+    assert host.finished() == {}, "a stop the user asked for is no news"
+
+
+# ── settling ─────────────────────────────────────────────────────────────────
+
+
+def test_settling_stops_the_chats_services_with_everything_under_them(host):
+    host.chat("chat")
+    host.chat("helper", source="subagent", parent_session_id="chat", lineage_kind=SessionLineageKind.DELEGATE)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    # The shell stays the parent, as under `npm run dev`.
+    server = host.start("chat", command=f"{sys.executable} -m http.server {port} --bind 127.0.0.1; true")
+    helpers, silent, kept = host.start("helper"), host.start("chat", Declared()), host.start("chat")
+    host.registry.set_keep_running(kept.id, True)
+
+    def listening():
+        with socket.socket() as client:
+            return client.connect_ex(("127.0.0.1", port)) == 0
+    assert until(listening)
+
+    result = host.settle("chat")
+    assert {p["process_id"] for p in result["stopped"]} == {server.id, helpers.id}
+    assert [(p["process_id"], p["reason"]) for p in result["kept"]] == [(kept.id, "keep_running")]
+    assert result["failed"] == [] and not listening()
+    assert not silent.exited and not kept.exited
+    assert host.registry.completion_queue.empty()
+
+
+def test_what_a_settled_chat_leaves_up_no_longer_calls_it(host):
+    host.chat("chat")
+    kept = host.start("chat", command="sleep 0.5; echo READY; exec sleep 60")
+    kept.watch_patterns, kept.notify_on_complete = ["READY"], True
+    host.registry.set_keep_running(kept.id, True)
+    host.settle("chat")
+    assert until(lambda: "READY" in kept.output_buffer)
+    host.registry.kill_process(kept.id, consume_output=False)
+    assert host.registry.completion_queue.empty()
+
+
+@pytest.mark.parametrize("change", ["message", "reopened"])
+def test_a_chat_that_moved_on_keeps_its_server(host, change):
+    host.chat("chat")
+    process, seen = host.start("chat"), [host.mark("chat")]
+    if change == "message":
+        seed_messages(host.stores["default"], "chat", {"role": "user", "content": "one more thing"})
+    else:
+        seen = []
+    result = host.settle("chat", settled=seen)
+    assert result["stopped"] == [] and [p["reason"] for p in result["kept"]] == ["chat_open"]
+    assert not process.exited
+
+
+def test_a_projects_services_stop_with_its_last_open_chat(host):
+    bakery = project("Bakery")
+    for chat in ("menu", "photos", "drafts"):
+        host.chat(chat, bakery)
+    host.chat("alone")
+    menu, photos, alone = host.start("menu"), host.start("photos"), host.start("alone")
+    kept = host.start("photos")
+    host.registry.set_keep_running(kept.id, True)
+    host.stores["default"].sessions.set_archived("drafts", True)
+
+    first = host.settle("menu")
+    assert first["stopped"] == []
+    assert [(p["process_id"], p["reason"], p["project_name"], p["open_chats"]) for p in first["kept"]] == [
+        (menu.id, "project", "Bakery", 1)]
+    assert not menu.exited
+
+    last = host.settle("photos", settled=[host.mark("menu"), host.mark("photos")])
+    assert {p["process_id"] for p in last["stopped"]} == {menu.id, photos.id}
+    assert [p["process_id"] for p in last["kept"]] == [kept.id]
+    assert not alone.exited and not kept.exited
+
+
+def test_settling_both_chats_of_a_project_at_once_stops_its_services(host):
+    bakery = project("Bakery")
+    host.chat("menu", bakery), host.chat("photos", bakery)
+    processes = {host.start("menu").id, host.start("photos").id}
+    assert {p["process_id"] for p in host.settle("menu", "photos")["stopped"]} == processes
+
+
+def test_a_shared_projects_open_chat_of_another_agent_counts(host):
+    shared = project("Shared", "default", "coach")
+    host.chat("menu", shared)
+    host.chat("run", shared, profile="coach")
+    process, theirs = host.start("menu"), host.start("run", profile="coach")
+    assert [p["open_chats"] for p in host.settle("menu")["kept"]] == [1]
+    result = host.settle("menu", settled=[host.mark("menu"), host.mark("run", "coach")])
+    assert {p["process_id"] for p in result["stopped"]} == {process.id, theirs.id}
+
+
+def test_open_chats_that_cannot_be_read_leave_everything_up(host, monkeypatch):
+    bakery = project("Bakery")
+    host.chat("menu", bakery)
+    process = host.start("menu")
+    monkeypatch.setattr("hermes_cli.projects_db.get_project", lambda *a, **k: 1 / 0)
+    result = host.settle("menu")
+    assert result["stopped"] == [] and [p["reason"] for p in result["kept"]] == ["unconfirmed"]
+    assert not process.exited
+
+
+def test_a_stop_that_fails_is_told(host, monkeypatch):
+    host.chat("chat")
+    process = host.start("chat")
+    with monkeypatch.context() as patched:
+        patched.setattr(host.registry, "kill_process", lambda *a, **k: {"status": "error", "error": "still alive"})
+        result = host.settle("chat")
+    assert [(p["process_id"], p["error"]) for p in result["failed"]] == [(process.id, "still alive")]
+
+
+# ── finished jobs ────────────────────────────────────────────────────────────
+
+
+def ended(process):
+    assert until(lambda: process._completion_event.is_set())
+    return process
+
+
+def test_a_quiet_job_is_working_then_announced_once(host):
+    host.chat("chat")
+    job, second, service = host.start("chat", JOB, "sleep 0.4"), host.start("chat", JOB), host.start("chat")
+    assert host.counts("chat") == {"background": 3, "jobs": 2, "services": 1, "unknown": 0, "follow_ups": 0}
+    assert host.finished() == {}
+
+    ended(job)
+    assert host.counts("chat")["jobs"] == 1
+    row = host.finished()[job.id]
+    assert (row["session_id"], row["announce"], row["failed"], row["ended_at"]) == ("chat", True, False, job.exited_at)
+    assert not second.exited and not service.exited
+
+
+def test_failures_are_told_apart_from_stops(host):
+    host.chat("chat")
+    failed, stopped, cut = ended(host.start("chat", JOB, "exit 3")), host.start("chat", JOB), host.start("chat", JOB)
+    host.registry.kill_process(stopped.id)
+    host.registry.kill_process(cut.id, source="gateway_shutdown")
+    rows = host.finished()
+    assert {event: (row["failed"], row["reason"], row["exit_code"]) for event, row in rows.items()} == {
+        failed.id: (True, "exited", 3), cut.id: (True, "gateway_stopped", -15)}
+
+
+def test_a_job_with_a_turn_to_come_keeps_the_chat_working(host):
+    host.chat("chat")
+    job = host.start("chat", JOB, "sleep 0.2")
+    job.notify_on_complete = True
+    ended(job)
+    assert host.counts("chat")["follow_ups"] == 1 and host.finished() == {}
+
+    host.registry.completion_queue.get_nowait()  # handed over: its turn has not begun yet
+    job.follow_up_at = time.time()
+    assert host.counts("chat")["follow_ups"] == 1
+    time.sleep(0.02)
+    seed_messages(host.stores["default"], "chat", {"role": "assistant", "content": "It is done."})
+    assert host.counts("chat") is None and host.finished() == {}
+
+
+def test_a_finished_job_is_the_same_news_after_a_restart(host, monkeypatch):
+    from terminal_backends import process_registry as registry_module
+    host.chat("chat")
+    job = ended(host.start("chat", JOB, "true"))
+    before = host.finished()
+    monkeypatch.setattr(registry_module, "process_registry", registry_module.ProcessRegistry())
+    assert host.finished() == before and set(before) == {job.id}
+    seed_messages(host.stores["default"], "chat", {"role": "user", "content": "thanks"})
+    assert host.finished() == {}
+
+
+def test_a_ready_server_ends_the_job_part(host):
+    host.chat("chat")
+    process = host.start("chat", Declared("job", "Local:"), "sleep 0.3; echo Local: http://localhost:4000; exec sleep 60")
+    assert host.counts("chat")["jobs"] == 1
+    assert until(lambda: process.kind == "service")
+    assert host.counts("chat")["services"] == 1
+    row = host.finished()[f"{process.id}:ready"]
+    assert row["announce"] and not row["failed"] and row["reason"] == "ready"
+    assert host.call("subagent.roster")["processes"][0]["address"] == "http://localhost:4000"
+
+
+def test_a_kept_service_the_gateway_took_down_is_said_to_be_gone(host):
+    host.chat("chat")
+    kept, plain = host.start("chat"), host.start("chat")
+    host.registry.set_keep_running(kept.id, True)
+    host.registry.kill_all(source="gateway_shutdown")
+    roster = host.call("subagent.roster")
+    assert roster["processes"] == [] and plain.exited
+    assert [(r["process_id"], r["kind"], r["reason"], r["announce"]) for r in roster["finished"]] == [
+        (kept.id, "service", "gateway_stopped", False)]
