@@ -129,6 +129,14 @@ it('is folded to a count, and lists each process with its chat, kind, age, memor
   expect(openChat).toHaveBeenCalledWith('menu', expect.objectContaining({ id: 'menu' }))
 })
 
+it('names a process by its command, without the folders before it', () => {
+  $runningShelfOpen.set(true)
+  read([process('a', { command: 'cd "/Users/me/My site" && npm run dev' }), process('b', { command: '/opt/bin/node /srv/app.js' })])
+  mount()
+  expect(screen.getByText('npm run dev')).toBeTruthy()
+  expect(screen.getByText('node /srv/app.js')).toBeTruthy()
+})
+
 it('labels a settled chat\u2019s server that its project shares', () => {
   $runningShelfOpen.set(true)
   read([process('site', { project_id: 'p', project_name: 'Bakery' })])

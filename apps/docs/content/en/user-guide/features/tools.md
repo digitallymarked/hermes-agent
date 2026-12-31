@@ -274,6 +274,24 @@ wrappers, command substitutions (`$(...)`, backticks, `<(...)`) and commands
 whose approval category would change without the `&` are still refused with
 guidance, because Hermes cannot safely tell which part should keep running.
 
+### Jobs and services
+
+Each background launch says what it is for. `kind="job"` ends by itself (a build, a test run); its chat counts as working
+until it does. `kind="service"` stays up until stopped (a dev server, a watcher, a tunnel, a database); its chat does not
+wait for it. The kind is independent of `notify` and is never guessed: a launch without one is of unknown kind, which
+holds no chat and is never stopped automatically.
+
+```python
+terminal(command="npm run dev", background=true, kind="service")
+# One command that builds and then serves: a job until an output line contains `ready`, a service from then on.
+terminal(command="npm run build && npm start", background=true, kind="job", ready="Local:")
+process_manage(action="set_kind", session_id="proc_abc123", data="service http://localhost:3000")  # correct it later
+```
+
+A job that ends before its `ready` line has failed, whatever its exit code. A client that lets you settle chats can ask the
+gateway to stop a settled chat's services (`process.settle`). Services marked Keep running stay up, and so do those of a
+project that still has an open chat. No background process survives a gateway restart.
+
 ### Repeated waits on a quiet process
 
 When the agent calls `process(action="wait")` or `process(action="poll")` twice in a row on a

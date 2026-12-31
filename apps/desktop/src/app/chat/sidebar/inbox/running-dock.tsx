@@ -35,7 +35,13 @@ const MIB = 1024 * 1024
 const memoryText = (bytes: number): string =>
   bytes >= 1024 * MIB ? `${(bytes / (1024 * MIB)).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / MIB))} MB`
 
-const firstLine = (command: string): string => command.trim().split('\n')[0]
+/** The command without what hides it in a narrow list: the folder it runs in, and the way to its program. */
+const nameOf = (command: string): string =>
+  command
+    .trim()
+    .split('\n')[0]
+    .replace(/^cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*/, '')
+    .replace(/^(?:exec\s+)?\/\S*\/(?=\S)/, '')
 
 /** What sets this process apart from one that simply stops with its chat. */
 function standing(process: RunningProcess, settled: boolean, copy: RunningCopy): null | string {
@@ -57,7 +63,7 @@ function RunningRow({ onOpenChat, process, row }: RowProps) {
   const copy = useRunningCopy()
   const { t } = useI18n()
   const { address, kind, keep_running, memory_bytes, project_name, session_id, session_title } = process
-  const name = firstLine(process.command)
+  const name = nameOf(process.command)
   const { unit, value } = coarseElapsed(Date.now() - process.started_at * 1000)
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
   const mark = standing(process, Boolean(row?.settled_at), copy)
@@ -131,13 +137,13 @@ function RunningRow({ onOpenChat, process, row }: RowProps) {
 
 function LostRow({ server }: { server: EndedProcess }) {
   const copy = useRunningCopy()
-  const name = firstLine(server.command)
+  const name = nameOf(server.command)
 
   return (
     <li className="portal-running-row" data-lost="" data-slot="lost-server">
       <div className="portal-running-text">
         <span className="portal-running-name">{name}</span>
-        <span className="portal-running-meta">{server.reason === 'exited' ? copy.lost : copy.gone}</span>
+        <span className="portal-running-meta">{server.reason === 'gateway_stopped' ? copy.gone : copy.lost}</span>
       </div>
       <Tip label={copy.dismiss}>
         <Button
