@@ -161,12 +161,13 @@ export const clearProcessReads = (): void => $reads.set({})
 
 // The user opened a chat: what its jobs came to is no longer news.
 $selectedStoredSessionId.listen(id => {
-  if (!id) {
+  const told = $told.get()
+
+  if (!id || Object.values(told).every(({ key }) => key === null)) {
     return
   }
 
   const ids = new Set(lineageAliases(id, ownerLookupSessionRows()))
-  const told = $told.get()
 
   const read = Object.entries(told).filter(
     ([, { key }]) => key !== null && ids.has((JSON.parse(key) as string[])[2])
