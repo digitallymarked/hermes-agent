@@ -24,23 +24,30 @@ interface SectionProps {
   sessions: SessionInfo[]
 }
 
-interface DockProps {
-  children: ReactNode
+interface DockHeaderProps {
   count: number
   label: string
-  name: 'settled' | 'working'
   onToggle: () => void
   open: boolean
 }
+
+interface DockProps extends DockHeaderProps {
+  children: ReactNode
+  name: 'settled' | 'working'
+}
+
+export const InboxDockHeader = ({ count, label, onToggle, open }: DockHeaderProps) => (
+  <RowButton aria-expanded={open} className="portal-inbox-dock-header" onClick={onToggle}>
+    <span>{label}</span> <span className="portal-inbox-dock-count">{count}</span>
+    <ChevronDown aria-hidden className="portal-inbox-dock-chevron" />
+  </RowButton>
+)
 
 /** A counted section under the list. Its chevron points into the page while it is closed, and down once it is open. */
 function InboxDock({ children, count, label, name, onToggle, open }: DockProps) {
   return (
     <section aria-label={label} className="portal-inbox-dock" data-dock={name}>
-      <RowButton aria-expanded={open} className="portal-inbox-dock-header" onClick={onToggle}>
-        <span>{label}</span> <span className="portal-inbox-dock-count">{count}</span>
-        <ChevronDown aria-hidden className="portal-inbox-dock-chevron" />
-      </RowButton>
+      <InboxDockHeader count={count} label={label} onToggle={onToggle} open={open} />
       {open && <div className="portal-inbox-dock-list">{children}</div>}
     </section>
   )

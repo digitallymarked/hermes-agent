@@ -1251,7 +1251,7 @@ class AuthorityConnection:
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin',
+                                   'hermes_launched', 'launched_from', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin',
                                    'display_kind', 'title_preview', 'reply_to',
                                    'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
         if forbidden or (params.get('observe_computer') and not self.native_owner):
@@ -1264,6 +1264,7 @@ class AuthorityConnection:
         from gateway.session_surface import submit_surface_fields
         from gateway.session_cli_turn import submit_cli_turn_fields
         payload = {'text': params.get('text'), **admit_finite(params, submitter=(self, ref)), **submit_surface_fields(params),
+                   **({'launched_from': params['launched_from']} if 'launched_from' in params else {}),
                    **submit_display_fields(params), **submit_cli_turn_fields(params)}
         if 'attachments' in params:
             payload['attachments'] = params['attachments']

@@ -59,7 +59,7 @@
   border-top: 1px solid var(--ui-stroke-tertiary);
 }
 
-.portal-inbox-dock[data-dock='working'] {
+.portal-inbox-dock:is([data-dock='working'], [data-dock='running']) {
   max-height: 30%;
 }
 
@@ -90,6 +90,83 @@
   font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Running: what the chats have up, each with its chat and what can be done ── */
+
+.portal-running-list {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block-end: 0.375rem;
+  scrollbar-width: thin;
+}
+
+.portal-running-row {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-start;
+  padding-block: 0.25rem;
+  padding-inline: calc(var(--portal-sidebar-gutter) + var(--inbox-card-start)) calc(var(--portal-sidebar-gutter) + 0.25rem);
+  color: var(--ui-text-tertiary);
+}
+
+.portal-running-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.125rem;
+}
+
+.portal-running-text > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-running-name {
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-caption-size);
+}
+
+.portal-running-row[data-lost] .portal-running-name {
+  text-decoration: line-through;
+}
+
+.portal-running-link,
+.portal-running-meta,
+.portal-running-notice {
+  color: var(--portal-sidebar-meta);
+  font-size: var(--portal-type-meta-size);
+}
+
+.portal-inbox .portal-running-link {
+  border-radius: 0.25rem;
+}
+
+.portal-inbox .portal-running-link:hover {
+  color: var(--ui-text-primary);
+  text-decoration: underline;
+}
+
+.portal-running-notice {
+  flex: none;
+  padding-block: 0.25rem 0.375rem;
+  padding-inline: calc(var(--portal-sidebar-gutter) + var(--inbox-card-start)) calc(var(--portal-sidebar-gutter) + var(--inbox-card-end));
+}
+
+.portal-running-notice:first-child {
+  padding-block-start: 0.625rem;
+}
+
+.portal-running-notice[data-trouble],
+.portal-inbox-failed {
+  color: var(--ui-red);
 }
 
 .portal-inbox-dock-chevron {
@@ -223,6 +300,11 @@
 .portal-inbox-name > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.portal-inbox-fact {
+  flex: none;
+  white-space: nowrap;
 }
 
 .portal-inbox-icon {

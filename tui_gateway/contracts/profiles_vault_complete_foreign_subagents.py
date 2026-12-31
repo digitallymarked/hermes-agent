@@ -761,20 +761,179 @@ class SubagentRosterTask(Result):
     started_at: float | None
 
 
+class ProcessKind(WireEnum):
+    """What a background process is for, as its launcher declared it."""
+
+    job = "job"
+    service = "service"
+    unknown = "unknown"
+
+
+class DeclaredProcessKind(WireEnum):
+    job = "job"
+    service = "service"
+
+
+class RosterProcess(Result):
+    """One running background process of the profile, for a list across chats."""
+
+    process_id: str
+    #: The chat it belongs to, the delegating one for a subagent's; null when that chat is gone.
+    session_id: str | None
+    session_title: str
+    from_subagent: bool
+    #: The profile whose separate ``hermes chat -q`` run started it, when a turn of this chat launched that run.
+    helper: str | None = None
+    project_id: str | None
+    project_name: str
+    command: str
+    kind: ProcessKind
+    keep_running: bool
+    #: Its launcher's few words for the user, "" without any.
+    label: str = ""
+    #: The http(s) URL or ``host:port`` its launcher or its own ready line named; never probed.
+    address: str | None
+    started_at: float
+    #: Resident memory of its whole process tree; null when this host cannot read it.
+    memory_bytes: int | None
+
+
+class FinishedReason(WireEnum):
+    exited = "exited"
+    ready = "ready"
+    lost = "lost"
+    gateway_stopped = "gateway_stopped"
+
+
+class RosterFinished(Result):
+    """A job that ended (or became a service: ``ready``), or a service marked Keep running that is gone."""
+
+    event_id: str
+    process_id: str
+    session_id: str
+    #: Its launcher's words for it, "" without any.
+    label: str = ""
+    command: str
+    kind: DeclaredProcessKind
+    ended_at: float
+    exit_code: int | None
+    failed: bool
+    reason: FinishedReason
+    #: No turn of the chat speaks of it, so the client marks the chat finished.
+    announce: bool
+
+
 class SubagentRosterEntry(Result):
     session_id: str
     subagents: int = 0
+    #: Every running background process, whatever its kind (all a client older than ``kind`` reads).
     background: int = 0
+    jobs: int = 0
+    services: int = 0
+    unknown: int = 0
+    #: Processes that ended and whose turn in this chat is still to come or running.
+    follow_ups: int = 0
     tasks: list[SubagentRosterTask] = Field(default_factory=list)
 
 
 class SubagentRosterResult(Result):
     sessions: list[SubagentRosterEntry] = Field(default_factory=list)
+    processes: list[RosterProcess] = Field(default_factory=list)
+    finished: list[RosterFinished] = Field(default_factory=list)
 
 
 method("subagent.roster", params=ProfileParams, result=SubagentRosterResult,
        doc="Per-conversation counts of live delegated children and running background processes, limited to "
-           "conversations stored in the named profile (launch profile when omitted). Needs no attached session.")
+           "conversations stored in the named profile (launch profile when omitted), with those processes and the jobs "
+           "that ended. Needs no attached session.")
+
+
+class ProcessUpdateParams(ProfileParams):
+    process_id: str
+    #: The chat ``subagent.roster`` names for it; null for a process without one.
+    session_id: str | None = None
+    kind: DeclaredProcessKind | None = None
+    keep_running: bool | None = None
+
+
+class ProcessUpdateResult(Result):
+    process_id: str
+    kind: ProcessKind
+    keep_running: bool
+
+
+method("process.update", params=ProcessUpdateParams, result=ProcessUpdateResult,
+       doc="Declare the kind of one of a chat's running processes, or whether settling the chat leaves it up. "
+           "Needs no attached session; a process of another chat or profile is not found.")
+
+
+class ProcessEndParams(ProfileParams):
+    process_id: str
+    session_id: str | None = None
+
+
+class ProcessEndResult(Result):
+    process_id: str
+    stopped: bool
+    error: str | None
+
+
+method("process.end", params=ProcessEndParams, result=ProcessEndResult,
+       doc="Stop one of a chat's running processes and everything under it. Needs no attached session; a process of "
+           "another chat or profile is not found.")
+
+
+class SettledChat(Params):
+    """A chat the user has settled, by any of its stored ids, and how far it had come then."""
+
+    session_ids: list[str]
+    #: The request's profile when omitted.
+    profile: str | None = None
+    last_active: float
+    message_count: int
+    #: The client no longer counts the chat's pin, which this gateway still holds.
+    unpinned: bool = False
+
+
+class ProcessSettleParams(ProfileParams):
+    #: The chats just settled.
+    session_ids: list[str]
+    #: Every chat this client holds as settled, those included.
+    settled: list[SettledChat]
+
+
+class SettledProcess(Result):
+    process_id: str
+    session_id: str | None
+    kind: ProcessKind
+
+
+class KeptReason(WireEnum):
+    keep_running = "keep_running"
+    project = "project"
+    chat_open = "chat_open"
+    unconfirmed = "unconfirmed"
+
+
+class KeptProcess(SettledProcess):
+    reason: KeptReason
+    project_name: str = ""
+    open_chats: int = 0
+
+
+class UnstoppedProcess(SettledProcess):
+    error: str
+
+
+class ProcessSettleResult(Result):
+    stopped: list[SettledProcess] = Field(default_factory=list)
+    kept: list[KeptProcess] = Field(default_factory=list)
+    failed: list[UnstoppedProcess] = Field(default_factory=list)
+
+
+method("process.settle", params=ProcessSettleParams, result=ProcessSettleResult,
+       doc="Stop the services of chats the user has just settled, except those marked Keep running and those of a "
+           "project that still has an open chat. A chat not named as settled, or that has moved on, counts as open.")
 
 
 class SubagentIdParams(SessionParams):

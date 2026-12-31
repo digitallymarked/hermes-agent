@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
 from gateway.systemd_scope import _stop_systemd_unit
@@ -16,6 +16,10 @@ class ProcessCheckpointMixin:
     def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
         """Subclass supplies the live PID decision. See ProcessRegistry."""
         raise NotImplementedError
+
+    if TYPE_CHECKING:  # ``ProcessKindMixin``'s
+        @staticmethod
+        def _record_lost(session: Any) -> None: ...
 
     # ----- Checkpoint (crash recovery) -----
 
@@ -83,12 +87,23 @@ class ProcessCheckpointMixin:
                 and (_exit_path(log).exists() or self._detached_host_fate(
                     entry.get("pid"), entry.get("host_start_time")) == "running")]
 
+    @staticmethod
+    def _entry_fields(entry: dict[str, Any]) -> dict[str, Any]:
+        """``ProcessSession`` fields of a checkpoint entry; one an older version wrote has the defaults for the rest."""
+        from terminal_backends.process_registry import (  # health: allow PLC0415 -- the registry imports this module
+            _CHECKPOINT_DEFAULTS, _CHECKPOINT_FIELDS)
+        fields = {f: entry.get(f, _CHECKPOINT_DEFAULTS[f]) for f in _CHECKPOINT_FIELDS}
+        fields.update(
+            command=entry.get("command", "unknown"),
+            owner_task_id=entry.get("owner_task_id", "") or entry.get("task_id", ""),
+            started_at=entry.get("started_at", time.time()), sandbox_key=entry.get("sandbox_key", ""))
+        return fields
+
     def recover_from_checkpoint(self) -> int:
         """On gateway startup, probe PIDs from the checkpoint file; returns how many
         were recovered as detached sessions."""
         from terminal_backends.process_registry import (
-            ProcessSession, _CHECKPOINT_FIELDS, _checkpoint_path,
-            _CHECKPOINT_DEFAULTS, _WATCHER_ROUTE_KEYS,
+            ProcessSession, _checkpoint_path, _WATCHER_ROUTE_KEYS,
         )
         from terminal_backends.process_registry_output_log import adoptable_log
 
@@ -145,12 +160,9 @@ class ProcessCheckpointMixin:
                         "retaining checkpoint entry for the next startup",
                         systemd_unit, pid)
                     unresolved_scope_entries.append(entry)
+                self._record_lost(ProcessSession(id=entry["session_id"], detached=True, exited=True, **self._entry_fields(entry)))
                 continue
-            fields = {f: entry.get(f, _CHECKPOINT_DEFAULTS[f]) for f in _CHECKPOINT_FIELDS}
-            fields.update(
-                command=entry.get("command", "unknown"),
-                owner_task_id=entry.get("owner_task_id", "") or entry.get("task_id", ""),
-                started_at=entry.get("started_at", time.time()), sandbox_key=entry.get("sandbox_key", ""))
+            fields = self._entry_fields(entry)
             # detached: no Popen handle, but can report status + kill; a worker spawn's output log
             # (and recorded exit) outlives its spawner, so tail it from the start.
             fields["output_log"] = log

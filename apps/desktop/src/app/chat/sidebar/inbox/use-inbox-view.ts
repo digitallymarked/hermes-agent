@@ -8,6 +8,7 @@ import { $hiddenSidebarAgents } from '@/store/agent-sidebar-preferences'
 import { $heldDrafts } from '@/store/composer'
 import { $settledShelfOpen, $workingDockOpen } from '@/store/inbox-view'
 import { $portalAgentProjects } from '@/store/portal-projects'
+import { $chatProcesses } from '@/store/running-processes'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $removedSessionIds } from '@/store/session-removal'
@@ -24,7 +25,7 @@ import { $sessionTiles } from '@/store/session-states'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 
 import { byChatActivity } from '../portal/agent-chat-order'
-import { filterPortalSessions, sortPortalSessions } from '../portal/portal-session-filter'
+import { effectivePortalOrdering, filterPortalSessions, sortPortalSessions } from '../portal/portal-session-filter'
 import { sessionRowKey } from '../simplified-session-identity'
 import { ambiguousSessionIds } from '../simplified-session-model'
 import type { useAgentSidebar } from '../use-agent-sidebar'
@@ -165,7 +166,15 @@ export function useInboxView(sidebar: AgentSidebar) {
   )
 
   const shelved = searching || showArchived ? [] : listed.filter(row => row.settled_at && !isPinned(row))
-  const sections = arrangeInbox([...visible, ...shelved], stateOf)
+  const processesOf = useStore($chatProcesses)
+  const byActivity = effectivePortalOrdering(sidebar.ordering) === 'updated'
+
+  const sections = arrangeInbox(
+    [...visible, ...shelved],
+    stateOf,
+    byActivity ? row => processesOf(row).news?.at ?? 0 : undefined
+  )
+
   const awake = shelved.filter(row => isLive(stateOf(row)))
 
   useEffect(() => noteWoken(awake), [awake])

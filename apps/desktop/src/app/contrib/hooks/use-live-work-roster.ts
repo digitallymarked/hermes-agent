@@ -1,3 +1,4 @@
+import type { RosterFinished, RosterProcess } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
@@ -14,12 +15,16 @@ import {
 import {
   $liveWorkRoster,
   $liveWorkRosterRoutes,
+  $rosterReadAsked,
+  askForRosterRead,
   rosterSourceHasWork,
   setLiveWorkRosterRoutes,
   setLiveWorkRosterSource
 } from '@/store/live-work-roster'
 import { $portalProjectSessions } from '@/store/portal-projects'
 import { $onBattery, batteryPollInterval } from '@/store/power'
+import { $profiles, normalizeProfileKey } from '@/store/profile'
+import { clearProcessReads, processSources, setProcessRead } from '@/store/running-processes'
 import {
   $cronSessions,
   $gatewayState,
@@ -32,7 +37,7 @@ import {
 import { $delegatingSessionIds } from '@/store/session-dot-state'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
+import { $sessionTiles, $workingSessionIds, knownOwnerForSession } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
 const POLL_MS = 10_000
@@ -52,7 +57,11 @@ const AMBIENT_SOURCE_KEY = '\0ambient'
 
 const isWindowViewed = () => document.visibilityState === 'visible' && document.hasFocus()
 
+const ASKED_READ_DELAY_MS = 250
+
 interface RosterResult {
+  finished?: RosterFinished[]
+  processes?: RosterProcess[]
   sessions?: unknown[]
 }
 
@@ -61,7 +70,13 @@ interface RosterSource {
   covers: string[]
   open: boolean
   owner: SessionOwnerScope
+  /** No row leads to it, so nothing but a slow sweep would notice what it runs. */
+  rowless?: boolean
 }
+
+/** How often a source without an open socket is read again; one with rows and no work is not. */
+const closedCadence = (source: RosterSource, busy: boolean, busyMs: number, idleMs: number): number =>
+  busy ? busyMs : source.rowless ? idleMs : Infinity
 
 const routeOf = (owner: SessionOwnerScope) =>
   isSessionOwnerRoute(owner)
@@ -151,6 +166,18 @@ function rosterSources(): Map<string, RosterSource> {
     }
   }
 
+  // A run that is no chat (`hermes -p <agent> chat -q`) gives its agent no row here, so an agent whose servers would
+  // be listed nowhere is asked too. Only a gateway that tells of processes is worth the extra sockets.
+  if (processSources().length > 0) {
+    for (const { name } of $profiles.get()) {
+      const route = gatewayRouteState(null, name)
+
+      if (!sources.has(route.key) && normalizeProfileKey(name) !== activeGatewayProfileKey()) {
+        sources.set(route.key, { covers: [], open: route.open, owner: name, rowless: true })
+      }
+    }
+  }
+
   return sources
 }
 
@@ -186,6 +213,7 @@ export function useLiveWorkRoster() {
     // (re)connect re-reads them.
     $liveWorkRoster.set({})
     $liveWorkRosterRoutes.set({})
+    clearProcessReads()
 
     if (gatewayState !== 'open') {
       return
@@ -232,6 +260,7 @@ export function useLiveWorkRoster() {
         // A source whose rows left the sidebar mid-read stays pruned.
         if (!cancelled && current.has(key)) {
           setLiveWorkRosterSource(key, Array.isArray(result?.sessions) ? result.sessions : [], at, covers)
+          setProcessRead(key, { ...ownerIdentity(owner), owner }, result)
         }
       } catch (error) {
         if (isMissingRpcMethod(error)) {
@@ -243,6 +272,7 @@ export function useLiveWorkRoster() {
 
         if (!cancelled) {
           setLiveWorkRosterSource(key, null)
+          setProcessRead(key, { ...ownerIdentity(owner), owner }, null)
         }
       } finally {
         inFlight.delete(key)
@@ -271,6 +301,7 @@ export function useLiveWorkRoster() {
       for (const key of Object.keys(roster)) {
         if (!current.has(key)) {
           setLiveWorkRosterSource(key, null)
+          setProcessRead(key, { connectionId: null, owner: undefined, profile: '' }, null)
         }
       }
 
@@ -289,7 +320,7 @@ export function useLiveWorkRoster() {
         const warm =
           hydrate ||
           last === undefined ||
-          (source.open ? now - last >= openCadenceMs : busy && now - last >= coldBusyCadenceMs)
+          now - last >= (source.open ? openCadenceMs : closedCadence(source, busy, coldBusyCadenceMs, idleCadenceMs))
 
         if (due && warm) {
           void readSource(key, source, ambient)
@@ -380,6 +411,40 @@ export function useLiveWorkRoster() {
       }
     }
 
+    let askedTimer: number | undefined
+
+    const readAsked = () => {
+      askedTimer ??= window.setTimeout(() => {
+        askedTimer = undefined
+        const gateway = $gateway.get()
+
+        if (cancelled || !gateway) {
+          return
+        }
+
+        const sources = rosterSources()
+        current = new Set(sources.keys())
+
+        for (const [key, source] of sources) {
+          if (inFlight.has(key)) {
+            // Its answer can predate what was asked about.
+            askForRosterRead()
+          } else if (source.open && !unsupported.has(key) && Date.now() >= (backoff.get(key)?.until ?? 0)) {
+            void readSource(key, source, ambientRequestFor(gateway))
+          }
+        }
+      }, ASKED_READ_DELAY_MS)
+    }
+
+    // The turn about an ended job is over: its chat has finished, as soon as the roster says so.
+    const readWhenTurnEnds = (working: readonly string[], before: readonly string[] = []) => {
+      const ended = before.filter(id => !working.includes(id))
+
+      if (Object.values($liveWorkRoster.get()).some(({ sessions }) => ended.some(id => (sessions[id]?.work ?? 0) > 0))) {
+        askForRosterRead()
+      }
+    }
+
     const syncCurrentRoutes = () => {
       if (!cancelled) {
         syncRosterRoutes(rosterSources())
@@ -394,7 +459,9 @@ export function useLiveWorkRoster() {
       $portalProjectSessions.listen(syncCurrentRoutes),
       $sessionOwnerHintsVersion.listen(syncCurrentRoutes),
       $sessionTiles.listen(syncCurrentRoutes),
-      $sessionsChangeTick.listen(probeSourceOnSessionChange)
+      $sessionsChangeTick.listen(probeSourceOnSessionChange),
+      $rosterReadAsked.listen(readAsked),
+      $workingSessionIds.listen(readWhenTurnEnds)
     ]
 
     let timer: null | number = null
@@ -455,6 +522,7 @@ export function useLiveWorkRoster() {
     return () => {
       cancelled = true
       stopTimer()
+      window.clearTimeout(askedTimer)
 
       for (const handle of sessionTimers.values()) {
         window.clearTimeout(handle)

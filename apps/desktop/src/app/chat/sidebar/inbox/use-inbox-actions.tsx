@@ -5,6 +5,7 @@ import type { MouseEvent } from 'react'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import type { SessionInfo } from '@/hermes'
 import { defaultAgentDisplayName } from '@/store/profile'
+import { $chatProcesses } from '@/store/running-processes'
 import { sessionMatchesStoredId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $settleEra } from '@/store/session-settled'
@@ -15,10 +16,12 @@ import { sessionRowKey } from '../simplified-session-identity'
 import type { useAgentSidebar } from '../use-agent-sidebar'
 import { agentKey, sessionAgentKey } from '../use-simplified-agents'
 
-import { CardCells, CardLine, type CardNames, spokenNames } from './inbox-card'
+import { CardCells, CardLine, type CardNames, spokenBackground, spokenNames } from './inbox-card'
 import { useInboxCopy } from './inbox-copy'
 import { focusPast } from './inbox-focus'
+import { useRunningCopy } from './running-copy'
 import { settleAndTell } from './settle-notice'
+import { settleServers } from './settle-servers'
 import { type PickKind, useInboxSelection } from './use-inbox-selection'
 import type { InboxView } from './use-inbox-view'
 
@@ -61,6 +64,8 @@ export function useInboxActions(
 ) {
   const { canMove, chosen, inSight, isPinned, kindOf, projects, searching } = view
   const copy = useInboxCopy()
+  const running = useRunningCopy()
+  const processesOf = useStore($chatProcesses)
   const era = useStore($settleEra)
 
   const selection = useInboxSelection({
@@ -77,7 +82,14 @@ export function useInboxActions(
   const act = async (chats: readonly SessionInfo[], settled: boolean) => {
     focusPast(chats.map(row => sessionRowKey(row)))
     const seen = chats.map(row => ({ ...row, pinned: isPinned(row) }))
-    await settleAndTell(seen, settled, { era }, { copy, refresh })
+    const { moved } = await settleAndTell(seen, settled, { era }, { copy, refresh })
+
+    if (settled && moved.length > 0) {
+      void settleServers(
+        moved.map(({ row }) => row),
+        running
+      )
+    }
   }
 
   const agentsByKey = new Map(agents.agents.map(agent => [agentKey(agent), agent]))
@@ -134,11 +146,18 @@ export function useInboxActions(
       const kind = kindOf(row)
       const names = namesOf(row)
       const pinned = isPinned(row)
+      const { news, servers } = processesOf(row)
+
+      const background = {
+        failed: news?.failed ? running.jobFailed : undefined,
+        servers: servers > 0 ? running.servers(servers) : undefined
+      }
 
       return {
         card: {
           line: (
             <CardLine
+              background={background}
               move={kind && canMove(row) ? moveOf(row, kind) : undefined}
               names={names}
               now={now}
@@ -148,7 +167,7 @@ export function useInboxActions(
             />
           ),
           mark: <CardCells row={row} />,
-          spoken: [...(pinned ? [t.sidebar.pinned] : []), ...spokenNames(names)]
+          spoken: [...(pinned ? [t.sidebar.pinned] : []), ...spokenNames(names), ...spokenBackground(background)]
         },
         menu: kind ? menuOf(row, kind) : undefined,
         onClick: event => selection.onRowClick(event, row),

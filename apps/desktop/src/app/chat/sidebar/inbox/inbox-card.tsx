@@ -35,6 +35,15 @@ export interface CardNames {
 export const spokenNames = ({ agent, computer, project }: CardNames): string[] =>
   [agent.label, project, computer].filter(name => name !== undefined)
 
+/** What a chat has in the background, in words: a job that failed, and how many servers are up. */
+export interface CardBackground {
+  failed?: string
+  servers?: string
+}
+
+export const spokenBackground = ({ failed, servers }: CardBackground): string[] =>
+  [failed, servers].filter(text => text !== undefined)
+
 /** What a chat's cells and its status say of it. A settled chat has nothing more to say. */
 function useCardState(row: SessionInfo) {
   const unread = useStoreSelector($unreadWriteGuard, guard => guardedUnread(row, guard.get(row.id)))
@@ -198,6 +207,7 @@ function MoveButton({ disabled, kind, onClick, row }: MoveButtonProps) {
 }
 
 interface CardLineProps {
+  background: CardBackground
   /** What the card offers in the place of its time, if it can be settled or reopened. */
   move?: Omit<MoveButtonProps, 'row'>
   names: CardNames
@@ -209,7 +219,7 @@ interface CardLineProps {
 }
 
 /** The line over a card's title. */
-export function CardLine({ move, names, now, pinned, row, saysSettled }: CardLineProps) {
+export function CardLine({ background, move, names, now, pinned, row, saysSettled }: CardLineProps) {
   const copy = useInboxCopy()
   const source = messagingSessionSource(row.source)
 
@@ -223,6 +233,12 @@ export function CardLine({ move, names, now, pinned, row, saysSettled }: CardLin
         )}
         {saysSettled && <span>{copy.settled}</span>}
       </CardNameList>
+      {background.failed && <span className="portal-inbox-fact portal-inbox-failed">{background.failed}</span>}
+      {background.servers && (
+        <span className="portal-inbox-fact" data-slot="server-count">
+          {background.servers}
+        </span>
+      )}
       {source && <SessionSourceBadge source={source} />}
       <span className="portal-inbox-slot">
         <CardStatus now={now} row={row} />

@@ -8,7 +8,7 @@
  * Settling a pinned chat takes its pin off here only: the gateway goes on calling it pinned, and this client looks past
  * that until the chat is pinned again, or its pin is taken off on the gateway.
  */
-import { atom, computed } from 'nanostores'
+import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { $apiRequestLocalMode, $apiRequestScope, ambientOwnerConnectionId } from '@/api/client'
 import { listAllProfileSessions } from '@/api/sessions'
@@ -76,6 +76,8 @@ function readUnpinned(): Set<string> {
 }
 
 const $book = atom<Readonly<Book>>(readBook())
+/** Every settle on record, by `settledKey`. */
+export const $settledRecords: ReadableAtom<Readonly<Book>> = $book
 /** Chats whose pin on the gateway no longer counts here. */
 const $unpinned = atom<ReadonlySet<string>>(readUnpinned())
 /** Settled chats that a whole read of the lists did not find: archived, deleted or hidden there. */

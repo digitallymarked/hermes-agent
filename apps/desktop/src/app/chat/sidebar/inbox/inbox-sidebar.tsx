@@ -39,6 +39,7 @@ import { useInboxCopy } from './inbox-copy'
 import { InboxDrafts } from './inbox-drafts'
 import { InboxProjectFilterContext } from './inbox-project-filter'
 import { InboxChats, type ListProps, LoadMoreRow, SettledDrawer, WorkingDock } from './inbox-sections'
+import { RunningDock } from './running-dock'
 import { useFrameCorner } from './use-frame-corner'
 import { useInboxActions } from './use-inbox-actions'
 import { type InboxView, useInboxView } from './use-inbox-view'
@@ -115,7 +116,8 @@ function InboxListEnd({ onRefresh, sidebar, view }: ListEndProps) {
   )
 }
 
-/** Under the list, always in reach: what runs, and the folded drawer of settled chats. */
+/** Under the list, always in reach: the chats at work, what runs in the background, and the folded drawer of settled
+ *  chats. */
 function InboxDocks({ list, sidebar, view }: { list: ListProps; sidebar: AgentSidebar; view: InboxView }) {
   const { settled, working } = view.sections
 
@@ -126,6 +128,7 @@ function InboxDocks({ list, sidebar, view }: { list: ListProps; sidebar: AgentSi
   return (
     <>
       <WorkingDock list={list} sessions={working} />
+      <RunningDock onOpenChat={list.onResumeSession} rows={view.rows} />
       {!sidebar.showArchived && <SettledDrawer list={list} sessions={settled} />}
     </>
   )
