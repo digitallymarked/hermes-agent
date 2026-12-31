@@ -21,7 +21,6 @@ import uuid
 from contextlib import suppress
 
 from agent.notice_clear import deliver_notice_clear
-from agent.turn_launch import launch_field
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
@@ -888,7 +887,7 @@ class GatewayAgent:
         if getattr(self, "_finite", False):
             params["finite"] = True
             if launched_by_hermes_turn():  # a Hermes turn ran this `chat -q`: not a person's own request
-                params.update(hermes_launched=True, **launch_field())
+                params["hermes_launched"] = True
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True

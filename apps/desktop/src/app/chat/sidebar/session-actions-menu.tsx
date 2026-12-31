@@ -199,6 +199,12 @@ export async function renameSessionPreferringRpc(
     : renameSession(storedSessionId, title, resolvedProfile)
 }
 
+export interface SessionMenuLead {
+  items: (kit: MenuKit) => React.ReactNode
+  /** The menu is these items and no others. */
+  only?: boolean
+}
+
 interface SessionActions {
   sessionId: string
   title: string
@@ -234,6 +240,8 @@ interface SessionActions {
   /** The MAIN tab's escape hatch: hide the zone's tab bar (it sticky-shows
    *  once a tab is ever gained; this is the explicit off switch). */
   onHideTabBar?: () => void
+  /** What the surface that lists the chat puts at the top of its menu. */
+  lead?: SessionMenuLead
   /** Extra domain rows (a bot-mode agent chat tab's Hide/Show agent name) that
    *  ride along with the session verbs. Renders nothing when absent. */
   extraItems?: (kit: MenuKit) => React.ReactNode
@@ -572,6 +580,7 @@ function useSessionActions({
   onClose,
   onHideTabBar,
   extraItems,
+  lead,
   renameable = true,
   surface = 'row',
   tabPaneId
@@ -870,10 +879,20 @@ function useSessionActions({
   ]
 
   const renderItems = (kit: MenuKit) => {
+    if (lead?.only) {
+      return lead.items(kit)
+    }
+
     const tabItems = buildTabItems()
 
     return (
       <>
+        {lead && (
+          <>
+            {lead.items(kit)}
+            <kit.Separator />
+          </>
+        )}
         {openItems.map(item => renderActionItem(kit, item))}
         {openItems.length > 0 && <kit.Separator />}
         {identityItems.map(item => renderActionItem(kit, item))}

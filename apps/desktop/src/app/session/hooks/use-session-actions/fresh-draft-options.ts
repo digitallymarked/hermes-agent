@@ -2,6 +2,8 @@ import { revealTreePane } from '@/components/pane-shell/tree/store'
 import type { NewChatWorkspaceTarget } from '@/store/session'
 
 export interface FreshSessionDraftOptions {
+  /** Go back to the unsent chat kept under this key. */
+  draftKey?: string
   /** The rail already owns this draft request; do not supersede its activation. */
   preserveProfileSwitch?: boolean
   preserveRoute?: boolean

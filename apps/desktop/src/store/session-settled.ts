@@ -4,8 +4,11 @@
  *
  * A chat is known by its gateway connection, its profile and its thread (`settledKey`). The record of a settle holds how
  * far the chat had come when the user saw it. A chat that has gone further, or that is pinned or archived, is back.
+ *
+ * Settling a pinned chat takes its pin off here only: the gateway goes on calling it pinned, and this client looks past
+ * that until the chat is pinned again, or its pin is taken off on the gateway.
  */
-import { atom, computed, type ReadableAtom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 import { $apiRequestLocalMode, $apiRequestScope, ambientOwnerConnectionId } from '@/api/client'
 import { listAllProfileSessions } from '@/api/sessions'
@@ -19,6 +22,7 @@ import { $sessionListProfileScope, sidebarProfileForScope } from './profile'
 import { sessionPinId } from './session'
 
 export const SETTLED_STORAGE_KEY = 'hermes.inbox.settled.v1'
+export const UNPINNED_STORAGE_KEY = 'hermes.inbox.unpinned.v1'
 
 const SCAN_PAGE = 200
 const SCAN_PAGES = 10
@@ -61,9 +65,19 @@ function readBook(): Book {
   }
 }
 
+function readUnpinned(): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(readKey(UNPINNED_STORAGE_KEY) ?? '[]')
+
+    return new Set(Array.isArray(stored) ? stored.filter(key => typeof key === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
 const $book = atom<Readonly<Book>>(readBook())
-/** Every settle on record, by `settledKey`. */
-export const $settledRecords: ReadableAtom<Readonly<Book>> = $book
+/** Chats whose pin on the gateway no longer counts here. */
+const $unpinned = atom<ReadonlySet<string>>(readUnpinned())
 /** Settled chats that a whole read of the lists did not find: archived, deleted or hidden there. */
 const $missing = atom<ReadonlySet<string>>(new Set())
 /** Chats that were settled until a moment ago: they stay in sight even where no list has them loaded. */
@@ -78,26 +92,37 @@ function adopt(): void {
   $reopened.set(
     new Map([...$reopened.get(), ...gone.map(([key, { row }]) => [key, row] as const)].filter(([key]) => !book[key]))
   )
+  $unpinned.set(readUnpinned())
   $book.set(book)
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
-    if (event.key === SETTLED_STORAGE_KEY || event.key === null) {
+    if (event.key === SETTLED_STORAGE_KEY || event.key === UNPINNED_STORAGE_KEY || event.key === null) {
       adopt()
     }
   })
 }
 
 /** Change what is stored, from what is stored now: another window may have written since. False when it did not hold. */
-function commit(change: (book: Book) => void): boolean {
-  const next = readBook()
-  change(next)
-  const text = JSON.stringify(next)
-  writeKey(SETTLED_STORAGE_KEY, text)
+function commit(change: (book: Book, unpinned: Set<string>) => void): boolean {
+  const before = [readKey(SETTLED_STORAGE_KEY), readKey(UNPINNED_STORAGE_KEY)] as const
+  const book = readBook()
+  const unpinned = readUnpinned()
+  change(book, unpinned)
+  const after = [JSON.stringify(book), unpinned.size > 0 ? JSON.stringify([...unpinned]) : null] as const
+  writeKey(SETTLED_STORAGE_KEY, after[0])
+  writeKey(UNPINNED_STORAGE_KEY, after[1])
+  const held = readKey(SETTLED_STORAGE_KEY) === after[0] && readKey(UNPINNED_STORAGE_KEY) === after[1]
+
+  if (!held) {
+    writeKey(SETTLED_STORAGE_KEY, before[0])
+    writeKey(UNPINNED_STORAGE_KEY, before[1])
+  }
+
   adopt()
 
-  return readKey(SETTLED_STORAGE_KEY) === text
+  return held
 }
 
 /** Forget these settles, each only if it is still the one named. */
@@ -115,7 +140,9 @@ function forget(records: readonly Named[]): void {
 
 /** Whether the chat has moved on from where it was settled. */
 const isBack = (row: SessionInfo, { active, count }: SettledRecord): boolean =>
-  Boolean(row.pinned || row.archived) || (row.last_active ?? 0) > active || (row.message_count ?? 0) > count
+  Boolean((row.pinned && !$unpinned.get().has(settledKey(row))) || row.archived) ||
+  (row.last_active ?? 0) > active ||
+  (row.message_count ?? 0) > count
 
 const inProfile = (profile: string) => (row: SessionInfo) => profile === 'all' || (row.profile || 'default') === profile
 
@@ -124,9 +151,10 @@ export const $settledHasMore = atom(false)
 
 /** Everything known here of settled chats, for `withMarks`. */
 export const $settleMarks = computed(
-  [$book, $missing, $reopened, $sessionListProfileScope],
-  (book, missing, reopened, scope) => ({
+  [$book, $missing, $reopened, $sessionListProfileScope, $unpinned],
+  (book, missing, reopened, scope, unpinned) => ({
     book,
+    unpinned,
     /** What to list where no list has it. */
     kept: [
       ...Object.entries(book).flatMap(([key, { row }]) => (missing.has(key) ? [] : [row])),
@@ -136,6 +164,17 @@ export const $settleMarks = computed(
 )
 
 type SettleMarks = ReturnType<typeof $settleMarks.get>
+
+/** Whether a pin of this chat still counts here. */
+export const holdsPin = (row: SessionInfo, { unpinned }: Pick<SettleMarks, 'unpinned'>): boolean =>
+  !unpinned.has(settledKey(row))
+
+/** Let the chat's pin count again; false when it already did. */
+export function pinAgain(row: SessionInfo): boolean {
+  const key = settledKey(row)
+
+  return $unpinned.get().has(key) && commit((_book, unpinned) => unpinned.delete(key))
+}
 
 // A row keeps its marked copy until its marks change, so that a settle repaints one row and not the list.
 const marked = new WeakMap<SessionInfo, SessionInfo>()
@@ -154,14 +193,27 @@ function mark(row: SessionInfo, record: SettledRecord | undefined): SessionInfo 
   return next
 }
 
-/** These chats, each settled or open, then the ones settled or just reopened that no list has loaded. */
-export function withMarks(listed: readonly SessionInfo[], { book, kept }: SettleMarks): SessionInfo[] {
+/** These chats, each settled or open, with the ones settled or just reopened that no list has loaded: after them, or in
+ *  the order of `compare`. */
+export function withMarks(
+  listed: readonly SessionInfo[],
+  { book, kept }: SettleMarks,
+  compare?: (a: SessionInfo, b: SessionInfo) => number
+): SessionInfo[] {
   const keys = new Set(listed.map(settledKey))
+  const rows = [...listed, ...kept.filter(row => !keys.has(settledKey(row)))]
 
-  return [...listed, ...kept.filter(row => !keys.has(settledKey(row)))].map(row => mark(row, book[settledKey(row)]))
+  return withOwnMarks(compare ? rows.sort(compare) : rows, { book })
 }
 
-const recordsOf = (rows: readonly SessionInfo[], which: (row: SessionInfo, record: SettledRecord) => boolean): Named[] =>
+/** These chats and no others, each settled or open. */
+export const withOwnMarks = (rows: readonly SessionInfo[], { book }: Pick<SettleMarks, 'book'>): SessionInfo[] =>
+  rows.map(row => mark(row, book[settledKey(row)]))
+
+const recordsOf = (
+  rows: readonly SessionInfo[],
+  which: (row: SessionInfo, record: SettledRecord) => boolean
+): Named[] =>
   rows.flatMap(row => {
     const key = settledKey(row)
     const record = $book.get()[key]
@@ -170,7 +222,18 @@ const recordsOf = (rows: readonly SessionInfo[], which: (row: SessionInfo, recor
   })
 
 /** Forget the settles of chats that these rows show to be back, so that they stay back once no list has them. */
-export const noteListed = (rows: readonly SessionInfo[]): void => forget(recordsOf(rows, isBack))
+export function noteListed(rows: readonly SessionInfo[]): void {
+  const off = rows
+    .filter(row => row.pinned === false)
+    .map(settledKey)
+    .filter(key => $unpinned.get().has(key))
+
+  if (off.length > 0) {
+    commit((_book, unpinned) => off.forEach(key => unpinned.delete(key)))
+  }
+
+  forget(recordsOf(rows, isBack))
+}
 
 /** Chats in Settled are running: they are back. */
 export const noteWoken = (rows: readonly SessionInfo[]): void => forget(recordsOf(rows, () => true))
@@ -216,7 +279,15 @@ export async function loadSettledSessions(): Promise<void> {
   try {
     for (let page = 0; page < SCAN_PAGES && !whole; page += 1) {
       const offset = page * SCAN_PAGE
-      const { errors, sessions, total } = await listAllProfileSessions(SCAN_PAGE, 1, 'exclude', 'recent', profile, {}, offset)
+      const { errors, sessions, total } = await listAllProfileSessions(
+        SCAN_PAGE,
+        1,
+        'exclude',
+        'recent',
+        profile,
+        {},
+        offset
+      )
 
       if (load !== loads) {
         return
@@ -270,7 +341,7 @@ export const loadMoreSettledSessions = loadSettledSessions
 
 // ── writing ───────────────────────────────────────────────────────────────────
 
-export type SettleRefusal = 'busy' | 'changed' | 'failed' | 'pinned' | 'unconfirmed'
+export type SettleRefusal = 'busy' | 'changed' | 'failed' | 'unconfirmed'
 
 /** A chat that an action here settled or reopened, with the settle it made or ended. */
 export interface SettleMove {
@@ -278,6 +349,8 @@ export interface SettleMove {
   record: SettledRecord
   row: SessionInfo
   settled: boolean
+  /** Whether it took the chat's pin off, which its Undo puts back. */
+  unpinned?: boolean
 }
 
 export interface SettleOutcome {
@@ -290,13 +363,13 @@ export interface SettleOutcome {
 /** Decide each chat on what is stored now, and store all of it at once. */
 function change<T extends { row: SessionInfo }>(
   asks: readonly T[],
-  decide: (ask: T, book: Book) => null | SettleMove | SettleRefusal
+  decide: (ask: T, book: Book, unpinned: Set<string>) => null | SettleMove | SettleRefusal
 ): SettleOutcome {
   const outcome: SettleOutcome = { moved: [], refused: [] }
 
-  const held = commit(book => {
+  const held = commit((book, unpinned) => {
     for (const ask of asks) {
-      const answer = decide(ask, book)
+      const answer = decide(ask, book, unpinned)
 
       if (typeof answer === 'string') {
         outcome.refused.push({ row: ask.row, why: answer })
@@ -333,7 +406,7 @@ export async function settleSessions(
 
   return change(
     rows.map(row => ({ row })),
-    ({ row }, book) => {
+    ({ row }, book, unpinned) => {
       const key = settledKey(row)
       const known = book[key]
 
@@ -341,10 +414,6 @@ export async function settleSessions(
         delete book[key]
 
         return known ? { era, record: known, row, settled } : null
-      }
-
-      if (row.pinned) {
-        return 'pinned'
       }
 
       if (known && !isBack(row, known)) {
@@ -362,15 +431,20 @@ export async function settleSessions(
       }
 
       book[key] = record
+      const takesPin = Boolean(row.pinned) && !unpinned.has(key)
 
-      return { era, record, row, settled }
+      if (takesPin) {
+        unpinned.add(key)
+      }
+
+      return { era, record, row, settled, unpinned: takesPin }
     }
   )
 }
 
 /** Take back what an action here did, chat by chat, and only where nothing here has changed it since. */
 export async function undoMoves(moves: readonly SettleMove[]): Promise<SettleOutcome> {
-  return change(moves, ({ era, record, row, settled }, book) => {
+  return change(moves, ({ era, record, row, settled, unpinned: tookPin }, book, unpinned) => {
     const key = settledKey(row)
 
     if (era !== $settleEra.get() || (settled ? book[key]?.n !== record.n : book[key])) {
@@ -379,6 +453,10 @@ export async function undoMoves(moves: readonly SettleMove[]): Promise<SettleOut
 
     if (settled) {
       delete book[key]
+
+      if (tookPin) {
+        unpinned.delete(key)
+      }
     } else {
       book[key] = record
     }

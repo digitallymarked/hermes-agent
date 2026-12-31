@@ -463,7 +463,7 @@ export function useSessionActions({
       const replaceRoute = draftOptions.replaceRoute ?? false
 
       if (draftOptions.rotateFreshDraftKey !== false) {
-        rotateFreshDraftKey()
+        rotateFreshDraftKey(draftOptions.draftKey)
       }
 
       resetViewSync()

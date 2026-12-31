@@ -1,12 +1,8 @@
 {
-  "description": "Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output.\n\nForeground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Declare kind and label on every background launch, and address for a server. Health-check background servers separately; use process_manage for jobs. Trust the result's \"cwd\" after a cd. Do not use it to read, search or edit text files (cat, head, tail, sed -n, grep, find, sed -i, echo >, heredocs): read_file, search_files, patch and write_file do that and are tracked; for several files or counts, call them in parallel or loop in execute_code.",
+  "description": "Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output.\n\nForeground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Health-check background servers separately; use process_manage for jobs. Trust the result's \"cwd\" after a cd. Do not use it to read, search or edit text files (cat, head, tail, sed -n, grep, find, sed -i, echo >, heredocs): read_file, search_files, patch and write_file do that and are tracked; for several files or counts, call them in parallel or loop in execute_code.",
   "name": "terminal",
   "parameters": {
     "properties": {
-      "address": {
-        "description": "Where a service will answer, when you know it: its URL ('http://localhost:3000') or host:port. Shown to the user as a link.",
-        "type": "string"
-      },
       "background": {
         "default": false,
         "description": "Only for commands that must keep running after this call returns; returns a session_id.",
@@ -20,18 +16,6 @@
         "description": "With background=true: also notify every N seconds (min 60) with new output; quiet ticks are skipped. For bounded jobs you must react to mid-run, never servers. Implies notify=true; 0 = off.",
         "minimum": 0,
         "type": "integer"
-      },
-      "kind": {
-        "description": "With background=true, always say which. job: ends by itself (build, tests, download); the chat shows as working until it does. service: stays up until stopped (dev server, watcher, tunnel, database); it may be stopped once the user is done with the chat. Independent of notify.",
-        "enum": [
-          "job",
-          "service"
-        ],
-        "type": "string"
-      },
-      "label": {
-        "description": "With background=true: 2-5 words that tell the user what this is ('Shop preview', 'Client tunnel'). They see it in their list of running processes instead of the command.",
-        "type": "string"
       },
       "notify": {
         "anyOf": [
@@ -56,10 +40,6 @@
         "default": false,
         "description": "With background=true: pseudo-terminal for interactive CLIs (REPLs, coding agents); drive it with process_manage write/submit. Local backend only.",
         "type": "boolean"
-      },
-      "ready": {
-        "description": "With kind=job, for one command that builds and then serves: text of the output line that means it is up (e.g. 'Local:'). From that line on it is a service; ending before it is a failure.",
-        "type": "string"
       },
       "timeout": {
         "description": "Max seconds (default 180, foreground max 600). Finishing early returns at once, so set it generously. Above 600s the command runs as a tracked background process with notify_on_complete=true (the result says so; do not re-run it).",

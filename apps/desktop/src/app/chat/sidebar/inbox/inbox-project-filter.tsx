@@ -41,7 +41,12 @@ export function InboxProjectSubmenu({ choices, chosen, onChoose }: ProjectFilter
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="max-w-72 min-w-52">
         {choices.length >= SEARCH_THRESHOLD && (
-          <DropdownMenuSearch aria-label={copy.findProject} onValueChange={setQuery} placeholder={copy.findProject} value={query} />
+          <DropdownMenuSearch
+            aria-label={copy.findProject}
+            onValueChange={setQuery}
+            placeholder={copy.findProject}
+            value={query}
+          />
         )}
         <DropdownMenuRadioGroup onValueChange={key => onChoose(key || null)} value={chosen?.key ?? ''}>
           {!typed && <DropdownMenuRadioItem value="">{copy.allProjects}</DropdownMenuRadioItem>}

@@ -470,7 +470,7 @@ function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
   )
 }
 
-function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
+export function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
@@ -492,7 +492,7 @@ interface SessionRowTrailingMetaProps {
   agentDetails?: boolean
 }
 
-function SessionSourceBadge({ source }: { source: string }) {
+export function SessionSourceBadge({ source }: { source: string }) {
   const platformLabel = sessionSourceLabel(source) ?? source
   const wasOpenRef = useRef(false)
   const handleOpenChange = useCallback((open: boolean) => {
@@ -823,9 +823,9 @@ function StoredSessionRow({
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const archived = archivedRowMark(row, props.markArchived, t)
-  const extras = useSessionRowExtras(row)
+  const extras = useSessionRowExtras(row, now)
   const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
-  const rowAccessibleName = archived.spoken(spokenName)
+  const rowAccessibleName = [archived.spoken(spokenName), ...(extras.card?.spoken ?? [])].join(', ')
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -858,6 +858,7 @@ function StoredSessionRow({
 
   const actions = {
     archived: Boolean(row.archived),
+    lead: extras.menu,
     onArchive: () => props.onArchiveSession(row.id, row),
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
     onDelete: () => props.onDeleteSession(row.id, row),
@@ -963,7 +964,7 @@ function StoredSessionRow({
       }
       ref={attachRow}
     >
-      <SessionRowMark row={row} state={dotState} />
+      {extras.card ? extras.card.mark : <SessionRowMark row={row} state={dotState} />}
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
@@ -1013,18 +1014,20 @@ function StoredSessionRow({
       <span className="contents" data-slot="session-row-trailing">
         <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
       </span>
-      <SessionRowTrailingMeta
-        activeSubagents={activeSubagents}
-        agentDetails={props.agentDetails}
-        agentLabel={props.agentLabel}
-        dotState={dotState}
-        mode={mode}
-        now={now}
-        onTransitionStart={onTransitionStart}
-        pinned={pinned}
-        row={row}
-        showAgent={props.showAgent}
-      />
+      {!extras.card && (
+        <SessionRowTrailingMeta
+          activeSubagents={activeSubagents}
+          agentDetails={props.agentDetails}
+          agentLabel={props.agentLabel}
+          dotState={dotState}
+          mode={mode}
+          now={now}
+          onTransitionStart={onTransitionStart}
+          pinned={pinned}
+          row={row}
+          showAgent={props.showAgent}
+        />
+      )}
     </div>
   )
 
@@ -1042,15 +1045,17 @@ function StoredSessionRow({
       {...extras.attrs}
     >
       {button}
-      {extras.detail}
-      <SessionRowActionsButton
-        actions={actions}
-        ambiguous={ambiguous}
-        menu={menu}
-        pinned={pinned}
-        title={title}
-      />
-      {extras.action}
+      {extras.card ? (
+        extras.card.line
+      ) : (
+        <SessionRowActionsButton
+          actions={actions}
+          ambiguous={ambiguous}
+          menu={menu}
+          pinned={pinned}
+          title={title}
+        />
+      )}
     </div>
   )
 

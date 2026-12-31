@@ -2640,32 +2640,33 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateResumeLastSessionForProfile(from, to)
 }
 
+/** Put a closed tab back and front it. False when its chat is open again already (reopened / now the primary). */
+export function reopenSessionTile(tile: SessionTile): boolean {
+  const { storedSessionId } = tile
+
+  if (
+    storedSessionId === $selectedStoredSessionId.get() ||
+    $sessionTiles.get().some(t => t.storedSessionId === storedSessionId)
+  ) {
+    return false
+  }
+
+  openSessionTile(storedSessionId, tile.dir, tile.anchor, tile.before, {
+    workspaceMode: tile.workspaceMode ?? 'sessions',
+    workspaceOwnerKey: tile.workspaceOwnerKey,
+    workspaceTabTitle: tile.workspaceTabTitle,
+    ownerRoute: tile.ownerRoute
+  })
+  focusOpenSession(storedSessionId)
+
+  return true
+}
+
 /** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it
  *  was, then focus it. Adoption alone is silent (won't steal the active tab),
  *  so a tile restore fronts its pane explicitly. Skips tiles that are live
- *  again (reopened / now the primary). */
-export function reopenLastClosedTile(): void {
-  reopenLastClosedTab(tile => {
-    const { storedSessionId } = tile
-
-    if (
-      storedSessionId === $selectedStoredSessionId.get() ||
-      $sessionTiles.get().some(t => t.storedSessionId === storedSessionId)
-    ) {
-      return false
-    }
-
-    openSessionTile(storedSessionId, tile.dir, tile.anchor, tile.before, {
-      workspaceMode: tile.workspaceMode ?? 'sessions',
-      workspaceOwnerKey: tile.workspaceOwnerKey,
-      workspaceTabTitle: tile.workspaceTabTitle,
-      ownerRoute: tile.ownerRoute
-    })
-    focusOpenSession(storedSessionId)
-
-    return true
-  })
-}
+ *  again. */
+export const reopenLastClosedTile = (): void => reopenLastClosedTab(reopenSessionTile)
 
 // ---------------------------------------------------------------------------
 // The FOCUSED session — one derivation, not another hand-maintained

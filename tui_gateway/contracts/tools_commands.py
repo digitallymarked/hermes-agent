@@ -103,10 +103,6 @@ class ProcessEntry(_Open):
     started_at: str | None = None
     uptime_seconds: int | None = None
     status: str = "running"
-    #: ``job``, ``service`` or ``unknown``.
-    kind: str | None = None
-    keep_running: bool | None = None
-    address: str | None = None
     output_preview: str = ""
     output_tail: str | None = None
     session_scoped: bool | None = None

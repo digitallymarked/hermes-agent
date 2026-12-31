@@ -18,7 +18,6 @@ import os
 from collections.abc import Mapping
 
 from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
-from agent.turn_launch import stamp_launch
 
 TURN_LINEAGE_ENV = "HERMES_TURN_LINEAGE"
 # Set only on processes Hermes spawns for its own work: the terminal tool's commands, a delegate's
@@ -29,7 +28,6 @@ _LINEAGE_MARKERS = (TURN_LINEAGE_ENV, DELEGATED_CHILD_ENV_MARKER, "HERMES_KANBAN
 def mark_turn_child_env(env: dict[str, str]) -> dict[str, str]:
     """Stamp a child environment as spawned by a Hermes turn; returns *env*."""
     env[TURN_LINEAGE_ENV] = "1"
-    stamp_launch(env)
     return env
 
 

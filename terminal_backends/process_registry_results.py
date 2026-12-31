@@ -10,8 +10,6 @@ import logging
 import math
 import re
 import time
-from pathlib import Path
-
 from hermes_dir_acl import make_user_dir
 
 from agent.redaction.as_read import strip_codes
@@ -37,9 +35,6 @@ _RESULT_FIELDS = (
     "parent_session_id", "started_at", "exit_code", "completion_reason",
     "termination_source", "notify_on_complete",
 )
-# Later additions, absent from the receipts of older versions.
-_KIND_FIELDS = ("kind", "ready_pattern", "ready_at", "keep_running", "address", "profile_home", "exited_at", "label",
-                "launched_from_id", "launched_from_home", "persist_on_release")
 
 
 def secret_hider(command: str | None, *, force: bool = False) -> Hide:
@@ -129,14 +124,9 @@ def completion_handoff(session) -> dict:
     return result
 
 
-def result_path(session) -> Path:
-    """A receipt lives with the profile that started the process, whichever profile's scope sees it end."""
-    return Path(session.profile_home or get_hermes_home()) / "logs" / "process-results" / f"{session.id}.json"
-
-
-def _result_paths(directory: Path | None = None):
+def _result_paths():
     """Prune by completion time, not start time (jobs can take days)."""
-    directory = directory or get_hermes_home() / "logs" / "process-results"
+    directory = get_hermes_home() / "logs" / "process-results"
     cutoff = time.time() - RESULT_RETENTION_SECONDS
     retained = []
     for path in directory.glob("proc_*.json"):
@@ -163,31 +153,21 @@ def save_completed_result(session) -> None:
 
     with session._receipt_lock:
         with session._lock:
-            record = {key: getattr(session, key) for key in (*_RESULT_FIELDS, *_KIND_FIELDS)}
+            record = {key: getattr(session, key) for key in _RESULT_FIELDS}
             record["output"] = raw_output_tail(session, MAX_OUTPUT_CHARS, secret_hider(session.command, force=True))
         # Live-output opt-out must not persist raw credentials in durable receipts.
         from agent.redact import redact_sensitive_text, redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
         record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
         record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
-        for path in _receipt_paths(session):
-            directory = path.parent
-            try:
-                assert_named_profile_home_live(directory)
-                make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
-                atomic_json_write(path, record, mode=0o600)
-                _result_paths(directory)
-            except OSError:
-                # Preserve live delivery on disk failure, but never silently claim durability.
-                logger.warning("Could not retain completed process result %s", session.id, exc_info=True)
-
-
-def _receipt_paths(session) -> list[Path]:
-    """Its own profile's, and that of the chat that launched the run it came from, which shows how it ended. No agent of
-    that profile can read the copy: a receipt opens only to its own conversation (``_owns_result``)."""
-    own = result_path(session)
-    if not session.launched_from_home:
-        return [own]
-    return list(dict.fromkeys((own, Path(session.launched_from_home) / "logs" / "process-results" / own.name)))
+        directory = get_hermes_home() / "logs" / "process-results"
+        try:
+            assert_named_profile_home_live(directory)
+            make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
+            atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
+            _result_paths()
+        except OSError:
+            # Preserve live delivery on disk failure, but never silently claim durability.
+            logger.warning("Could not retain completed process result %s", session.id, exc_info=True)
 
 
 def _owns_result(owner: str, parent: str | None) -> bool:
@@ -220,23 +200,6 @@ def continued_result(receipt, session, task_id, session_key) -> bool:
         (task_id == owner and session.owner_task_id == receipt.owner_task_id == parent)
         or (session_key == owner and session.session_key == receipt.session_key == parent)
     ))
-
-
-def ended_with_kind(home: Path) -> list:
-    """The receipts of *home*'s profile that name a kind, as finished sessions without their output. Whose chat each one
-    is stays the caller's to prove."""
-    from terminal_backends.process_registry import ProcessSession  # health: allow PLC0415 -- the registry imports this module
-    ended = []
-    for path in _result_paths(home / "logs" / "process-results"):
-        try:
-            record = json.loads(path.read_text(encoding="utf-8-sig"))
-            if record["id"] != path.stem or "kind" not in record or record.get("sandbox_key"):
-                continue
-            ended.append(ProcessSession(**{key: record[key] for key in (*_RESULT_FIELDS, *_KIND_FIELDS)},
-                                        _retained_result=True, exited=True))
-        except (OSError, ValueError, KeyError, TypeError):
-            logger.debug("Skipping unreadable process result %s", path.name, exc_info=True)
-    return ended
 
 
 def load_completed_results(prefix: str = "") -> dict:

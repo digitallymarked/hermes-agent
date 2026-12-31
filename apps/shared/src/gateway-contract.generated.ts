@@ -2833,17 +2833,11 @@ export interface DelegationOutcome {
 }
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]
-  processes?: RosterProcess[]
-  finished?: RosterFinished[]
 }
 export interface SubagentRosterEntry {
   session_id: string
   subagents?: number
   background?: number
-  jobs?: number
-  services?: number
-  unknown?: number
-  follow_ups?: number
   tasks?: SubagentRosterTask[]
 }
 /** One live top-level child on ``subagent.roster`` (sidebar hover/focus popover). */
@@ -2852,100 +2846,6 @@ export interface SubagentRosterTask {
   goal: string
   status: SubagentStatus
   started_at: number | null
-}
-/** One running background process of the profile, for a list across chats. */
-export interface RosterProcess {
-  process_id: string
-  session_id: string | null
-  session_title: string
-  from_subagent: boolean
-  helper?: string | null
-  project_id: string | null
-  project_name: string
-  command: string
-  kind: ProcessKind
-  keep_running: boolean
-  label?: string
-  address: string | null
-  started_at: number
-  memory_bytes: number | null
-}
-/** What a background process is for, as its launcher declared it. */
-export type ProcessKind = 'job' | 'service' | 'unknown'
-/** A job that ended (or became a service: ``ready``), or a service marked Keep running that is gone. */
-export interface RosterFinished {
-  event_id: string
-  process_id: string
-  session_id: string
-  label?: string
-  command: string
-  kind: DeclaredProcessKind
-  ended_at: number
-  exit_code: number | null
-  failed: boolean
-  reason: FinishedReason
-  announce: boolean
-}
-export type DeclaredProcessKind = 'job' | 'service'
-export type FinishedReason = 'exited' | 'ready' | 'lost' | 'gateway_stopped'
-export interface ProcessUpdateParams {
-  profile?: string | null
-  process_id: string
-  session_id?: string | null
-  kind?: DeclaredProcessKind | null
-  keep_running?: boolean | null
-}
-export interface ProcessUpdateResult {
-  process_id: string
-  kind: ProcessKind
-  keep_running: boolean
-}
-export interface ProcessEndParams {
-  profile?: string | null
-  process_id: string
-  session_id?: string | null
-}
-export interface ProcessEndResult {
-  process_id: string
-  stopped: boolean
-  error: string | null
-}
-export interface ProcessSettleParams {
-  profile?: string | null
-  session_ids: string[]
-  settled: SettledChat[]
-}
-/** A chat the user has settled, by any of its stored ids, and how far it had come then. */
-export interface SettledChat {
-  session_ids: string[]
-  profile?: string | null
-  last_active: number
-  message_count: number
-}
-export interface ProcessSettleResult {
-  stopped?: SettledProcess[]
-  kept?: KeptProcess[]
-  failed?: UnstoppedProcess[]
-}
-export interface SettledProcess {
-  process_id: string
-  session_id: string | null
-  kind: ProcessKind
-}
-export interface KeptProcess {
-  process_id: string
-  session_id: string | null
-  kind: ProcessKind
-  reason: KeptReason
-  project_name?: string
-  open_chats?: number
-}
-export type KeptReason = 'keep_running' | 'project' | 'chat_open' | 'unconfirmed'
-export interface UnstoppedProcess {
-  process_id: string
-  session_id: string | null
-  kind: ProcessKind
-  error: string
 }
 export interface SubagentIdParams {
   session_id: string
@@ -4462,9 +4362,6 @@ export interface ProcessEntry {
   started_at?: string | null
   uptime_seconds?: number | null
   status?: string
-  kind?: string | null
-  keep_running?: boolean | null
-  address?: string | null
   output_preview?: string
   output_tail?: string | null
   session_scoped?: boolean | null
@@ -6246,7 +6143,6 @@ export interface CanonicalSubmitParams {
   finite?: boolean
   unattended?: boolean
   hermes_launched?: boolean
-  launched_from?: string | null
   surface?: string | null
   voice_context?: string | null
   interrupted?: boolean
@@ -7681,18 +7577,12 @@ export interface RpcMethods {
   'plugins.manage': { params: PluginsManageParams; result: PluginsManageResult }
   /** Spawn a hidden agent that brings the desktop preview's dev server back up. */
   'preview.restart': { params: PreviewRestartParams; result: TaskIdResult }
-  /** Stop one of a chat's running processes and everything under it. Needs no attached session; a process of another chat or profile is not found. */
-  'process.end': { params: ProcessEndParams; result: ProcessEndResult }
   /** Kill one background process the caller's session owns and return its output snapshot. */
   'process.kill': { params: ProcessKillParams; result: ProcessKillResult }
   /** Background processes owned by the caller's session (desktop status stack poll). */
   'process.list': { params: ProcessListParams; result: ProcessListResult }
-  /** Stop the services of chats the user has just settled, except those marked Keep running and those of a project that still has an open chat. A chat not named as settled, or that has moved on, counts as open. */
-  'process.settle': { params: ProcessSettleParams; result: ProcessSettleResult }
   /** ``/stop``: on the shared owner, kill the background processes ``session_id`` owns (required); a standalone sidecar kills every process it holds. Answers the count killed. */
   'process.stop': { params: ProcessStopParams; result: ProcessStopResult }
-  /** Declare the kind of one of a chat's running processes, or whether settling the chat leaves it up. Needs no attached session; a process of another chat or profile is not found. */
-  'process.update': { params: ProcessUpdateParams; result: ProcessUpdateResult }
   /** Editor Save: apply any subset of a profile's sections and report each one. */
   'profiles.configure': { params: ProfilesConfigureParams; result: ProfilesConfigureResult }
   /** Create a profile (ws twin of POST /api/profiles), mirroring launch credentials by default. */
@@ -7873,7 +7763,7 @@ export interface RpcMethods {
   'subagent.interrupt': { params: SubagentIdParams; result: SubagentInterruptResult }
   /** Live children owned by this session (other sessions' children never leak). */
   'subagent.list': { params: SessionParams; result: SubagentListResult }
-  /** Per-conversation counts of live delegated children and running background processes, limited to conversations stored in the named profile (launch profile when omitted), with those processes and the jobs that ended. Needs no attached session. */
+  /** Per-conversation counts of live delegated children and running background processes, limited to conversations stored in the named profile (launch profile when omitted). Needs no attached session. */
   'subagent.roster': { params: ProfileParams; result: SubagentRosterResult }
   /** Queue steering text into a live delegated child owned by this session. */
   'subagent.steer': { params: SubagentSteerParams; result: SubagentSteerResult }
@@ -8094,12 +7984,9 @@ export const RPC_METHODS = [
   'plugins.list',
   'plugins.manage',
   'preview.restart',
-  'process.end',
   'process.kill',
   'process.list',
-  'process.settle',
   'process.stop',
-  'process.update',
   'profiles.configure',
   'profiles.create',
   'profiles.describe',

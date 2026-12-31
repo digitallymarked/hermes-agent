@@ -5,12 +5,15 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $settleEra,
   $settleMarks,
+  holdsPin,
   loadSettledSessions,
   noteListed,
   noteWoken,
+  pinAgain,
   SETTLED_STORAGE_KEY,
   settleSessions,
   undoMoves,
+  UNPINNED_STORAGE_KEY,
   withMarks
 } from '@/store/session-settled'
 import { makeSessionInfo } from '@/test/session-info'
@@ -57,6 +60,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  localStorage.removeItem(UNPINNED_STORAGE_KEY)
   otherWindow(() => null)
   $connectionsRegistry.set(null)
   window.hermesDesktop = hermesDesktop
@@ -123,9 +127,43 @@ it('keeps a reopened chat in sight where no list has it, once', async () => {
   expect(withMarks([row('a')], $settleMarks.get())).toHaveLength(1)
 })
 
-it('settles no pinned chat', async () => {
-  const { moved, refused } = await settleSessions([marks(row('a', { pinned: true }))], true)
-  expect([moved, refused.map(({ why }) => why)]).toEqual([[], ['pinned']])
+const pinned = row('p', { pinned: true })
+const pinHeld = (chat = pinned) => holdsPin(chat, $settleMarks.get())
+
+it('settles a pinned chat here alone, and reopens it without its pin', async () => {
+  await settleSessions([marks(pinned)], true)
+  expect([isSettled(pinned), pinHeld()]).toEqual([true, false])
+
+  // The gateway goes on listing it as pinned.
+  noteListed([pinned])
+  expect(isSettled(pinned)).toBe(true)
+
+  await settleSessions([marks(pinned)], false)
+  expect([isSettled(pinned), pinHeld()]).toEqual([false, false])
+  expect(requests).toEqual([])
+})
+
+it('puts the pin back with the undo of its settle, also past a reopen that is undone first', async () => {
+  const settle = await settleSessions([marks(pinned)], true)
+  const reopen = await settleSessions([marks(pinned)], false)
+  await undoMoves(reopen.moved)
+  expect([isSettled(pinned), pinHeld()]).toEqual([true, false])
+  await undoMoves(settle.moved)
+  expect([isSettled(pinned), pinHeld()]).toEqual([false, true])
+})
+
+it('takes a pin that is made again, here or on the gateway', async () => {
+  await settleSessions([marks(pinned)], true)
+  await settleSessions([marks(pinned)], false)
+  expect(pinAgain(pinned)).toBe(true)
+  expect(pinHeld()).toBe(true)
+  expect(pinAgain(pinned)).toBe(false)
+
+  await settleSessions([marks(pinned)], true)
+  noteListed([row('p', { pinned: false })])
+  expect(isSettled(row('p', { pinned: false }))).toBe(true)
+  expect(isSettled(pinned)).toBe(false)
+  expect(pinHeld()).toBe(true)
 })
 
 it('undoes only the settle it was offered for', async () => {
@@ -159,7 +197,11 @@ it('reads the lists to find what is back, renamed or gone, and writes nothing to
   listed = [row('back', { last_active: 200 }), row('renamed', { title: 'New name' })]
   await loadSettledSessions()
 
-  expect(kept().filter(({ settled_at }) => settled_at).map(({ id, title }) => [id, title])).toEqual([['renamed', 'New name']])
+  expect(
+    kept()
+      .filter(({ settled_at }) => settled_at)
+      .map(({ id, title }) => [id, title])
+  ).toEqual([['renamed', 'New name']])
   expect(requests.length).toBeGreaterThan(0)
   expect(requests.every(({ method = 'GET', path }) => method === 'GET' && !path.includes('settled'))).toBe(true)
 })

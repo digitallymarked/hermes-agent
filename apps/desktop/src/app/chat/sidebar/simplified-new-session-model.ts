@@ -5,7 +5,7 @@ import { supportsBrowserDraftUrl } from '@/lib/browser-session-url'
 import { $hermesStarting } from '@/store/boot'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
-import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { type AgentProfileRoute, type KeptDraft, newSessionInAgent, newSessionInProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 
@@ -35,8 +35,10 @@ export function sidebarNewChatOpensNewTab(event: { ctrlKey?: boolean; metaKey?: 
 
 export function startSimplifiedAgentSession(
   agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>,
-  options?: { preservePendingProject?: boolean }
+  options?: { kept?: KeptDraft; preservePendingProject?: boolean }
 ): void {
+  const kept = options?.kept ? ([options.kept] as const) : []
+
   if (!options?.preservePendingProject) {
     clearPendingPortalProjectNewChat()
   }
@@ -45,13 +47,16 @@ export function startSimplifiedAgentSession(
   noteUserSessionOpen()
 
   if (agent.connectionId) {
-    newSessionInAgent({
-      connectionId: agent.connectionId,
-      profile: agent.profile,
-      ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
-    })
+    newSessionInAgent(
+      {
+        connectionId: agent.connectionId,
+        profile: agent.profile,
+        ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+      },
+      ...kept
+    )
   } else {
-    newSessionInProfile(agent.profile)
+    newSessionInProfile(agent.profile, ...kept)
   }
 }
 

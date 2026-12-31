@@ -190,8 +190,8 @@ class ClientLifecycleMixin:
                 if process["owner_task_id"] in owners and process["status"] == "running":
                     # An explicitly persisted job (terminal persist_on_release=true) survives
                     # agent close — session end, compression, error recovery (#41225). The
-                    # user can still stop it on purpose via process_manage kill. So does one the user keeps running.
-                    if process.get("persist_on_release") or process.get("keep_running"):
+                    # user can still stop it on purpose via process_manage kill.
+                    if process.get("persist_on_release"):
                         continue
                     process_registry.kill_process(
                         process["session_id"], source="agent_close", consume_output=True,

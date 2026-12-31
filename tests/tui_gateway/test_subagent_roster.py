@@ -78,7 +78,7 @@ def test_roster_reports_live_children_without_an_attached_session(roster):
         "parent-a": {
             "session_id": "parent-a",
             "subagents": 2,
-            "background": 0, "jobs": 0, "services": 0, "unknown": 0, "follow_ups": 0,
+            "background": 0,
             "tasks": [
                 {"subagent_id": "c1", "goal": "First task", "status": "running", "started_at": 10.0},
                 {"subagent_id": "c2", "goal": "Second task", "status": "running", "started_at": 20.0},
@@ -112,8 +112,7 @@ def test_roster_resolves_a_background_process_route_key_to_its_stored_conversati
     monkeypatch.setattr(process_registry, "get", lambda pid: proc if pid == proc.id else None)
 
     assert call() == {
-        "local-abc123": {"session_id": "local-abc123", "subagents": 0, "background": 1, "jobs": 0, "services": 0,
-                         "unknown": 1, "follow_ups": 0, "tasks": []}
+        "local-abc123": {"session_id": "local-abc123", "subagents": 0, "background": 1, "tasks": []}
     }
 
 

@@ -1,190 +1,161 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type RefObject, useState } from 'react'
+import type { MouseEvent } from 'react'
 
-import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
-import { RowButton } from '@/components/ui/row-button'
-import { Tip } from '@/components/ui/tooltip'
+import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import type { SessionInfo } from '@/hermes'
-import { sessionTitle } from '@/lib/chat-runtime'
-import { Check } from '@/lib/icons'
-import { $chatProcesses } from '@/store/running-processes'
+import { defaultAgentDisplayName } from '@/store/profile'
+import { sessionMatchesStoredId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $settleEra } from '@/store/session-settled'
 
+import type { SessionMenuLead } from '../session-actions-menu'
 import type { SessionRowExtras } from '../session-row-extras'
 import { sessionRowKey } from '../simplified-session-identity'
 import type { useAgentSidebar } from '../use-agent-sidebar'
 import { agentKey, sessionAgentKey } from '../use-simplified-agents'
 
+import { CardCells, CardLine, type CardNames, spokenNames } from './inbox-card'
 import { useInboxCopy } from './inbox-copy'
-import type { ProjectChoice } from './inbox-projects'
-import { useRunningCopy } from './running-copy'
+import { focusPast } from './inbox-focus'
 import { settleAndTell } from './settle-notice'
-import { settleServers } from './settle-servers'
 import { type PickKind, useInboxSelection } from './use-inbox-selection'
 import type { InboxView } from './use-inbox-view'
 
 type AgentSidebar = ReturnType<typeof useAgentSidebar>
 
-/** The row that had the focus can leave its place with the chat: the focus goes on from there. */
-const keepFocus = (from: number, list: HTMLElement | null) =>
-  requestAnimationFrame(() => {
-    if (document.activeElement === document.body) {
-      const buttons = document.querySelectorAll<HTMLElement>('.portal-inbox .portal-session-open')
-      ;(buttons[Math.min(from, buttons.length - 1)] ?? list)?.focus({ preventScroll: true })
-    }
-  })
+interface MoveItemsProps {
+  /** The chats that the menu is about. */
+  chats: readonly SessionInfo[]
+  kind: PickKind
+  kit: MenuKit
+  onAct: (ready: readonly SessionInfo[]) => void
+  /** Those of them that can be settled or reopened now. */
+  ready: readonly SessionInfo[]
+}
 
-const placeOf = (row: SessionInfo) =>
-  Math.max(
-    0,
-    [...document.querySelectorAll('.portal-inbox .portal-session-item')].findIndex(
-      item => item.getAttribute('data-session-key') === sessionRowKey(row)
-    )
-  )
-
-function SettleButton({ kind, onAct, row }: { kind: PickKind; onAct: () => void; row: SessionInfo }) {
+/** Settle or Reopen at the top of a chat's menu; for a selection, with how many chats it is for. */
+function MoveItems({ chats, kind, kit, onAct, ready }: MoveItemsProps) {
   const copy = useInboxCopy()
   const verb = kind === 'settled' ? copy.reopen : copy.settle
+  const left = chats.length - ready.length
 
   return (
-    <Tip label={verb}>
-      <Button
-        aria-label={`${verb}: ${sessionTitle(row)}`}
-        className="portal-row-action portal-row-settle"
-        // The second click of a double-click can fall on the chat that took this one's place.
-        onClick={event => event.detail < 2 && onAct()}
-        size="icon-xs"
-        variant="ghost"
-      >
-        {kind === 'settled' ? <Codicon aria-hidden name="discard" size="0.875rem" /> : <Check aria-hidden />}
-      </Button>
-    </Tip>
-  )
-}
-
-interface RowDetailProps {
-  agent: string | undefined
-  failed: boolean
-  onProject: (key: string) => void
-  project: ProjectChoice | undefined
-  servers: number
-  settled: boolean
-}
-
-function RowDetail({ agent, failed, onProject, project, servers, settled }: RowDetailProps) {
-  const copy = useInboxCopy()
-  const running = useRunningCopy()
-
-  return (
-    <div className="portal-inbox-detail" data-slot="inbox-detail">
-      {failed && <span className="portal-inbox-failed">{running.jobFailed}</span>}
-      {settled && <span>{copy.settled}</span>}
-      {project && (
-        <RowButton
-          aria-label={`${copy.showProject}: ${project.name}`}
-          className="portal-inbox-project"
-          onClick={() => onProject(project.key)}
-        >
-          {project.name}
-        </RowButton>
-      )}
-      {agent && <span className="truncate">{agent}</span>}
-      {servers > 0 && <span data-slot="server-count">{running.servers(servers)}</span>}
-    </div>
+    <>
+      {renderActionItem(kit, {
+        disabled: ready.length === 0,
+        icon: kind === 'settled' ? 'discard' : 'check',
+        label: chats.length > 1 ? `${verb} (${ready.length})` : verb,
+        onSelect: () => onAct(ready)
+      })}
+      {left > 0 && <kit.Label className="portal-inbox-menu-note">{copy.notYet(left)}</kit.Label>}
+    </>
   )
 }
 
 /** Picking chats, settling and reopening them, and what each row shows for it. */
 export function useInboxActions(
-  { agents, query, showArchived }: AgentSidebar,
+  { agents, query, showArchived, t }: AgentSidebar,
   view: InboxView,
-  list: RefObject<HTMLElement | null>,
   refresh: () => void
 ) {
-  const { chosen, kindOf, projects, searching, setProjectKey, shown } = view
+  const { canMove, chosen, inSight, isPinned, kindOf, projects, searching } = view
   const copy = useInboxCopy()
-  const running = useRunningCopy()
-  const processesOf = useStore($chatProcesses)
   const era = useStore($settleEra)
-  const [busy, setBusy] = useState(false)
 
   const selection = useInboxSelection({
+    isOpen: row => {
+      const open = $focusedStoredSessionId.get()
+
+      return open !== null && sessionMatchesStoredId(row, open)
+    },
     kindOf,
-    rows: shown,
+    rows: inSight,
     scope: [era, chosen?.key, query.trim(), showArchived].join('\n')
   })
 
   const act = async (chats: readonly SessionInfo[], settled: boolean) => {
-    const at = placeOf(chats[0])
-    setBusy(true)
+    focusPast(chats.map(row => sessionRowKey(row)))
+    const seen = chats.map(row => ({ ...row, pinned: isPinned(row) }))
+    await settleAndTell(seen, settled, { era }, { copy, refresh })
+  }
 
-    try {
-      const { moved, refused } = await settleAndTell(chats, settled, { era, inProject: Boolean(chosen) }, { copy, refresh })
+  const agentsByKey = new Map(agents.agents.map(agent => [agentKey(agent), agent]))
 
-      if (settled && moved.length > 0) {
-        void settleServers(moved.map(({ row }) => row), running)
-      }
+  const namesOf = (row: SessionInfo): CardNames => {
+    const agent = agentsByKey.get(sessionAgentKey(row, agents.owner))
+    const profile = row.profile || 'default'
+    const connectionId = agent?.connectionId ?? row.connection_id ?? null
+    const isHere = !connectionId || connectionId === LOCAL_CONNECTION_ID || agent?.connectionKind === 'local'
 
-      const failed = refused.filter(({ why }) => why === 'failed').map(({ row }) => row)
-      selection.drop(chats.filter(row => !failed.includes(row)))
-      keepFocus(at, list.current)
-
-      return failed.length
-    } finally {
-      setBusy(false)
+    return {
+      agent: { connectionId, label: agent?.label ?? defaultAgentDisplayName(profile), profile },
+      computer: isHere ? undefined : (agent?.gateway ?? connectionId),
+      project: projects.get(sessionRowKey(row))?.name
     }
   }
 
-  const machines = new Set(agents.agents.map(agent => agent.gateway)).size
+  const moveOf = (row: SessionInfo, kind: PickKind) => ({
+    disabled: selection.has(row),
+    kind,
+    onClick: (event: MouseEvent<HTMLElement>) => {
+      const picks = event.metaKey || event.ctrlKey || event.shiftKey
 
-  // Named only where there are several.
-  const agentNames = new Map(
-    (agents.agents.length > 1 ? agents.agents : []).map(agent => [
-      agentKey(agent),
-      machines > 1 ? `${agent.label} · ${agent.gateway}` : agent.label
-    ])
-  )
+      // The second click of a double-click can fall on the chat that took this one's place.
+      if (!(picks && selection.onRowClick(event, row)) && event.detail < 2) {
+        void act([row], kind === 'open')
+      }
+    }
+  })
 
-  const detailOf = (row: SessionInfo) => {
-    const project = chosen ? undefined : projects.get(sessionRowKey(row))
-    const agent = agentNames.get(sessionAgentKey(row, agents.owner))
-    const settled = searching && Boolean(row.settled_at)
+  const menuOf = (row: SessionInfo, kind: PickKind): SessionMenuLead | undefined => {
+    const batch = selection.chats.length > 1 && selection.has(row)
+    const chats = batch ? selection.chats : [row]
+    const ready = chats.filter(canMove)
 
-    const { news, servers } = processesOf(row)
-    const failed = Boolean(news?.failed)
-
-    return (
-      (project || agent || settled || failed || servers > 0) && (
-        <RowDetail
-          agent={agent}
-          failed={failed}
-          onProject={setProjectKey}
-          project={project}
-          servers={servers}
-          settled={settled}
-        />
-      )
-    )
+    return batch || ready.length > 0
+      ? {
+          items: kit => (
+            <MoveItems
+              chats={chats}
+              kind={kind}
+              kit={kit}
+              onAct={moving => void act(moving, kind === 'open')}
+              ready={ready}
+            />
+          ),
+          only: batch
+        }
+      : undefined
   }
 
   return {
-    actOnPicks: async () => {
-      if ((await act(selection.chats, selection.kind === 'open')) === 0) {
-        selection.clear()
-      }
-    },
-    busy,
-    extrasOf: (row: SessionInfo): SessionRowExtras => {
+    extrasOf: (row: SessionInfo, now: number): SessionRowExtras => {
       const kind = kindOf(row)
+      const names = namesOf(row)
+      const pinned = isPinned(row)
 
       return {
-        action: kind && !selection.picking && <SettleButton kind={kind} onAct={() => void act([row], kind === 'open')} row={row} />,
-        detail: detailOf(row),
+        card: {
+          line: (
+            <CardLine
+              move={kind && canMove(row) ? moveOf(row, kind) : undefined}
+              names={names}
+              now={now}
+              pinned={pinned}
+              row={row}
+              saysSettled={searching && Boolean(row.settled_at)}
+            />
+          ),
+          mark: <CardCells row={row} />,
+          spoken: [...(pinned ? [t.sidebar.pinned] : []), ...spokenNames(names)]
+        },
+        menu: kind ? menuOf(row, kind) : undefined,
         onClick: event => selection.onRowClick(event, row),
         picked: selection.picking && kind ? selection.has(row) : undefined
       }
     },
+    namesOf,
     selection
   }
 }
