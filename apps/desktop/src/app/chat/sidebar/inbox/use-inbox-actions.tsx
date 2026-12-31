@@ -8,6 +8,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { Check } from '@/lib/icons'
+import { $chatProcesses } from '@/store/running-processes'
 import { $settleEra } from '@/store/session-settled'
 
 import type { SessionRowExtras } from '../session-row-extras'
@@ -17,7 +18,9 @@ import { agentKey, sessionAgentKey } from '../use-simplified-agents'
 
 import { useInboxCopy } from './inbox-copy'
 import type { ProjectChoice } from './inbox-projects'
+import { useRunningCopy } from './running-copy'
 import { settleAndTell } from './settle-notice'
+import { settleServers } from './settle-servers'
 import { type PickKind, useInboxSelection } from './use-inbox-selection'
 import type { InboxView } from './use-inbox-view'
 
@@ -62,16 +65,20 @@ function SettleButton({ kind, onAct, row }: { kind: PickKind; onAct: () => void;
 
 interface RowDetailProps {
   agent: string | undefined
+  failed: boolean
   onProject: (key: string) => void
   project: ProjectChoice | undefined
+  servers: number
   settled: boolean
 }
 
-function RowDetail({ agent, onProject, project, settled }: RowDetailProps) {
+function RowDetail({ agent, failed, onProject, project, servers, settled }: RowDetailProps) {
   const copy = useInboxCopy()
+  const running = useRunningCopy()
 
   return (
     <div className="portal-inbox-detail" data-slot="inbox-detail">
+      {failed && <span className="portal-inbox-failed">{running.jobFailed}</span>}
       {settled && <span>{copy.settled}</span>}
       {project && (
         <RowButton
@@ -83,6 +90,7 @@ function RowDetail({ agent, onProject, project, settled }: RowDetailProps) {
         </RowButton>
       )}
       {agent && <span className="truncate">{agent}</span>}
+      {servers > 0 && <span data-slot="server-count">{running.servers(servers)}</span>}
     </div>
   )
 }
@@ -96,6 +104,8 @@ export function useInboxActions(
 ) {
   const { chosen, kindOf, projects, searching, setProjectKey, shown } = view
   const copy = useInboxCopy()
+  const running = useRunningCopy()
+  const processesOf = useStore($chatProcesses)
   const era = useStore($settleEra)
   const [busy, setBusy] = useState(false)
 
@@ -110,7 +120,12 @@ export function useInboxActions(
     setBusy(true)
 
     try {
-      const { refused } = await settleAndTell(chats, settled, { era, inProject: Boolean(chosen) }, { copy, refresh })
+      const { moved, refused } = await settleAndTell(chats, settled, { era, inProject: Boolean(chosen) }, { copy, refresh })
+
+      if (settled && moved.length > 0) {
+        void settleServers(moved.map(({ row }) => row), running)
+      }
+
       const failed = refused.filter(({ why }) => why === 'failed').map(({ row }) => row)
       selection.drop(chats.filter(row => !failed.includes(row)))
       keepFocus(at, list.current)
@@ -136,7 +151,21 @@ export function useInboxActions(
     const agent = agentNames.get(sessionAgentKey(row, agents.owner))
     const settled = searching && Boolean(row.settled_at)
 
-    return (project || agent || settled) && <RowDetail agent={agent} onProject={setProjectKey} project={project} settled={settled} />
+    const { news, servers } = processesOf(row)
+    const failed = Boolean(news?.failed)
+
+    return (
+      (project || agent || settled || failed || servers > 0) && (
+        <RowDetail
+          agent={agent}
+          failed={failed}
+          onProject={setProjectKey}
+          project={project}
+          servers={servers}
+          settled={settled}
+        />
+      )
+    )
   }
 
   return {

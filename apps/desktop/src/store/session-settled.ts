@@ -5,7 +5,7 @@
  * A chat is known by its gateway connection, its profile and its thread (`settledKey`). The record of a settle holds how
  * far the chat had come when the user saw it. A chat that has gone further, or that is pinned or archived, is back.
  */
-import { atom, computed } from 'nanostores'
+import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { $apiRequestLocalMode, $apiRequestScope, ambientOwnerConnectionId } from '@/api/client'
 import { listAllProfileSessions } from '@/api/sessions'
@@ -62,6 +62,8 @@ function readBook(): Book {
 }
 
 const $book = atom<Readonly<Book>>(readBook())
+/** Every settle on record, by `settledKey`. */
+export const $settledRecords: ReadableAtom<Readonly<Book>> = $book
 /** Settled chats that a whole read of the lists did not find: archived, deleted or hidden there. */
 const $missing = atom<ReadonlySet<string>>(new Set())
 /** Chats that were settled until a moment ago: they stay in sight even where no list has them loaded. */

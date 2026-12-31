@@ -13,4 +13,5 @@ export const $inboxSidebar = persistentAtom('hermes.desktop.inboxSidebar.v1', tr
 /** Whether the Inbox is what this window shows: the choice outlives a return to the classic shell. */
 export const $inboxShowing = computed([$inboxSidebar, $portalShell], (inbox, portal) => inbox && portal)
 
+export const $runningShelfOpen = persistentAtom('hermes.desktop.portalSidebar.runningOpen.v1', false, Codecs.bool)
 export const $settledShelfOpen = persistentAtom('hermes.desktop.portalSidebar.settledOpen.v1', false, Codecs.bool)

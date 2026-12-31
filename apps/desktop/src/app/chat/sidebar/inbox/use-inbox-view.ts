@@ -5,12 +5,13 @@ import type { SessionInfo } from '@/hermes'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { $hiddenSidebarAgents } from '@/store/agent-sidebar-preferences'
 import { $portalAgentProjects } from '@/store/portal-projects'
+import { $chatProcesses } from '@/store/running-processes'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $settleMarks, canSettle, noteListed, noteWoken, withMarks } from '@/store/session-settled'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 
-import { filterPortalSessions, sortPortalSessions } from '../portal/portal-session-filter'
+import { effectivePortalOrdering, filterPortalSessions, sortPortalSessions } from '../portal/portal-session-filter'
 import { sessionRowKey } from '../simplified-session-identity'
 import { ambiguousSessionIds } from '../simplified-session-model'
 import type { useAgentSidebar } from '../use-agent-sidebar'
@@ -105,6 +106,7 @@ export function useInboxView(sidebar: AgentSidebar) {
 
   const shelved = searching || showArchived ? [] : listed.filter(row => row.settled_at && !isPinned(row))
   const shown = [...visible, ...shelved]
+  const processesOf = useStore($chatProcesses)
   const awake = shelved.filter(row => isLive(stateOf(row)))
 
   useEffect(() => noteWoken(awake), [awake])
@@ -128,7 +130,7 @@ export function useInboxView(sidebar: AgentSidebar) {
     projects,
     rows,
     searching,
-    sections: arrangeInbox(shown, stateOf),
+    sections: arrangeInbox(shown, stateOf, effectivePortalOrdering(sidebar.ordering) === 'updated' ? row => processesOf(row).news?.at ?? 0 : undefined),
     setProjectKey,
     /** The chats that the filters leave, settled ones included. */
     shown,

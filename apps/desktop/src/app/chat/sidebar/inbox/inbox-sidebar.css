@@ -72,6 +72,73 @@
   text-decoration: underline;
 }
 
+/* ── Running: what the chats have up, each with its chat and what can be done ── */
+
+.portal-running-list {
+  display: flex;
+  flex-direction: column;
+  padding-block-end: 0.375rem;
+}
+
+.portal-running-row {
+  display: flex;
+  align-items: flex-start;
+  padding-block: 0.25rem;
+  padding-inline: var(--portal-sidebar-bleed) 0.25rem;
+  color: var(--ui-text-tertiary);
+}
+
+.portal-running-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.125rem;
+}
+
+.portal-running-text > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-running-name {
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-caption-size);
+}
+
+.portal-running-row[data-lost] .portal-running-name {
+  text-decoration: line-through;
+}
+
+.portal-running-link,
+.portal-running-meta,
+.portal-running-notice {
+  color: var(--portal-sidebar-meta);
+  font-size: var(--portal-type-meta-size);
+}
+
+.portal-inbox .portal-running-link {
+  border-radius: 0.25rem;
+}
+
+.portal-inbox .portal-running-link:hover {
+  color: var(--ui-text-primary);
+  text-decoration: underline;
+}
+
+.portal-running-notice {
+  padding-block: 0.25rem 0.375rem;
+  padding-inline: var(--portal-sidebar-bleed) 0.25rem;
+}
+
+.portal-running-notice[data-trouble],
+.portal-inbox-failed {
+  color: var(--destructive);
+}
+
 /* ── Settle keeps the row's end, and the menu stands before it ── */
 
 .portal-inbox .portal-session-item:has(> .portal-row-settle) > .portal-row-action:not(.portal-row-settle) {
