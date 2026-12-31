@@ -215,7 +215,7 @@
   pointer-events: none;
 }
 
-.portal-inbox-line :is(button, [data-slot='session-source-badge']) {
+.portal-inbox-line :is(button, [data-slot='session-source-badge'], [data-slot='server-mark']) {
   pointer-events: auto;
 }
 
@@ -306,6 +306,12 @@
 .portal-inbox-server {
   display: inline-flex;
   flex: none;
+}
+
+/* Easier to hit than it is large. */
+.portal-inbox-server[data-slot='server-mark'] {
+  margin: -0.25rem;
+  padding: 0.25rem;
 }
 
 .portal-inbox-server-tip {

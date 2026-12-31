@@ -1,3 +1,5 @@
+import type { MouseEvent } from 'react'
+
 import server from '@/assets/inbox-server.svg'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Codicon } from '@/components/ui/codicon'
@@ -63,6 +65,14 @@ export function serverLines({ lost, running }: ChatProcesses, settled: boolean, 
   ]
 }
 
+/** The icon lies over the card: a click on it is the card's. */
+function clickCard({ ctrlKey, currentTarget, metaKey, shiftKey }: MouseEvent<HTMLElement>): void {
+  currentTarget
+    .closest('.portal-session-item')
+    ?.querySelector('.portal-session-open')
+    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey, metaKey, shiftKey }))
+}
+
 /** The server on a card's line. The row's spoken name has the same lines. */
 export function ServerMark({ lines, trouble }: { lines: readonly string[]; trouble: boolean }) {
   return (
@@ -80,6 +90,7 @@ export function ServerMark({ lines, trouble }: { lines: readonly string[]; troub
         className="portal-inbox-server"
         data-slot="server-mark"
         data-trouble={trouble ? '' : undefined}
+        onClick={clickCard}
         role="img"
       >
         <span aria-hidden className="portal-inbox-robot" style={{ maskImage: `url("${server}")` }} />
@@ -148,7 +159,7 @@ function ProcessMenu({ kit, process, row }: { kit: MenuKit; process: RunningProc
 
   return (
     <kit.Sub>
-      <kit.SubTrigger data-slot="process-menu">
+      <kit.SubTrigger data-process={process.process_id}>
         <span aria-hidden className="portal-inbox-robot portal-inbox-server" style={{ maskImage: `url("${server}")` }} />
         <span className="portal-inbox-menu-name">{nameOf(process)}</span>
       </kit.SubTrigger>
