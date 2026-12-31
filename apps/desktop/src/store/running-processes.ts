@@ -1,6 +1,6 @@
 /**
- * The background processes of every chat, as `subagent.roster` tells them: what the Inbox lists under Running, the
- * servers it counts on a chat's row, and the jobs that ended without a turn to speak of them.
+ * The background processes of every chat, as `subagent.roster` tells them: what a chat's row shows of its
+ * servers and has in its menu, and the jobs that ended without a turn to speak of them.
  *
  * A gateway that predates process kinds sends none of this. It then has no entry here, no control for it is shown, and
  * settling asks nothing of it.
@@ -25,7 +25,6 @@ import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope }
 import { markSessionUnreadFinished } from './session-unread'
 
 const CALL_MS = 30_000
-const NOTICE_MS = 10_000
 const TOLD_CAP = 300
 
 /** Whose gateway and profile a read answered for. */
@@ -225,18 +224,22 @@ export function dismissLostServer({ ended_at, event_id }: EndedProcess): void {
   $told.set({ ...$told.get(), [event_id]: { at: ended_at, failed: false, key: null } })
 }
 
-const $serverCounts = computed($runningProcesses, processes => {
-  const counts = new Map<string, number>()
+/** By the chat they belong to. */
+function byChat<T extends { session_id?: null | string; source: ProcessSource }>(rows: readonly T[]): Map<string, T[]> {
+  const chats = new Map<string, T[]>()
 
-  for (const { kind, session_id, source } of processes) {
-    if (kind === 'service' && session_id) {
-      const key = chatKey(source, session_id)
-      counts.set(key, (counts.get(key) ?? 0) + 1)
+  for (const row of rows) {
+    if (row.session_id) {
+      const key = chatKey(row.source, row.session_id)
+      chats.set(key, [...(chats.get(key) ?? []), row])
     }
   }
 
-  return counts
-})
+  return chats
+}
+
+const $runningByChat = computed($runningProcesses, byChat)
+const $lostByChat = computed($lostServers, byChat)
 
 const $newsByChat = computed($told, told => {
   const news = new Map<string, { at: number; failed: boolean }>()
@@ -251,15 +254,34 @@ const $newsByChat = computed($told, told => {
   return news
 })
 
-/** How many servers a chat has up, and what its ended jobs came to if the user has not seen it. */
-export const $chatProcesses = computed([$serverCounts, $newsByChat], (servers, news) => (row: SessionInfo) => {
-  const keys = servers.size + news.size > 0 ? rowKeys(row) : []
+export interface ChatProcesses {
+  /** Servers that were to be kept and are gone. */
+  lost: readonly EndedProcess[]
+  /** What the chat's ended jobs came to, if the user has not seen it. */
+  news: { at: number; failed: boolean } | null
+  running: readonly RunningProcess[]
+}
 
-  return {
-    news: keys.map(key => news.get(key)).find(Boolean) ?? null,
-    servers: keys.reduce((sum, key) => sum + (servers.get(key) ?? 0), 0)
-  }
-})
+const NOTHING: ChatProcesses = { lost: [], news: null, running: [] }
+
+/** What a chat has in the background. */
+export const $chatProcesses = computed(
+  [$runningByChat, $lostByChat, $newsByChat],
+  (running, lost, news) =>
+    (row: SessionInfo): ChatProcesses => {
+      if (running.size + lost.size + news.size === 0) {
+        return NOTHING
+      }
+
+      const keys = rowKeys(row)
+
+      return {
+        lost: keys.flatMap(key => lost.get(key) ?? []),
+        news: keys.map(key => news.get(key)).find(Boolean) ?? null,
+        running: keys.flatMap(key => running.get(key) ?? [])
+      }
+    }
+)
 
 export const processChatKey = (process: Pick<RunningProcess, 'session_id' | 'source'>): null | string =>
   process.session_id ? chatKey(process.source, process.session_id) : null
@@ -301,26 +323,5 @@ export async function endProcess({ process_id, session_id, source }: RunningProc
     return false
   } finally {
     askForRosterRead()
-  }
-}
-
-// ── what is said ──────────────────────────────────────────────────────────────
-
-export interface RunningNotice {
-  message: string
-  trouble: boolean
-}
-
-/** The one line over the Running list: what the last settle or stop came to. Trouble stays until the next. */
-export const $runningNotice = atom<null | RunningNotice>(null)
-
-let noticeTimer: ReturnType<typeof setTimeout> | undefined
-
-export function sayRunning(notice: null | RunningNotice): void {
-  clearTimeout(noticeTimer)
-  $runningNotice.set(notice)
-
-  if (notice && !notice.trouble) {
-    noticeTimer = setTimeout(() => $runningNotice.set(null), NOTICE_MS)
   }
 }

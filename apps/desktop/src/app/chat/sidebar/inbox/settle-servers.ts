@@ -1,7 +1,10 @@
 import type { ProcessSettleResult } from '@hermes/shared'
+import { atom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
+import { translateNow } from '@/i18n'
 import { askForRosterRead } from '@/store/live-work-roster'
+import { dismissNotification, notify } from '@/store/notifications'
 import {
   $runningProcesses,
   askProcesses,
@@ -9,7 +12,6 @@ import {
   dropProcesses,
   processChatKey,
   processSources,
-  sayRunning,
   sessionChatKeys
 } from '@/store/running-processes'
 import { $settledRecords, $settleMarks, holdsPin, type SettledRecord } from '@/store/session-settled'
@@ -17,6 +19,16 @@ import { $settledRecords, $settleMarks, holdsPin, type SettledRecord } from '@/s
 import { sessionOwnerKey } from '../simplified-session-identity'
 
 import type { RunningCopy } from './running-copy'
+
+const NOTICE = 'inbox-servers'
+
+/** What the last settle did to servers, for a screen reader: on screen, the chats' own marks show it. */
+export const $serversSaid = atom('')
+
+/** Something about a server did not work: it stays on screen, with a way to try again. */
+export function tellServerTrouble(message: string, retry: () => void): void {
+  notify({ action: { label: translateNow('common.retry'), onClick: retry }, id: NOTICE, kind: 'warning', message })
+}
 
 interface SettleReport extends Required<ProcessSettleResult> {
   /** The gateway did not answer: nothing is known to have stopped. */
@@ -102,13 +114,21 @@ function words({ failed, kept, stopped, unanswered }: SettleReport, copy: Runnin
     .join(' ')
 }
 
-/** After a settle: stop the servers nobody needs any more, and say so over the Running list. The settle itself stands
- *  whatever comes of this. */
+/** After a settle: stop the servers nobody needs any more. The settle itself stands whatever comes of this. */
 export async function settleServers(rows: readonly SessionInfo[], copy: RunningCopy): Promise<void> {
   const report = await stopSettledServers(rows)
   const message = report && words(report, copy)
 
-  if (message) {
-    sayRunning({ message, trouble: report.failed.length > 0 || report.unanswered })
+  if (!message) {
+    return
+  }
+
+  $serversSaid.set(message)
+
+  // Left up by the project or by the user is as it should be; anything else is for the user to know.
+  if (report.failed.length > 0 || report.unanswered || report.kept.some(({ reason }) => reason === 'unconfirmed')) {
+    tellServerTrouble(message, () => void settleServers(rows, copy))
+  } else {
+    dismissNotification(NOTICE)
   }
 }

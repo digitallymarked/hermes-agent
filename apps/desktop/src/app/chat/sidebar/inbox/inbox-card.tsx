@@ -21,6 +21,7 @@ import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 import { buildRowStatusSegments, rowRunningStatusText } from '../portal/portal-row-indicator'
 import { formatRowAge, SessionSourceBadge } from '../simplified-session-list'
 
+import { ServerMark } from './chat-processes'
 import { useInboxCopy } from './inbox-copy'
 import type { PickKind } from './use-inbox-selection'
 
@@ -35,14 +36,16 @@ export interface CardNames {
 export const spokenNames = ({ agent, computer, project }: CardNames): string[] =>
   [agent.label, project, computer].filter(name => name !== undefined)
 
-/** What a chat has in the background, in words: a job that failed, and how many servers are up. */
+/** What a chat has in the background, in words: a job that failed, and a line for each server. */
 export interface CardBackground {
   failed?: string
-  servers?: string
+  servers: readonly string[]
+  /** A server that was to be kept is gone. */
+  trouble: boolean
 }
 
 export const spokenBackground = ({ failed, servers }: CardBackground): string[] =>
-  [failed, servers].filter(text => text !== undefined)
+  [failed, ...servers].filter(text => text !== undefined)
 
 /** What a chat's cells and its status say of it. A settled chat has nothing more to say. */
 function useCardState(row: SessionInfo) {
@@ -234,11 +237,7 @@ export function CardLine({ background, move, names, now, pinned, row, saysSettle
         {saysSettled && <span>{copy.settled}</span>}
       </CardNameList>
       {background.failed && <span className="portal-inbox-fact portal-inbox-failed">{background.failed}</span>}
-      {background.servers && (
-        <span className="portal-inbox-fact" data-slot="server-count">
-          {background.servers}
-        </span>
-      )}
+      {background.servers.length > 0 && <ServerMark lines={background.servers} trouble={background.trouble} />}
       {source && <SessionSourceBadge source={source} />}
       <span className="portal-inbox-slot">
         <CardStatus now={now} row={row} />

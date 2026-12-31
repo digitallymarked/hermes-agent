@@ -39,7 +39,7 @@ import { useInboxCopy } from './inbox-copy'
 import { InboxDrafts } from './inbox-drafts'
 import { InboxProjectFilterContext } from './inbox-project-filter'
 import { InboxChats, type ListProps, LoadMoreRow, SettledDrawer, WorkingDock } from './inbox-sections'
-import { RunningDock } from './running-dock'
+import { $serversSaid } from './settle-servers'
 import { useFrameCorner } from './use-frame-corner'
 import { useInboxActions } from './use-inbox-actions'
 import { type InboxView, useInboxView } from './use-inbox-view'
@@ -116,8 +116,7 @@ function InboxListEnd({ onRefresh, sidebar, view }: ListEndProps) {
   )
 }
 
-/** Under the list, always in reach: the chats at work, what runs in the background, and the folded drawer of settled
- *  chats. */
+/** Under the list, always in reach: the chats at work, and the folded drawer of settled chats. */
 function InboxDocks({ list, sidebar, view }: { list: ListProps; sidebar: AgentSidebar; view: InboxView }) {
   const { settled, working } = view.sections
 
@@ -128,7 +127,6 @@ function InboxDocks({ list, sidebar, view }: { list: ListProps; sidebar: AgentSi
   return (
     <>
       <WorkingDock list={list} sessions={working} />
-      <RunningDock onOpenChat={list.onResumeSession} rows={view.rows} />
       {!sidebar.showArchived && <SettledDrawer list={list} sessions={settled} />}
     </>
   )
@@ -183,6 +181,7 @@ export function InboxSidebar(props: SidebarProps) {
 
   const view = useInboxView(sidebar)
   const { extrasOf, namesOf, selection } = useInboxActions(sidebar, view, refresh)
+  const serversSaid = useStore($serversSaid)
   const projectFilter = { choices: view.choices, chosen: view.chosen, onChoose: view.setProjectKey }
 
   useEscape(selection.picking, selection.clear)
@@ -262,6 +261,9 @@ export function InboxSidebar(props: SidebarProps) {
             <InboxDocks list={list} sidebar={sidebar} view={view} />
             <span aria-live="polite" className="sr-only" role="status">
               {selection.picking ? copy.selected(selection.chats.length) : ''}
+            </span>
+            <span aria-live="polite" className="sr-only" data-slot="servers-said" role="status">
+              {serversSaid}
             </span>
           </SidebarContent>
         </InboxProjectFilterContext>

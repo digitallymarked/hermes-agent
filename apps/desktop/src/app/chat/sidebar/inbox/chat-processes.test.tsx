@@ -2,10 +2,11 @@ import type { RosterFinished, RosterProcess } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { ActionsMenu } from '@/components/ui/actions-menu'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { $gateway } from '@/store/gateway'
-import { $runningShelfOpen } from '@/store/inbox-view'
-import { $chatProcesses, clearProcessReads, sayRunning, setProcessRead } from '@/store/running-processes'
+import { $notifications, clearNotifications } from '@/store/notifications'
+import { $chatProcesses, clearProcessReads, setProcessRead } from '@/store/running-processes'
 import {
   $lastReadAtBySessionId,
   $selectedStoredSessionId,
@@ -17,13 +18,12 @@ import { SETTLED_STORAGE_KEY, settleSessions, UNPINNED_STORAGE_KEY } from '@/sto
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { ProcessItems, serverLines, ServerMark } from './chat-processes'
 import { arrangeInbox } from './inbox-model'
 import { inboxRunningCopy } from './running-copy'
-import { RunningDock } from './running-dock'
-import { settleServers } from './settle-servers'
+import { $serversSaid, settleServers } from './settle-servers'
 
 const request = vi.fn()
-const openChat = vi.fn()
 const source = { connectionId: null, owner: undefined, profile: 'default' }
 const copy = inboxRunningCopy('en')
 
@@ -65,28 +65,42 @@ const read = (processes: RosterProcess[], finished: RosterFinished[] = []) =>
 
 const mark = (row: ReturnType<typeof chat>) => ({ ...row, settle_revision: 0, settled_at: null })
 
-const mount = (rows = $sessions.get()) =>
+const lines = (row = chat('menu')) => serverLines($chatProcesses.get()(row), Boolean(row.settled_at), copy)
+
+/** The chat's menu, open, and in it the submenu of one process. */
+async function openMenu(name?: string, row = chat('menu')) {
+  cleanup()
   render(
     <RootTooltipProvider>
-      <RunningDock onOpenChat={openChat} rows={rows} />
+      <ActionsMenu items={kit => <ProcessItems kit={kit} processes={$chatProcesses.get()(row)} row={row} />}>
+        <button>Chat</button>
+      </ActionsMenu>
     </RootTooltipProvider>
   )
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Chat' }), { button: 0, ctrlKey: false })
+
+  if (name) {
+    fireEvent.click(await screen.findByRole('menuitem', { name }))
+  }
+}
+
+const choose = async (item: string, role = 'menuitem') => fireEvent.click(await screen.findByRole(role, { name: item }))
+const trouble = () => $notifications.get().map(({ action, message }) => [message, action?.label])
 
 beforeEach(() => {
   stubMenuDomApis()
   stubResizeObserver()
   $gateway.set({ request } as never)
   $sessions.set([chat('menu'), chat('photos')])
-  $runningShelfOpen.set(false)
 })
 
 afterEach(() => {
   cleanup()
   request.mockReset()
-  openChat.mockReset()
   act(() => {
     clearProcessReads()
-    sayRunning(null)
+    $serversSaid.set('')
+    clearNotifications()
     $selectedStoredSessionId.set(null)
     $lastReadAtBySessionId.set({})
     $unreadFinishedSessionIds.set([])
@@ -100,119 +114,98 @@ afterEach(() => {
 
 it('shows nothing of a gateway that does not tell of processes, and asks nothing of it on a settle', async () => {
   act(() => setProcessRead('here', source, {}))
-  mount()
-  expect(screen.queryByRole('region')).toBeNull()
+  expect(lines()).toEqual([])
 
   await settleSessions([mark(chat('menu'))], true)
   await act(() => settleServers([chat('menu')], copy))
   expect(request).not.toHaveBeenCalled()
-  expect(screen.queryByRole('status')).toBeNull()
+  expect($serversSaid.get()).toBe('')
 })
 
-it('is folded to a count, and lists each process with its chat, kind, age, memory and address', () => {
+it('says what a chat has up, a line each, and leaves its jobs to Working', () => {
   read([
-    process('site', { address: 'http://localhost:4000/', keep_running: true }),
-    process('old', { kind: 'unknown', session_id: null, session_title: '' })
+    process('a', { address: 'http://localhost:4000/', keep_running: true, label: 'Shop preview' }),
+    process('b', { address: 'https://tunnel.example', helper: 'coach' }),
+    process('c', { command: 'cd "/Users/me/My site" && npm run dev', kind: 'unknown' }),
+    process('d', { command: '/opt/bin/node /srv/app.js' }),
+    process('e', { kind: 'job' }),
+    process('f', { session_id: 'photos' })
   ])
-  mount()
-  const header = screen.getByRole('button', { name: 'Running 2' })
-  expect(header.getAttribute('aria-expanded')).toBe('false')
-  expect(header.textContent).toContain('2')
-  expect(screen.queryByText('run site')).toBeNull()
-
-  fireEvent.click(header)
-  expect(screen.getByText('localhost:4000')).toBeTruthy()
-  expect(screen.getByText('Kept running · 2m · 50 MB')).toBeTruthy()
-  expect(screen.getByText('Unknown kind · 2m · 50 MB')).toBeTruthy()
-  expect(screen.getByText('Chat deleted')).toBeTruthy()
-
-  fireEvent.click(screen.getByRole('button', { name: 'menu' }))
-  expect(openChat).toHaveBeenCalledWith('menu', expect.objectContaining({ id: 'menu' }))
-})
-
-it('names a process by its command, without the folders before it', () => {
-  $runningShelfOpen.set(true)
-  read([process('a', { command: 'cd "/Users/me/My site" && npm run dev' }), process('b', { command: '/opt/bin/node /srv/app.js' })])
-  mount()
-  expect(screen.getByText('npm run dev')).toBeTruthy()
-  expect(screen.getByText('node /srv/app.js')).toBeTruthy()
-})
-
-it('titles a process by its label, else its address, else its command, and links a web address alone', () => {
-  $runningShelfOpen.set(true)
-  read([
-    process('a', { address: 'http://localhost:4000/', label: 'Shop preview' }),
-    process('b', { address: 'https://tunnel.example' }),
-    process('c', { address: 'localhost:5432', label: 'Database' }),
-    process('d')
-  ])
-  const { container } = mount()
-  const titles = [...container.querySelectorAll('.portal-running-name')].map(node => node.textContent)
-  expect(new Set(titles)).toEqual(new Set(['Shop preview', 'tunnel.example', 'Database', 'run d']))
-  expect(screen.getByRole('button', { name: 'localhost:4000' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'tunnel.example' })).toBeTruthy()
-  expect(screen.getByText('localhost:5432').tagName).toBe('SPAN')
-  expect(screen.getByRole('button', { name: 'Stop: Shop preview' })).toBeTruthy()
-})
-
-it('names the helper of a launched run, and opens a run that is no chat where it belongs', () => {
-  $runningShelfOpen.set(true)
-  read([process('a', { helper: 'coach' })])
-  act(() =>
-    setProcessRead('there', { ...source, profile: 'coach' }, {
-      finished: [],
-      processes: [process('b', { session_id: 'run', session_title: 'Build the page' })]
-    })
+  expect(new Set(lines())).toEqual(
+    new Set([
+      'Shop preview · localhost:4000 · Kept running',
+      'tunnel.example · Server · by coach',
+      'npm run dev · Unknown kind',
+      'node /srv/app.js · Server'
+    ])
   )
-  mount()
-  expect(screen.getAllByText('Server · by coach · 2m · 50 MB')).toHaveLength(2)
-  expect($chatProcesses.get()(chat('menu')).servers).toBe(1)
-  fireEvent.click(screen.getByRole('button', { name: 'Build the page' }))
-  expect(openChat).toHaveBeenCalledWith('run', expect.objectContaining({ connection_id: 'local', profile: 'coach' }))
+  expect(lines(chat('photos'))).toEqual(['run f · Server'])
+  expect(lines(chat('other'))).toEqual([])
 })
 
-it('labels a settled chat\u2019s server that its project shares', () => {
-  $runningShelfOpen.set(true)
+it('shows them behind one icon, with a name for a screen reader', () => {
+  render(<ServerMark lines={['Shop preview · Server', 'run b · Server']} trouble={false} />)
+  expect(screen.getByRole('img', { name: 'Shop preview · Server; run b · Server' })).toBeTruthy()
+})
+
+it('says of a settled chat\u2019s server that its project shares it', () => {
   read([process('site', { project_id: 'p', project_name: 'Bakery' })])
-  mount([{ ...chat('menu'), settled_at: 5 }])
-  expect(screen.getByText('Shared in Bakery · 2m · 50 MB')).toBeTruthy()
+  expect(lines(chat('menu', { settled_at: 5 }))).toEqual(['run site · Shared in Bakery'])
+  expect(lines()).toEqual(['run site · Server'])
 })
 
-it('stops, keeps and reclassifies a process through its own chat', async () => {
-  $runningShelfOpen.set(true)
-  read([process('site'), process('old', { kind: 'unknown' })])
-  mount()
+it('keeps, stops and reclassifies each process from the chat\u2019s menu, through its own chat', async () => {
+  read([process('site', { address: 'http://localhost:4000/', label: 'Shop' }), process('old', { kind: 'unknown' }), process('kept', { keep_running: true })])
   request.mockResolvedValue({ error: null, process_id: 'site', stopped: true })
-  fireEvent.click(screen.getByRole('button', { name: 'Stop: run site' }))
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
-  expect(request.mock.calls[0].slice(0, 2)).toEqual(['process.end', { process_id: 'site', session_id: 'menu' }])
 
-  const menu = async (name: string, item: string) => {
-    fireEvent.pointerDown(screen.getByRole('button', { name: `Process actions: ${name}` }), { button: 0, ctrlKey: false })
-    fireEvent.click(await screen.findByRole('menuitem', { name: item }))
-  }
+  await openMenu('Shop')
+  expect(await screen.findByText('Server · 2m · 50 MB')).toBeTruthy()
+  expect(screen.getByRole('menuitem', { name: /Open address/ })).toBeTruthy()
+  expect(screen.getByRole('menuitemcheckbox', { name: 'Keep running' }).getAttribute('aria-checked')).toBe('false')
+  await choose('Keep running', 'menuitemcheckbox')
+  await openMenu('Shop')
+  await choose('Stop')
+  await openMenu('run old')
+  expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
+  await choose('This is a server')
+  await openMenu('run kept')
+  expect((await screen.findByRole('menuitemcheckbox')).getAttribute('aria-checked')).toBe('true')
 
-  await menu('run site', 'Keep running')
-  await menu('run old', 'This is a server')
   await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
-  expect(request.mock.calls.slice(1).map(call => call[1])).toEqual([
-    { keep_running: true, process_id: 'site', session_id: 'menu' },
-    { kind: 'service', process_id: 'old', session_id: 'menu' }
+  expect(request.mock.calls.map(call => call.slice(0, 2))).toEqual([
+    ['process.update', { keep_running: true, process_id: 'site', session_id: 'menu' }],
+    ['process.end', { process_id: 'site', session_id: 'menu' }],
+    ['process.update', { kind: 'service', process_id: 'old', session_id: 'menu' }]
   ])
 })
 
-it('says so when a stop fails', async () => {
-  $runningShelfOpen.set(true)
+it('settles a server anew when its settled chat no longer keeps it, and leaves an open chat\u2019s alone', async () => {
+  read([process('site', { keep_running: true })])
+  await settleSessions([mark(chat('menu'))], true)
+  request.mockResolvedValue({ failed: [], kept: [], stopped: [{ kind: 'service', process_id: 'site', session_id: 'menu' }] })
+  await openMenu('run site')
+  await choose('Keep running', 'menuitemcheckbox')
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+  expect(request.mock.calls[0][0]).toBe('process.update')
+
+  await openMenu('run site', chat('menu', { settled_at: 5 }))
+  await choose('Keep running', 'menuitemcheckbox')
+  await waitFor(() => expect(request.mock.calls.map(([method]) => method)).toEqual(['process.update', 'process.update', 'process.settle']))
+  await waitFor(() => expect(lines()).toEqual([]))
+})
+
+it('says so when a stop fails, with a way to try again', async () => {
   read([process('site')])
-  mount()
   request.mockRejectedValue(new Error('gone'))
-  fireEvent.click(screen.getByRole('button', { name: 'Stop: run site' }))
-  expect((await screen.findByRole('status')).textContent).toBe('1 could not be stopped and may still be running.')
+  await openMenu('run site')
+  await choose('Stop')
+  await waitFor(() => expect(trouble()).toEqual([['run site: 1 could not be stopped and may still be running.', 'Retry']]))
+  $notifications.get()[0].action?.onClick()
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
 })
 
 it('tells the gateway every settle on record, and says what stopped', async () => {
   read([process('site')])
-  mount()
   await settleSessions([mark(chat('photos', { last_active: 90 })), mark(chat('menu'))], true)
   request.mockResolvedValue({
     failed: [],
@@ -226,8 +219,9 @@ it('tells the gateway every settle on record, and says what stopped', async () =
   expect(params.session_ids).toEqual(['menu'])
   expect(params.settled).toHaveLength(2)
   expect(params.settled).toContainEqual({ last_active: 90, message_count: 2, profile: 'default', session_ids: ['photos'] })
-  expect(screen.getByRole('status').textContent).toBe('Stopped 1 server. Server kept: 2 other chats in Bakery are open.')
-  expect($chatProcesses.get()(chat('menu')).servers).toBe(0)
+  expect($serversSaid.get()).toBe('Stopped 1 server. Server kept: 2 other chats in Bakery are open.')
+  expect(trouble()).toEqual([])
+  expect(lines()).toEqual([])
 })
 
 it('says of a settled chat that its pin, which the gateway still holds, counts no more', async () => {
@@ -253,11 +247,10 @@ it('asks nothing for a chat that was reopened before it could', async () => {
 
 it('leaves the settle standing and says that servers may still run when the gateway does not answer', async () => {
   read([process('site')])
-  mount()
   await settleSessions([mark(chat('menu'))], true)
   request.mockRejectedValue(new Error('offline'))
   await act(() => settleServers([chat('menu')], copy))
-  expect(screen.getByRole('status').textContent).toBe('The gateway did not answer. Servers may still be running.')
+  expect(trouble()).toEqual([['The gateway did not answer. Servers may still be running.', 'Retry']])
   expect(localStorage.getItem(SETTLED_STORAGE_KEY)).toContain('menu')
 })
 
@@ -284,19 +277,12 @@ it('leaves it to the turn to mark the chat, where one speaks of the job', () => 
   expect($chatProcesses.get()(chat('menu')).news?.failed).toBe(true)
 })
 
-it('counts servers alone on a chat\u2019s row', () => {
-  read([process('a'), process('b'), process('c', { kind: 'job' }), process('d', { kind: 'unknown' })])
-  expect($chatProcesses.get()(chat('menu')).servers).toBe(2)
-  expect($chatProcesses.get()(chat('photos')).servers).toBe(0)
-})
-
-it('says that a kept server is gone, until that is dismissed', () => {
-  $runningShelfOpen.set(true)
+it('says that a kept server is gone, until that is dismissed', async () => {
   read([], [ended('kept-1', { announce: false, command: 'npm run dev', kind: 'service', reason: 'gateway_stopped' })])
-  mount()
-  expect(screen.getByText('Ended when Hermes restarted')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'Dismiss: npm run dev' }))
-  expect(screen.queryByRole('region')).toBeNull()
+  expect(lines()).toEqual(['npm run dev · Ended when Hermes restarted'])
+  await openMenu()
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Dismiss: npm run dev/ }))
+  expect(lines()).toEqual([])
 })
 
 it('files a chat among the others by when its job ended', () => {
