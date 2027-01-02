@@ -122,6 +122,18 @@ describe('PortalFilterMenu & PortalActiveFilterBar (HADESK-247)', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
+  it('offers no projects to choose from outside the one list of chats', async () => {
+    render(
+      <RootTooltipProvider>
+        <PortalFilterMenu />
+      </RootTooltipProvider>
+    )
+
+    openMenu()
+    expect(await screen.findByRole('menuitemcheckbox', { name: 'One list of chats' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'All projects' })).toBeNull()
+  })
+
   it('hides Cost ordering until at least one loaded session reports spend', async () => {
     render(
       <RootTooltipProvider>

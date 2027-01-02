@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
@@ -24,6 +24,7 @@ import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import { $simpleChatChipHosts } from '@/lib/simple-chat-chip-host'
+import { $inboxSidebar } from '@/store/inbox-view'
 import { setInterfaceMode } from '@/store/interface-mode'
 import {
   $sidebarOpen,
@@ -49,6 +50,8 @@ import { $portalConversationZones, classifyPortalZone, isPortalZoneStripless } f
 
 // The contrib controller installs this at boot; TreeGroup alone draws only the shared strip.
 beforeAll(() => provideZoneHeader(usePortalZoneHeader))
+// Tabs belong to the sidebar by agent. The Inbox has none (its own tests are at the end).
+beforeEach(() => $inboxSidebar.set(false))
 
 const panes = () => {
   const disposers = [
@@ -1418,4 +1421,46 @@ it('Simple mode: a lone session chat beside a full page keeps its 48px bar, clos
     disposeTile()
     dispose()
   }
+})
+
+describe('the Inbox', () => {
+  const chats = () => group(['workspace', 'test-tool'], { active: 'workspace', id: 'main' })
+
+  it.each(['advanced', 'simple'] as const)('%s: one bar with the agent and the controls, no tabs and no +', mode => {
+    const dispose = panes()
+    $inboxSidebar.set(true)
+    $shellChoice.set(true)
+    setInterfaceMode(mode)
+    $newSessionTabAction.set(vi.fn())
+
+    try {
+      const { container } = renderZone(chats())
+      const bar = header(container)!
+
+      expect(container.querySelectorAll('[data-panel-header]')).toHaveLength(1)
+      expect(screen.queryByRole('tab')).toBeNull()
+      expect(screen.queryByRole('button', { name: /New (chat|session) tab/ })).toBeNull()
+      expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
+      expect(bar.firstElementChild?.getAttribute('data-slot')).toBe('portal-simple-chip-host')
+      expect(bar.lastElementChild?.className).toContain('portal-chat-bar-tools')
+      expect(bar.hasAttribute('data-window-drag')).toBe(true)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('gets its tabs back with the sidebar by agent', () => {
+    const dispose = panes()
+    $inboxSidebar.set(true)
+    $shellChoice.set(true)
+
+    try {
+      renderZone()
+      expect(screen.queryByRole('tab')).toBeNull()
+      act(() => $inboxSidebar.set(false))
+      expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
+    } finally {
+      dispose()
+    }
+  })
 })

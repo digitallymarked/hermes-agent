@@ -29,8 +29,31 @@ export const $archiveUndoPending = atom(false)
 let entries: ArchiveUndoEntry[] = []
 let nextHandle = 0
 
+/** An action of this window alone, which the same shortcut takes back when it is the newer one. */
+interface LocalUndo {
+  handle: ArchiveUndoHandle
+  run: () => unknown
+}
+
+const MAX_LOCAL_UNDOS = 50
+let localUndos: LocalUndo[] = []
+
 function publish(): void {
-  $archiveUndoPending.set(entries.length > 0)
+  $archiveUndoPending.set(entries.length + localUndos.length > 0)
+}
+
+export function rememberLocalUndo(run: () => unknown): ArchiveUndoHandle {
+  const handle = ++nextHandle
+  localUndos = [{ handle, run }, ...localUndos].slice(0, MAX_LOCAL_UNDOS)
+  publish()
+
+  return handle
+}
+
+/** Drop one such action, or all of them. */
+export function forgetLocalUndo(handle?: ArchiveUndoHandle): void {
+  localUndos = handle === undefined ? [] : localUndos.filter(item => item.handle !== handle)
+  publish()
 }
 
 /** Two backends can hold a session with the same id; only the same gateway +
@@ -120,12 +143,20 @@ export async function undoArchiveEntry(handle: ArchiveUndoHandle, restore: Archi
 }
 
 /**
- * Restore the newest archived chat through `restore` (the hook's
+ * Take back the newest action: a local one by itself, an archived chat through `restore` (the hook's
  * `unarchiveSession`). Returns false when nothing is pending, so an idle ⌘Z
  * can no-op without a toast.
  */
 export function undoLastArchive(restore: ArchiveRestore): boolean {
   const [entry] = entries
+  const [local] = localUndos
+
+  if (local && local.handle > (entry?.handle ?? 0)) {
+    forgetLocalUndo(local.handle)
+    void local.run()
+
+    return true
+  }
 
   if (!entry) {
     return false
@@ -138,6 +169,7 @@ export function undoLastArchive(restore: ArchiveRestore): boolean {
 
 export function resetArchiveUndoHistory(): void {
   entries = []
+  localUndos = []
   undoInFlight = undefined
   publish()
 }

@@ -77,6 +77,8 @@ function launch(env, config, extraEnv = {}) {
     env: {
       PATH: process.env.PATH,
       HERMES_HOME: home,
+      HERMES_INBOX_GATEWAY_HOME: join(root, 'gateway'),
+      HERMES_INBOX_ROOT: home,
       NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
       ...env,
       ...extraEnv

@@ -76,7 +76,6 @@ import { BOTS_LOCALES, botsText } from './i18n'
 import { displayName } from './labels'
 import { buildOfferMentionTags } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
-import { startBotRelay, stopBotRelay } from './relay'
 import { $activityToasts, bindRosterReads } from './roster-actions'
 import {
   botChatOwnsWorkspace,
@@ -135,9 +134,8 @@ export default {
     const disposeLocales = ctx.i18n.register(BOTS_LOCALES, { redesign: BOTS_REDESIGN_WORDING })
     setGroupChatSyncDisposed(false)
     startFaceClock()
-    // The cross-connection relay rides every gateway socket this Desktop
-    // holds: roster sync + envelope drain/deliver/reply loops.
-    startBotRelay()
+    // The relay between machines (./relay) is not started: the gateway's own Desktop, Hermes Agent, runs it, and a
+    // second one here would write its own roster into that gateway.
     // Opt-in per bot: raise a bot's Screen tab on its first live screen tool call.
     const stopScreenAutoRaise = startScreenAutoRaise()
 
@@ -146,7 +144,6 @@ export default {
     if (typeof ctx.onDispose === 'function') {
       ctx.onDispose(disposeLocales)
       ctx.onDispose(stopFaceClock)
-      ctx.onDispose(stopBotRelay)
       ctx.onDispose(stopScreenAutoRaise)
     }
 

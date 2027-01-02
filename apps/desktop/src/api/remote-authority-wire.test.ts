@@ -339,7 +339,7 @@ test.each(['unsubscribe', 'close'] as const)('a held open is not delivered after
   }
 })
 
-test('native_dial=browser is immediately canonical without advertising desktop_local, while native local still does', async () => {
+test('native_dial=browser is immediately canonical without advertising desktop_local, and so is native local', async () => {
   const server = await listen()
   const sockets: FixtureSocket[] = []
   const framesByConnection: FixtureFrame[][] = []
@@ -374,7 +374,7 @@ test('native_dial=browser is immediately canonical without advertising desktop_l
     expect(localClient.connectionState).toBe('open')
     expect(localClient.sessionWire).toBe('canonical')
     await vi.waitFor(() =>
-      expect(framesByConnection[1].some(frame => frame.method === 'client.capabilities' && frame.params.desktop_local === true)).toBe(true)
+      expect(framesByConnection[1].some(frame => frame.method === 'client.capabilities' && frame.params.desktop_local)).toBe(false)
     )
 
     localClient.close()

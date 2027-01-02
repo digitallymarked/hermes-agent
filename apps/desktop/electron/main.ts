@@ -1,15 +1,18 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { assertClientRequest, confirmFirstConnection, GATEWAY_HOME, guardElectron, refuseLocalRuntime } from './attach-only'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
 import { lightToolsDir } from './light-tools'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
-import { attachRunningLocalGateway, profileBeforeConnect } from './local-gateway-attach'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { profileBeforeConnect } from './local-gateway-attach'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
+import { findRunningGateway } from './running-gateway'
+guardElectron({ app, ipcMain, shell })
 const localGatewayDials = createLocalGatewayDials()
 configurePythonGatewayTicketClient(createGatewayTicketResolver(
   async () => ensureRuntime(await resolveHermesBackend([]), () => undefined), resolveHermesCwd))
@@ -93,10 +96,10 @@ import {
   createBackendOwnership,
   createBackendShutdownCoordinator
 } from './backend-ownership'
-import { canImportHermesCli, PROBE_TIMEOUT_MS, shouldTrustHermesOverride, verifyHermesCli } from './backend-probes'
+import { canImportHermesCli, PROBE_TIMEOUT_MS } from './backend-probes'
 import { recycleOwnedBackend } from './backend-recycle'
 import { isPidAliveWindows, waitForBackendRelease } from './backend-release-gate'
-import { createInstalledRuntimeGate, resolvePublishedLauncherInstall } from './backend-resolution'
+import { createInstalledRuntimeGate } from './backend-resolution'
 import { desktopBackendSpawnEnv } from './backend-spawn-env'
 import {
   cloudBootFailureMetadata,
@@ -132,7 +135,6 @@ import {
 } from './browser-windows'
 import {
   acquirePrimaryOrSecondaryLock,
-  ensureBundledCliLinks,
   runBundleLaunchGuards,
   runSecondaryBundleHandoff
 } from './bundle-launch-handoff'
@@ -246,8 +248,7 @@ import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
-import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
-import { looksLikeDesktopAppBinary } from './desktop-app-binary'
+import { createPreflightGatewayRunner } from './default-plugins-preflight'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { createDesktopLogBuffer } from './desktop-log-buffer'
 import { formatApiRequestFailure, formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
@@ -478,9 +479,7 @@ import {
   installIdForRoot,
   type PayloadInfo,
   payloadPythonPath,
-  payloadTicketRuntime,
-  requireBundledPayload,
-  runnableBundledPayload
+  requireBundledPayload
 } from './payload-backend'
 import { petOverlayClickThrough, shouldPopInOnOverlayClosed } from './pet-overlay'
 import { placePetOverlay, registerPetOverlayIpc } from './pet-overlay-ipc'
@@ -505,16 +504,14 @@ import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { PreviewReachRegistry } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
 import { previewHttpUrlTarget } from './preview-url-target'
-import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
-import { joinPrimaryBoot, primaryBootRequest, primaryDialClaimKey, primaryProfileRestorable } from './primary-boot-join'
+import { FirstRunSetupResetError } from './primary-backend-startup'
+import { joinPrimaryBoot, primaryBootRequest, primaryDialClaimKey } from './primary-boot-join'
 import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
-import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
 import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, profileRequestSource, sendProfileApiRequest } from './profile-api-redial'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
-  assertLocalProfileCanStart,
   decideProfileDeleteAction,
   dispatchConnectionScopedProfileDelete,
   localProfilePoolKeys,
@@ -644,7 +641,7 @@ import {
 } from './session-windows'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
-import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
+import { resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
 import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
 import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
@@ -692,8 +689,7 @@ import {
   createUpdateHoldScreen,
   type MarkerGateCallbacks,
   markerGateProbe,
-  registerUpdateHoldIpc,
-  waitForPoolUpdateClearance
+  registerUpdateHoldIpc
 } from './update-hold-wiring'
 import {
   describeSkippedPrewrite,
@@ -710,7 +706,6 @@ import {
   type UpdaterStrategy
 } from './updater'
 import {
-  launcherInstallRoot,
   observeUpdaterHandoff,
   repairMacUpdaterHelper,
   resolveInstallationLauncher,
@@ -4658,181 +4653,8 @@ const installedRuntimeGate = createInstalledRuntimeGate(process.env, rememberLog
 // Boot rungs fall through to the first-run install card, so a timed-out probe is "unknown", not "absent" (#79087).
 const BOOT_RUNG_PROBE = { hermesHome: HERMES_HOME, onProbeTimeout: 'accept', log: rememberLog } as const
 
-async function resolveHermesBackend(backendArgs: string[], progress?: typeof advanceBootProgress): Promise<ResolvedHermesBackend> {
-  assertLocalBackendAllowed()
-  const payload = await runnableBundledPayload(rememberLog, progress)
-
-  if (payload) {
-    await ensureBundledCliLinks(payload, suppressBundledCliProvision, rememberLog, HERMES_HOME)
-
-    return {
-      kind: 'python',
-      label: `bundled payload at ${payload.root}`,
-      command: payload.shim,
-      args: [...backendArgs],
-      env: { ...buildDesktopBackendEnv(), HERMES_RUNTIME_DIR: payload.toolsDir },
-      ...payloadTicketRuntime(payload),
-      root: payload.repoDir,
-      bootstrap: false,
-      shell: false,
-      local: 'bundled'
-    }
-  }
-
-  // 1. Explicit override -- HERMES_DESKTOP_HERMES_ROOT points at a developer
-  //    checkout. Honour it as-is (no bootstrap; the user is driving).
-  const overrideRoot: string | undefined =
-    process.env.HERMES_DESKTOP_HERMES_ROOT && path.resolve(process.env.HERMES_DESKTOP_HERMES_ROOT)
-
-  if (overrideRoot && isHermesSourceRoot(overrideRoot)) {
-    const backend: SourceBackend | null = createSourcePythonBackend(
-      overrideRoot,
-      await findPythonForRoot(overrideRoot),
-      backendArgs
-    )
-
-    if (backend) {
-      return backend
-    }
-  }
-
-  // 2. Development source -- when running `pnpm run dev` from a checkout, the
-  //    cloned repo at SOURCE_REPO_ROOT takes precedence over ACTIVE and any
-  //    installed `hermes` on PATH so local Python edits are actually exercised.
-  //    (In dev with no checkout, SOURCE_REPO_ROOT won't pass isHermesSourceRoot.)
-  if (!IS_PACKAGED && isHermesSourceRoot(SOURCE_REPO_ROOT)) {
-    const backend: SourceBackend | null = createSourcePythonBackend(
-      SOURCE_REPO_ROOT,
-      await findPythonForRoot(SOURCE_REPO_ROOT),
-      backendArgs
-    )
-
-    if (backend) {
-      return backend
-    }
-  }
-
-  // 3. HERMES_DESKTOP_HERMES — an explicit deployment override (the Nix wrapper), not a PATH
-  //    candidate; the pinned backend is the only valid runtime there. Resolve it before any
-  //    mutable install (older release, other Python env). It carries the root its launcher reports.
-  const hermesOverride: string | undefined = process.env.HERMES_DESKTOP_HERMES
-  let hermesCommand: string | null = null
-
-  if (hermesOverride) {
-    const resolvedOverride: string | null = findOnPath(hermesOverride)
-
-    if (resolvedOverride) {
-      hermesCommand = resolvedOverride
-    } else if (!isWindowsBinaryPathInWsl(hermesOverride, { isWsl: IS_WSL })) {
-      hermesCommand = hermesOverride
-    } else {
-      rememberLog(`Ignoring Windows Hermes override under WSL: ${hermesOverride}`)
-    }
-
-    if (hermesCommand) {
-      if (looksLikeDesktopAppBinary(hermesCommand)) {
-        rememberLog(`Ignoring desktop app executable on PATH while resolving Hermes CLI: ${hermesCommand}`)
-        hermesCommand = null
-      } else {
-        const unwrapped: Awaited<ReturnType<typeof unwrapWindowsVenvHermesCommand>> =
-          await unwrapWindowsVenvHermesCommand(hermesCommand, backendArgs)
-
-        if (unwrapped) {
-          return unwrapped
-        }
-
-        const shellForProbe: boolean = isCommandScript(hermesCommand)
-
-        if (
-          shouldTrustHermesOverride(hermesOverride) ||
-          (await verifyHermesCli(hermesCommand, { shell: shellForProbe }))
-        ) {
-          return {
-            label: `existing Hermes CLI at ${hermesCommand}`,
-            command: hermesCommand,
-            args: backendArgs,
-            bootstrap: false,
-            env: {},
-            kind: 'command',
-            shell: shellForProbe,
-            local: 'installed', root: await launcherInstallRoot(hermesCommand) // ticket minting needs it (#138774)
-          }
-        }
-
-        rememberLog(
-          `Ignoring existing Hermes CLI at ${hermesCommand}: --version probe failed; falling through to bootstrap.`
-        )
-      }
-    }
-  }
-
-  // 4. ACTIVE_HERMES_ROOT — the canonical install at
-  //    %LOCALAPPDATA%\\hermes\\hermes-agent (Windows) or ~/.hermes/hermes-agent.
-  //    A valid bootstrap marker proves Desktop finished the first-run install
-  //    flow, but marker provenance is NOT the same thing as runtime usability:
-  //    the CLI can publish the same installation launcher, and older desktop
-  //    builds could leave a healthy install behind without the marker. If the
-  //    active runtime is usable, launch it directly; only fall through to
-  //    bootstrap when the runtime itself is unusable.
-  //    HERMES_DESKTOP_IGNORE_EXISTING=1 skips this rung (see backend-resolution).
-  //    Repair bypasses this runtime anyway, so a timeout must not refuse its way to the installer.
-  const activeBackend: SourceBackend | null = await installedRuntimeGate.resolve(ACTIVE_HERMES_ROOT, () =>
-    resolveSourceInstallationBackend(ACTIVE_HERMES_ROOT, backendArgs, bootstrapRepairRequested ? { hermesHome: HERMES_HOME } : BOOT_RUNG_PROBE)
-  )
-
-  const activeRuntime: ActiveRuntimeState = activeRuntimeState(activeBackend)
-
-  if (activeBackend && !bootstrapRepairRequested) {
-    if (!activeRuntime.hasValidMarker) {
-      rememberLog(
-        `[bootstrap] Active Hermes runtime at ${ACTIVE_HERMES_ROOT} is usable but the bootstrap marker is missing or stale; skipping first-run bootstrap.`
-      )
-    }
-
-    return activeBackend
-  }
-
-  if (bootstrapRepairRequested) {
-    rememberLog('[bootstrap] repair requested; bypassing the usable active runtime to re-run the installer')
-  } else {
-    // 5. A source install a launcher published at a fixed user-bin location (backend-resolution).
-    const userBackend: SourceBackend | null = await resolvePublishedLauncherInstall(installedRuntimeGate, backendArgs, {
-      activeRoot: ACTIVE_HERMES_ROOT,
-      hermesHome: HERMES_HOME,
-      isWindows: IS_WINDOWS,
-      log: rememberLog
-    })
-
-    if (userBackend) {
-      return userBackend
-    }
-  }
-
-  // 6. Nothing usable yet -- signal the bootstrap runner that we need to
-  //    clone+install. Phase 1D's bootstrap-runner consumes this sentinel
-  //    and drives install.ps1 stages with a progress UI. Until 1D lands,
-  //    callers see the sentinel and surface it as a user-facing error
-  //    explaining what's missing.
-  //
-  //    We deliberately do NOT throw here -- throwing inside
-  //    resolveHermesBackend was the old "no payload" path and forced the
-  //    user into a dead end. With the bootstrap protocol, "no install yet"
-  //    is a recoverable state the GUI can drive through.
-  return {
-    kind: 'bootstrap-needed',
-    label: 'Hermes Agent not installed yet; bootstrap required',
-    command: null,
-    args: backendArgs,
-    bootstrap: true,
-    env: {},
-    shell: false,
-    // Hints for the bootstrap runner / UI layer:
-    activeRoot: ACTIVE_HERMES_ROOT,
-    installStamp: INSTALL_STAMP, // may be null in dev
-    isPackaged: IS_PACKAGED,
-    platform: process.platform,
-    local: 'none'
-  }
+async function resolveHermesBackend(_backendArgs: string[], _progress?: typeof advanceBootProgress): Promise<ResolvedHermesBackend> {
+  return refuseLocalRuntime()
 }
 
 interface ResolvedHermesBackend {
@@ -4998,11 +4820,13 @@ async function ensureRuntime(
 }
 
 function fetchJson(url, token, options: any = {}) {
+  assertClientRequest(url, options.method)
+
   return withConditionalConflictRetry(bypassConditional =>
     withRetry(
       async (requestState: any) => {
       const nativeHeaders = options.gatewayDescriptor
-        ? await nativeGatewayHttpHeaders(options.gatewayDescriptor, url, HERMES_HOME, options.method || 'GET', options.upload ? undefined : options.body)
+        ? await nativeGatewayHttpHeaders(options.gatewayDescriptor, url, GATEWAY_HOME, options.method || 'GET', options.upload ? undefined : options.body)
         : null
 
       return new Promise((resolve, reject) => {
@@ -7114,7 +6938,7 @@ async function freshGatewayWsUrl(profile: string, sender: Electron.WebContents) 
   const connection = await ensureBackend(profile)
 
   if (connection.gatewayEndpoint) {
-    return localGatewayDial({ ensure: () => ensureBackend(profile), forget: () => forgetLocalGatewayDescriptor(profile), launchHome: HERMES_HOME,
+    return localGatewayDial({ ensure: () => ensureBackend(profile), forget: () => forgetLocalGatewayDescriptor(profile), launchHome: GATEWAY_HOME,
       prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, sender.id), profile: String(profile ?? '') })
   }
 
@@ -9337,7 +9161,7 @@ function primaryProfileKey() {
 const launchedProfiles = createLaunchedProfileHost({
   ensureProfileBackend: profile => ensureBackend(profile),
   fetchJson: (backend, requestPath, opts) => fetchJsonForBackend(backend, requestPath, opts),
-  hermesHome: HERMES_HOME,
+  hermesHome: GATEWAY_HOME,
   isProfileName: name => PROFILE_NAME_RE.test(name),
   primaryProfile: primaryProfileKey,
   readConfig: readDesktopConnectionConfig,
@@ -9617,7 +9441,7 @@ async function ensureRegistryBackend(
     const rawProfile = String(profile ?? '').trim()
 
     const localProfileExists = rawProfile
-      ? directoryExists(path.join(HERMES_HOME, 'profiles', rawProfile.toLowerCase()))
+      ? directoryExists(path.join(GATEWAY_HOME, 'profiles', rawProfile.toLowerCase()))
       : undefined
 
     // Pass the raw profile, not profileKey: profileKey collapses null to
@@ -10350,68 +10174,8 @@ const preflightGateway = createPreflightGatewayRunner({ buildParentEnv: profile 
 async function dialPoolBackend(profile, entry, opts: { forceLocal?: boolean; poolKey?: string } = {}) {
   const poolKey = opts.poolKey || profile
 
-  await reapOrphanedBackendsOnce()
-  profileDeletionGate.assertCanStart(profile)
-
-  // A profile may point at its OWN remote backend (connection.json
-  // `profiles[name]`), or inherit the app-wide remote (env / global settings).
-  // In either case we just verify the remote is reachable and hand back its
-  // connection descriptor.
-  const remote = opts.forceLocal ? null : await resolveRemoteBackend(profile, { poolKey })
-  profileDeletionGate.assertCanStart(profile)
-
-  if (remote) {
-    await waitForRemoteHermes(remote)
-
-    // Recorded on the entry so revalidation can probe this descriptor without
-    // awaiting connectionPromise, which may still be pending for a sibling.
-    entry.remoteBaseUrl = remote.baseUrl
-
-    return {
-      ...remote,
-      profile,
-      logs: hermesLog.slice(-80),
-      ...getWindowState()
-    }
-  }
-
-  assertLocalProfileCanStart(profile, profileDeletionGate, key =>
-    directoryExists(path.join(HERMES_HOME, 'profiles', key))
-  )
-
-  const preflightOnce = { ran: false }
-
-  const connection = await launchedProfiles.startLocally(profile, ensureLocalGateway, async () => {
-    const backend = await ensureRuntime(
-      await resolveHermesBackend(['--profile', profile, 'gateway', 'ensure', '--json']),
-      () => assertPoolEntryStillOwned(poolKey, entry)
-    )
-
-    profileDeletionGate.assertCanStart(profile)
-    assertPoolEntryStillOwned(poolKey, entry)
-
-    // Never another profile's dotenv credentials from the Desktop env (#68367).
-    return preflightGateway.run(backend, profile, { once: preflightOnce, timeoutSeconds: DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, onAfter: () => { localBackendLifecycle.assertCanStart(); profileDeletionGate.assertCanStart(profile); assertPoolEntryStillOwned(poolKey, entry) } })
-  }, async () => {
-    // Same update mutual exclusion as the primary's waitForLocalStart (#73822);
-    // a held update shows the window's blocked screen for this profile too.
-    await waitForPoolUpdateClearance({
-      profile,
-      poolKey,
-      gateDeps: updateGateDeps,
-      signal: localBackendLifecycle.signal,
-      isCancelled: (): boolean => backendPool.get(poolKey) !== entry,
-      log: rememberLog,
-      showHold: showUpdateHold,
-      clearHold: clearUpdateHold,
-      pollMs: UPDATE_WAIT_POLL_MS,
-      timeoutMs: UPDATE_WAIT_TIMEOUT_MS
-    })
-    // Update waits yield: retirement or profile deletion may win in that gap.
-    assertPoolEntryStillOwned(poolKey, entry)
-    assertLocalProfileCanStart(profile, profileDeletionGate, key => directoryExists(path.join(HERMES_HOME, 'profiles', key)))
-  }, restartStaleLocalGateway)
-
+  // The one way to a gateway: the running one, or none.
+  const connection = await findRunningGateway(profile, GATEWAY_HOME)
   assertPoolEntryStillOwned(poolKey, entry)
   getFirstRunSetupGate().markLocalGatewayReady()
 
@@ -10434,10 +10198,6 @@ async function restartLocalGatewayOwner(ownerProfile: string): Promise<void> {
   const reason = `${result.stdout}\n${result.stderr}`.trim().split(/\r?\n/).filter(Boolean).pop()
   rememberLog(`[gateway] hermes --profile ${ownerProfile} gateway restart exited ${result.code}${reason ? `: ${reason}` : ''}`)
 }
-
-// A ready gateway whose boot commit differs from this Hermes (it outlived `hermes update`) is
-// restarted once before attaching instead of being re-attached on every dial.
-const restartStaleLocalGateway = createStaleGatewayRestarter(restartLocalGatewayOwner, rememberLog)
 
 // Models-page "Restart Hermes": restart the local gateway behind `profile`'s cached descriptor.
 // A descriptor without an endpoint, or whose endpoint is another host's, touches nothing here.
@@ -10659,7 +10419,6 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
     throw new Error('Hermes Desktop is already running in another window.')
   }
 
-  await reapOrphanedBackendsOnce()
   localBackendLifecycle.assertCanStart()
 
   // Latched-failure short-circuit: once bootstrap has failed in this
@@ -10729,130 +10488,13 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
   // Classify this boot BEFORE the throwing resolve/mint runs: a remote failure
   // must NOT latch (it's transient — see shouldLatchBackendStartFailure), while
   // a local failure latches to break install-restart loops.
-  let attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
+  // Always a gateway this app does not own: a failed attach never latches, and Retry asks again.
+  const attemptedRemote = true
 
   const connectionPromise = (async () => {
-    const connectRemote = remote =>
-      connectPrimaryRemote(remote, {
-        profile: primaryProfile,
-        restoreRememberedProfile: () =>
-          primaryProfileRestorable(requestedProfile, inheritsPrimary, parseLaunchProfile(process.argv), readDesktopConnectionConfig()),
-        signal: localBackendLifecycle.signal,
-        assertCurrentAttempt: () => backendConnectionState.assertCurrentAttempt(connectionAttempt),
-        advanceBootProgress,
-        waitForRemote: descriptor => waitForRemoteHermes(descriptor, isLightVariant() ? connectionAttempt.signal : undefined),
-        readProfiles: descriptor => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
-        readStatus: descriptor => fetchJsonForBackend(descriptor, '/api/status', { timeoutMs: 8_000 }),
-        connectionProfile: desktopProfilePreferences.connectionProfile,
-        // The machine-local preference stays: only this remote does not serve it.
-        onProfileRestored: profile => {
-          rememberLog(`[profile] remote primary does not serve "${primaryProfile}"; booting it as "${profile}"`)
-          primaryProfile = primaryProfilePin.pin(profile)
-          setActiveGatewayProfile(profile)
-        },
-        updateBootProgress,
-        logs: () => hermesLog.slice(-80),
-        windowState: getWindowState
-      })
-
-    await advanceBootProgress('backend.resolve', 'Resolving Hermes backend', 8)
-    // Resolve for the desktop's primary profile so a per-profile remote
-    // override on the active profile is honored (falls back to env / global).
-
-    // GUI launches (Finder/Dock, desktop launchers) inherit a minimal PATH
-    // that skips the user's shell profiles. Merge the login-shell PATH into
-    // process.env BEFORE resolving the runtime or spawning the backend, so
-    // both the Electron-side resolvers and the whole backend subtree (tool
-    // availability checks, stdio MCP servers) can find Homebrew-, nvm-, and
-    // ~/.local/bin-installed CLIs. Single-flight with the whenReady warmup;
-    // failure-hardened — a broken shell profile never blocks boot.
-    const loginShellPath = await ensureLoginShellPath()
-
-    if (loginShellPath.applied) {
-      rememberLog('[env] merged login-shell PATH into process.env for backend spawn')
-    } else if (loginShellPath.reason && !['win32', 'unchanged'].includes(loginShellPath.reason)) {
-      rememberLog(`[env] login-shell PATH resolution unavailable (${loginShellPath.reason}); keeping inherited PATH`)
-    }
-
-    const { args: backendArgs, restartStale } = primaryGatewayLaunch(restartStaleLocalGateway, mode)
-
-    // Pin the desktop's chosen profile via the global --profile flag. This is
-    // deterministic (it wins over the sticky ~/.hermes/active_profile file) and
-    // resolves HERMES_HOME the same way `hermes -p <name>` does on the CLI. A
-    // launch override is persisted into active-profile.json before startHermes,
-    // so Hermes.exe --profile <name> and hermes -p <name> desktop both land
-    // here. `activeProfile` is the SAME decision that named routing above —
-    // never re-read here (#108417). An unset preference keeps the legacy
-    // launch so existing installs are unaffected.
-    if (activeProfile) {
-      backendArgs.unshift('--profile', activeProfile)
-    }
-
-    const setup = await runPrimaryBackendStartup({
-      signal: localBackendLifecycle.signal,
-      assertCurrentAttempt: () => backendConnectionState.assertCurrentAttempt(connectionAttempt),
-      connectRemote,
-      ensureLocalRuntime: backend =>
-        ensureRuntime(backend, () => backendConnectionState.assertCurrentAttempt(connectionAttempt)),
-      prepareLocalBackend: () =>
-        launchedProfiles.startLocally(activeProfile || primaryProfile, async () => {
-          await advanceBootProgress('backend.runtime', 'Resolving Hermes runtime', 28)
-
-          return resolveHermesBackend(backendArgs, advanceBootProgress)
-        }),
-      resolveRemote: () => {
-        // Classify immediately before each throwing resolve. This callback runs
-        // both for an already-saved remote and after first-run remote Apply.
-        attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
-
-        return resolveRemoteBackend(primaryProfile, { primary: true })
-      },
-      selectRegistryPrimary: async () => {
-        // The pre-update resolve can miss a registry primary (stale cache, v1
-        // mode=local winning the first read). Re-read after the update gate
-        // and select launchMode=primary before any local attach or spawn.
-        gatewayConnectionsStore.invalidate()
-        attemptedRemote = true
-
-        return resolveRemoteBackend(primaryProfile, { primary: true, forceRegistryPrimary: true })
-      },
-      waitForDecision: backend => getFirstRunSetupGate().wait(backend, bootstrapRepairRequested),
-      // Mutual exclusion with an in-app update (#50238). Remote connections
-      // return before this waiter; local starts park until the updater exits.
-      waitForLocalStart: waitForUpdateToFinish
-    })
-
-    backendConnectionState.assertCurrentAttempt(connectionAttempt)
-
-    if (setup.kind === 'remote') {
-      // Paths from the remote backend belong to a host the Windows desktop
-      // cannot open via wsl.exe — disable WSL path bridging so native dialogs
-      // and file panels don't spawn wsl.exe (or the interactive install prompt
-      // on WSL-less machines) for unresolvable paths. (#66433)
-      setWslBridgeProfileState(primaryProfile, false)
-
-      return setup.connection
-    }
-
-    // No `attachHostBackend` is wired: the attach-or-start step below needs the resolved backend.
-    if (setup.kind === 'attached') {
-      throw new Error('Unexpected attached backend outcome without a host attach step.')
-    }
-
-    // Local WSL backend — paths are bridgeable.
-    setWslBridgeProfileState(primaryProfile, true)
-
-    // `store-rollback` keeps `ensure --no-replace`'s verdict.
-    const running = mode ? null : await attachRunningLocalGateway({ git: resolveGitBinary, hermesHome: HERMES_HOME, installRoot: setup.backend.root, profile: activeProfile }, rememberLog, () => preflightGateway.settleLater(setup.backend, primaryProfile))
-
-    const connection = running ?? await ensureLocalGateway(
-      await preflightGateway.prepare(setup.backend, primaryProfile, {
-        onBefore: () => advanceBootProgress(DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_BOOT_MESSAGE, 45),
-        onAfter: async () => { localBackendLifecycle.assertCanStart(); backendConnectionState.assertCurrentAttempt(connectionAttempt); await advanceBootProgress('backend.starting', 'Starting Hermes gateway...', 55) }
-      }),
-      undefined,
-      restartStale
-    )
+    await advanceBootProgress('backend.resolve', 'Looking for the running Hermes', 8)
+    // The one way to a gateway: the running one, or none.
+    const connection = await findRunningGateway(primaryProfile, GATEWAY_HOME)
 
     backendConnectionState.assertCurrentAttempt(connectionAttempt)
 
@@ -13899,7 +13541,7 @@ ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
     const connection = await ensureRegistryBackend(payload?.connectionId, payload?.profile)
 
     if (connection.gatewayEndpoint) {
-      return localGatewayDial({ ensure: () => ensureRegistryBackend(payload?.connectionId, payload?.profile), launchHome: HERMES_HOME,
+      return localGatewayDial({ ensure: () => ensureRegistryBackend(payload?.connectionId, payload?.profile), launchHome: GATEWAY_HOME,
         forget: failed => forgetRegistryLocalGatewayDescriptor(payload?.connectionId, payload?.profile, failed), profile: String(payload?.profile ?? ''),
         prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, _event.sender.id) })
     }
@@ -13916,7 +13558,7 @@ ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
 })
 
 const pluginWsUrl = createPluginWsUrlHandler({ ensureBackend, ensureRegistryBackend, forgetLocalGatewayDescriptor,
-  forgetRegistryLocalGatewayDescriptor, launchHome: HERMES_HOME, prepare: localGatewayDials.preparePlugin })
+  forgetRegistryLocalGatewayDescriptor, launchHome: GATEWAY_HOME, prepare: localGatewayDials.preparePlugin })
 
 ipcMain.handle('hermes:plugin:ws-url', (event, payload) => pluginWsUrl(payload ?? {}, event.sender.id))
 
@@ -14230,7 +13872,7 @@ registerProfileBackendIpc(ipcMain, {
   forgetDial: claimKey => backendDialClaims.forget(claimKey),
   mainWindow: () => mainWindow,
   primaryProfile: primaryProfileKey,
-  profileExists: profile => PROFILE_NAME_RE.test(profile) && directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
+  profileExists: profile => PROFILE_NAME_RE.test(profile) && directoryExists(path.join(GATEWAY_HOME, 'profiles', profile)),
   readConfig: readDesktopConnectionConfig,
   stopPool: stopPoolBackend,
   teardownPrimary: () => teardownPrimaryBackendAndWait({ soft: true }),
@@ -14921,7 +14563,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
       body: request?.body,
       ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
       fetch: (current, reqPath, fetchOpts) => {
-        checkTransferBackend(request?.expectedTransferSource, current)
+        checkTransferBackend(request?.expectedTransferSource, current as ResolvedConnectionDescriptor)
         return fetchJsonForBackend(current, reqPath, fetchOpts)
       },
       forget: (targetProfile, routeReq) => forgetLocalGatewayDescriptor(targetProfile, routeReq),
@@ -16601,6 +16243,12 @@ app.whenReady().then(async () => {
     return
   }
 
+  if (!(await confirmFirstConnection(options => dialog.showMessageBox(options)))) {
+    app.exit(0)
+
+    return
+  }
+
   // Ahead of the launch guards, which can wait on a dialog. At a session end nobody can answer the active-work question.
   onSessionEnd({
     powerMonitor,
@@ -16721,7 +16369,7 @@ app.whenReady().then(async () => {
     hasRemoteOverride: profileHasRemoteOverride,
     launchProfile: parseLaunchProfile(process.argv),
     log: rememberLog,
-    profileExists: profile => localProfileIsLive(HERMES_HOME, profile)
+    profileExists: profile => localProfileIsLive(GATEWAY_HOME, profile)
   })
   // Seed this before the first window exists: a picker can open before
   // startHermes() finishes resolving the configured backend.

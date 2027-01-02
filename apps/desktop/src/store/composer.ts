@@ -289,8 +289,8 @@ export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY)
 
 export const freshDraftScope = (): string => $freshDraftKey.get()
 
-export const rotateFreshDraftKey = (): string => {
-  const key = createFreshDraftKey()
+/** Start the next fresh chat, or go back to the one kept under `key`. */
+export const rotateFreshDraftKey = (key = createFreshDraftKey()): string => {
   $freshDraftKey.set(key)
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
 
@@ -398,6 +398,28 @@ export const $draftTitles = atom<Record<string, string>>(
   )
 )
 
+/** What is held unsent under each key: its title, and how many files it has. */
+export type HeldDrafts = Readonly<Record<string, { files: number; title: string }>>
+
+const heldOf = ({ attachments, text }: SessionDraft) => ({
+  files: attachments.length,
+  title: deriveDraftTitle(text) || text.trim().slice(0, 80)
+})
+
+export const $heldDrafts = atom<HeldDrafts>(
+  Object.fromEntries([...draftsBySession].map(([key, draft]) => [key, heldOf(draft)]))
+)
+
+function publishHeldDraft(key: string): void {
+  const { [key]: was, ...others } = $heldDrafts.get()
+  const draft = draftsBySession.get(key)
+  const now = draft && heldOf(draft)
+
+  if (was?.files !== now?.files || was?.title !== now?.title) {
+    $heldDrafts.set(now ? { ...others, [key]: now } : others)
+  }
+}
+
 /** Read one draft's title out of the map — for a `useStoreSelector`, so a tab
  *  repaints on its OWN rename rather than on every draft's. */
 export const draftTitleIn = (titles: Record<string, string>, scope: string | null | undefined): string =>
@@ -454,6 +476,7 @@ function applyStoredDraft(key: string, entry: StashEntry): void {
   }
 
   publishDraftTitle(key, deriveDraftTitle(entry.text ?? ''))
+  publishHeldDraft(key)
 }
 
 /** Merge storage with this window's copy (plus `local`, this window's new save) and write back what storage lacks. */
@@ -565,6 +588,7 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
   }
 
   publishDraftTitle(key, deriveDraftTitle(text))
+  publishHeldDraft(key)
 }
 
 export function takeSessionDraft(scope: string | null | undefined): SessionDraft {

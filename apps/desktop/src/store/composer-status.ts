@@ -18,8 +18,10 @@ import { $goalsBySession, type GoalStatus } from './goals'
 import {
   $liveWorkRoster,
   $liveWorkRosterRoutes,
+  askForRosterRead,
   hasAmbiguousRosterRoute,
   noteEventFed,
+  recordLiveWorkEvent,
   rosterLiveIds,
   rosterSaysIdle,
   sessionsWithHydratedProjects
@@ -61,6 +63,8 @@ export interface ComposerStatusItem {
   /** goal: active | paused | waiting | done. */
   goalStatus?: GoalStatus
   id: string
+  /** background: what it was declared as; undefined from a gateway that does not say. */
+  kind?: string
   /** background process: captured stdout/stderr tail for the inline viewer. */
   output?: string
   /** A durable projection row standing in for roster-reported work whose live
@@ -190,7 +194,11 @@ $storedIdByRuntime.listen((bindings, previous) => {
   }
 })
 
-// Stored session ids that have at least one RUNNING background process. The
+/** A running process its chat is not done without: a job, or any at all where the gateway does not tell them apart. */
+export const keepsWorking = ({ kind, state }: Pick<ComposerStatusItem, 'kind' | 'state'>): boolean =>
+  state === 'running' && (kind === undefined || kind === 'job')
+
+// Stored session ids that have background WORK running: a job, not a server. The
 // sidebar row reads this for a hollow dot — distinct from the filled dot of an
 // active LLM turn — so the user can tell at a glance "this session has
 // something chugging along in the background" even when the turn is idle.
@@ -199,6 +207,27 @@ $storedIdByRuntime.listen((bindings, previous) => {
 // and process.list both speak that); the sidebar row knows only the STORED id.
 // $storedIdByRuntime bridges the two without firing on streamed message deltas,
 // then lineageAliases covers whichever tip of that conversation a surface holds.
+const JOB_END_HOLD_MS = 15_000
+
+/** Jobs a mounted chat saw end, by runtime: the chat stays working until a roster read says whether a turn follows. */
+const $jobEndedAt = atom<Readonly<Record<string, number>>>({})
+
+function holdForFollowUp(sid: string): void {
+  const at = Date.now() - 1 // a read sent within this millisecond is a later one
+  $jobEndedAt.set({ ...$jobEndedAt.get(), [sid]: at })
+  recordLiveWorkEvent(at)
+  askForRosterRead()
+  setTimeout(() => $jobEndedAt.get()[sid] === at && releaseJobEnd(sid), JOB_END_HOLD_MS)
+}
+
+function releaseJobEnd(sid: string): void {
+  const { [sid]: held, ...rest } = $jobEndedAt.get()
+
+  if (held !== undefined) {
+    $jobEndedAt.set(rest)
+  }
+}
+
 let backgroundRunningIds: readonly string[] = []
 export const $backgroundRunningSessionIds = computed(
   [
@@ -207,9 +236,10 @@ export const $backgroundRunningSessionIds = computed(
     $sessions,
     $portalProjectSessions,
     $liveWorkRoster,
-    $liveWorkRosterRoutes
+    $liveWorkRosterRoutes,
+    $jobEndedAt
   ],
-  (bg, bindings, sessions, projectSessions, roster, routes) => {
+  (bg, bindings, sessions, projectSessions, roster, routes, jobEndedAt) => {
     const ids = new Set<string>()
     const eventFedAt = new Map<string, number>()
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
@@ -228,17 +258,30 @@ export const $backgroundRunningSessionIds = computed(
       }
 
       const writtenAt = backgroundWrittenAt.get(items) ?? -Infinity
-      noteEventFed(eventFedAt, aliases, writtenAt)
 
-      if (items.some(i => i.state === 'running') && !rosterSaysIdle(roster, 'background', aliases, writtenAt, routes)) {
+      // A list with kinds comes from a gateway whose roster also knows of the turn that follows an ended job: the list
+      // can add a job the roster has not seen, and only the roster can say that nothing is left.
+      if (items.some(i => i.kind === undefined)) {
+        noteEventFed(eventFedAt, aliases, writtenAt)
+      }
+
+      if (items.some(keepsWorking) && !rosterSaysIdle(roster, 'work', aliases, writtenAt, routes)) {
         for (const alias of aliases) {
           ids.add(alias)
         }
       }
     }
 
+    for (const [runtimeId, at] of Object.entries(jobEndedAt)) {
+      const aliases = lineageAliases(bindings[runtimeId] ?? runtimeId, lineageRows)
+
+      if (!hasAmbiguousRosterRoute(aliases, routes) && !rosterSaysIdle(roster, 'work', aliases, at, routes)) {
+        aliases.forEach(alias => ids.add(alias))
+      }
+    }
+
     // Rows no current event feed speaks for (off screen, every row after a reload).
-    for (const alias of rosterLiveIds(roster, 'background', eventFedAt, lineageRows, routes)) {
+    for (const alias of rosterLiveIds(roster, 'work', eventFedAt, lineageRows, routes)) {
       ids.add(alias)
     }
 
@@ -350,6 +393,7 @@ const goalToItem = (goal: { detail?: string; status: GoalStatus; title: string }
 export const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.id === b.id &&
   a.type === b.type &&
+  a.kind === b.kind &&
   a.state === b.state &&
   a.title === b.title &&
   a.exitCode === b.exitCode &&
@@ -470,6 +514,7 @@ function writeFilteredBackground(sid: string, items: ComposerStatusItem[], previ
 interface GatewayProcessEntry {
   command?: string
   exit_code?: number
+  kind?: string
   output_tail?: string
   session_id?: string
   status?: string
@@ -482,6 +527,7 @@ const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
   return {
     exitCode,
     id: proc.session_id ?? '',
+    kind: proc.kind,
     output: proc.output_tail || undefined,
     state: exited ? (exitCode ? 'failed' : 'done') : 'running',
     title: (proc.command ?? '').split('\n')[0]!.trim() || 'background process',
@@ -490,7 +536,7 @@ const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
 }
 
 const sameItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
-  a.state === b.state && a.title === b.title && a.output === b.output && a.exitCode === b.exitCode
+  a.state === b.state && a.kind === b.kind && a.title === b.title && a.output === b.output && a.exitCode === b.exitCode
 
 function backgroundOwner(runtimeId: string) {
   return runtimeSessionOwner(runtimeId) ?? knownOwnerForSession(runtimeId)
@@ -526,7 +572,8 @@ function notifyFinishedJobs(
   const prevState = new Map(prev.map(item => [item.id, item.state]))
 
   for (const [id, item] of fresh) {
-    if (item.state !== 'running' && (prevState.get(id) === 'running' || retired.has(id))) {
+    // A server that stops is no finished work.
+    if (item.kind !== 'service' && item.state !== 'running' && (prevState.get(id) === 'running' || retired.has(id))) {
       let body = item.title
 
       if (item.exitCode !== undefined) {
@@ -647,6 +694,18 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
   const prev = $backgroundStatusBySession.get()[sid] ?? []
 
   notifyFinishedJobs(sid, prev, fresh, retired)
+
+  if (prev.some(item => item.kind === 'job' && item.state === 'running' && fresh.get(item.id)?.state !== 'running')) {
+    holdForFollowUp(sid)
+  }
+
+  // The chat's row counts what runs from the roster: one that came or went is there with the next read, so read now.
+  const live = (items: Iterable<ComposerStatusItem>) =>
+    [...items].flatMap(({ id, kind, state }) => (kind !== undefined && state === 'running' ? [id] : [])).sort().join()
+
+  if (live(prev) !== live(fresh.values())) {
+    askForRosterRead()
+  }
 
   const kept = prev.flatMap(old => {
     const next = fresh.get(old.id)
@@ -916,6 +975,7 @@ export function resetSessionBackground(sid: string) {
     return
   }
 
+  releaseJobEnd(sid)
   // Every read already in flight belongs to the abandoned timeline.
   refreshAppliedBySession.set(sid, refreshSequence)
   const prefix = `${sid}\0`

@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
+import { $inboxSidebar } from '@/store/inbox-view'
 import { $unreadFinishedSessionIds } from '@/store/session'
 import { $unreadFinishedMarkers } from '@/store/session-unread'
+import { setPortalPreferred } from '@/store/shell-variant'
 
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
 
@@ -90,6 +92,30 @@ describe('the sidebar search field', () => {
 })
 
 describe('mark all as read for hidden-agent persisted markers', () => {
+  it('is not in the Inbox, whose head has the filter and the search alone', () => {
+    $unreadFinishedSessionIds.set(['chat'])
+    setPortalPreferred(true)
+    $inboxSidebar.set(true)
+
+    const buttons = () => [...globalThis.document.querySelectorAll('[data-slot="portal-sidebar-head-actions"] button')].length
+
+    try {
+      render(
+        <RootTooltipProvider>
+          <SearchHarness />
+        </RootTooltipProvider>
+      )
+      expect(screen.queryByRole('button', { name: en.sidebar.markAllRead })).toBeNull()
+      expect(buttons()).toBe(2)
+      act(() => $inboxSidebar.set(false))
+      expect(screen.getByRole('button', { name: en.sidebar.markAllRead })).toBeTruthy()
+      expect(buttons()).toBe(3)
+    } finally {
+      setPortalPreferred(false)
+      $inboxSidebar.set(true)
+    }
+  })
+
   it('surfaces and clears persisted hidden-agent markers even when transient unread ids are empty', () => {
     $unreadFinishedSessionIds.set([])
     $unreadFinishedMarkers.set({ 'ops-bot': ['ops-bot-chat-1'] })

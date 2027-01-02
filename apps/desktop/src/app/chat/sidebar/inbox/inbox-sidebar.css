@@ -1,0 +1,552 @@
+/* The Inbox's own layout. The head, New chat and the colours are the redesigned sidebar's (portal-sidebar.css). */
+
+.portal-inbox {
+  --inbox-card-radius: var(--portal-sidebar-machine-radius);
+  --inbox-card-top: 0.625rem;
+  --inbox-card-start: 1.125rem;
+  --inbox-card-end: 0.75rem;
+  --inbox-line: 1rem;
+  --inbox-line-gap: 0.125rem;
+  --inbox-cell: 5px;
+  --inbox-cell-gap: 3px;
+}
+
+/* The whole panel stands 8px closer to its edges than the sidebar by agent: the head, New chat, the cards and the docks
+   move together. A compact window is as tight already. */
+@media (min-width: 640px) {
+  .portal-inbox {
+    --portal-sidebar-inset: 1.5rem;
+    --portal-sidebar-gutter: 0.75rem;
+    --portal-sidebar-head-start: 1.375rem;
+    --portal-sidebar-head-end: 1.25rem;
+  }
+}
+
+/* The panel rounds its fill at the frame's floor corner. The cover that the frame paints there (portal-shell.css,
+   layout-tree) is a flat square over the frame's shadow: only the other corner still needs one. The panel does not clip,
+   since a rounded clip over the lists would take their scrolling off the compositor; the column in it and the zone around
+   it both do, square. */
+@media (min-width: 640px) {
+  :root[data-shell='portal'] [data-inbox-corner] .portal-sidebar.portal-inbox {
+    overflow: visible;
+    border-bottom-left-radius: calc(var(--portal-radius-frame) - 1px);
+  }
+
+  :root[data-shell='portal'] [data-slot='layout-tree'][data-inbox-corner]::after {
+    clip-path: inset(0 0 0 var(--corner-r));
+  }
+}
+
+/* The chat bar has the agent where its tabs were, on one line with the controls at its other end. */
+:root[data-shell='portal'] [data-panel-header] > .portal-simple-chip-host {
+  align-self: center;
+}
+
+:root[data-shell='portal'] [data-panel-header]:has(> .portal-simple-chip-host) {
+  min-block-size: var(--portal-chat-bar-height);
+  align-items: center;
+}
+
+/* ── Lists: drafts, pins and the rest scroll; the docks hold their places under them ── */
+
+.portal-inbox-scroll {
+  display: flex;
+  min-height: 36%;
+  flex: 1 1 0%;
+  flex-direction: column;
+  margin-inline: calc(-1 * var(--portal-sidebar-gutter));
+  padding-inline: var(--portal-sidebar-gutter);
+  padding-bottom: 0.75rem;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.portal-inbox-scroll > * {
+  flex-shrink: 0;
+}
+
+.portal-inbox :is(.portal-agent-sessions, .portal-inbox-drafts) {
+  padding-block: 0;
+}
+
+.portal-inbox-dock {
+  display: flex;
+  min-height: 0;
+  flex: 0 1 auto;
+  flex-direction: column;
+  margin-block-start: calc(-1 * var(--portal-sidebar-actions-gap));
+  margin-inline: calc(-1 * var(--portal-sidebar-gutter));
+  border-top: 1px solid var(--ui-stroke-tertiary);
+}
+
+.portal-inbox-dock[data-dock='working'] {
+  max-height: 30%;
+}
+
+.portal-inbox-dock[data-dock='settled'] {
+  max-height: 34%;
+}
+
+.portal-inbox-dock-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  padding-block: 0.625rem 0.5rem;
+  padding-inline: calc(var(--portal-sidebar-gutter) + var(--inbox-card-start))
+    calc(var(--portal-sidebar-gutter) + var(--inbox-card-end));
+  color: var(--portal-sidebar-label);
+  font-size: var(--portal-sidebar-label-size);
+  line-height: 1.25rem;
+  text-align: start;
+}
+
+.portal-inbox-dock-header:hover {
+  color: var(--ui-text-primary);
+}
+
+.portal-inbox-dock-count {
+  margin-inline-start: auto;
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-meta-size);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--portal-weight-display);
+}
+
+.portal-inbox-failed {
+  color: var(--ui-red);
+}
+
+.portal-inbox-dock-chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+}
+
+.portal-inbox-dock-header[aria-expanded='false'] > .portal-inbox-dock-chevron {
+  transform: rotate(-90deg);
+}
+
+.portal-inbox-dock-header[aria-expanded='false']:dir(rtl) > .portal-inbox-dock-chevron {
+  transform: rotate(90deg);
+}
+
+.portal-inbox-dock-list {
+  min-height: 0;
+  flex: 0 1 auto;
+  padding-inline: var(--portal-sidebar-gutter);
+  padding-bottom: 0.625rem;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+/* ── A card: a line of names, then the title. It has no outline and no fill of its own at rest ── */
+
+.portal-inbox .portal-session-item[data-card] {
+  margin-block-end: 3px;
+}
+
+.portal-inbox .portal-session-item[data-card] > .portal-session-row {
+  min-height: 0;
+  align-items: flex-start;
+  padding-block: calc(var(--inbox-card-top) + var(--inbox-line) + var(--inbox-line-gap)) var(--inbox-card-top);
+  padding-inline: var(--inbox-card-start) var(--inbox-card-end);
+  border-radius: var(--inbox-card-radius);
+  color: var(--ui-text-tertiary);
+  cursor: pointer;
+}
+
+.portal-inbox .portal-session-item[data-card] > .portal-session-row::before,
+.portal-inbox .portal-session-item[data-card] > .portal-session-row::after {
+  inset: 0;
+  transition: none;
+}
+
+/* A title is lighter and quieter until its chat is open or picked; under the pointer only its colour changes. */
+.portal-inbox .portal-session-item[data-card] .portal-session-title {
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
+  line-height: 1.1875rem;
+}
+
+.portal-inbox
+  .portal-session-item[data-card]:is(:hover, :has(:focus-visible), [data-state='open'], [data-picked])
+  > .portal-session-row,
+.portal-inbox .portal-session-item[data-card] > .portal-session-row[aria-current='page'] {
+  color: var(--ui-text-primary);
+}
+
+.portal-inbox .portal-session-item[data-card][data-picked] .portal-session-title,
+.portal-inbox .portal-session-item[data-card] > .portal-session-row[aria-current='page'] .portal-session-title {
+  font-weight: var(--portal-weight-semibold);
+}
+
+.portal-inbox .portal-session-item[data-card] > .portal-session-row[aria-current='page']::after {
+  box-shadow: none;
+}
+
+/* A picked chat has the open one's fill inside a line, so that the open chat never looks picked. */
+.portal-inbox .portal-session-item[data-card][data-picked] > .portal-session-row::after {
+  box-shadow: inset 0 0 0 1px var(--portal-text-brand);
+  opacity: 1;
+}
+
+.portal-inbox .portal-session-item[data-card][data-picked] > .portal-session-row::before {
+  opacity: 0;
+}
+
+/* The line lies over the row, which stays the one target: only what can be pressed takes the pointer. */
+.portal-inbox-line {
+  position: absolute;
+  z-index: 1;
+  top: var(--inbox-card-top);
+  display: flex;
+  height: var(--inbox-line);
+  align-items: center;
+  gap: 0.625rem;
+  color: var(--portal-sidebar-meta);
+  font-size: var(--portal-type-meta-size);
+  inset-inline: var(--inbox-card-start) var(--inbox-card-end);
+  line-height: var(--inbox-line);
+  pointer-events: none;
+}
+
+.portal-inbox-line :is(button, [data-slot='session-source-badge'], [data-slot='process-mark']) {
+  pointer-events: auto;
+}
+
+.portal-inbox-names {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 0.625rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.portal-inbox-name {
+  display: inline-flex;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.portal-inbox-name:last-child {
+  flex: 0 1 auto;
+}
+
+.portal-inbox-name > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.portal-inbox-fact {
+  flex: none;
+  white-space: nowrap;
+}
+
+.portal-inbox-icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.portal-inbox-icon svg {
+  width: 0.8125rem;
+  height: 0.8125rem;
+}
+
+.portal-inbox-names > .portal-inbox-icon {
+  margin-inline-end: -0.25rem;
+}
+
+.portal-inbox-icon[data-icon='edit'] {
+  color: var(--portal-sidebar-amber);
+}
+
+/* The time or status and its action share one cell: the action takes its place, and nothing moves. */
+.portal-inbox-slot {
+  display: grid;
+  flex: none;
+  align-items: center;
+  justify-items: end;
+}
+
+.portal-inbox-slot > * {
+  grid-area: 1 / 1;
+}
+
+.portal-inbox-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-family: var(--portal-font-signal);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.portal-inbox-status[data-tone='brand'] {
+  color: var(--portal-text-brand);
+}
+
+.portal-inbox-status[data-tone='attention'] {
+  color: var(--portal-sidebar-amber);
+}
+
+.portal-inbox-status[data-tone='ink'] {
+  color: var(--ui-text-primary);
+}
+
+/* How many background processes a chat has, quiet beside its names; easier to hit than it is large. */
+.portal-inbox-processes {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+  margin: -0.25rem;
+  padding: 0.25rem;
+  font-family: var(--portal-font-signal);
+  font-variant-numeric: tabular-nums;
+}
+
+.portal-inbox-process-tip {
+  display: flex;
+  flex-direction: column;
+}
+
+.portal-inbox-robot {
+  width: 0.75rem;
+  height: 0.75rem;
+  background: currentcolor;
+  mask: center / contain no-repeat;
+}
+
+.portal-inbox .portal-inbox-move,
+.portal-inbox .portal-inbox-move:is(:hover, :active, :focus-visible) {
+  height: 1.5rem;
+  gap: 0.25rem;
+  margin-block: -0.25rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  text-decoration: none;
+}
+
+.portal-inbox .portal-inbox-move {
+  visibility: hidden;
+}
+
+.portal-inbox .portal-inbox-move svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.portal-inbox .portal-session-item[data-card]:not([data-picked]):has(:focus-visible) .portal-inbox-move {
+  visibility: visible;
+}
+
+.portal-inbox
+  .portal-session-item[data-card]:not([data-picked]):has(:focus-visible)
+  .portal-inbox-slot:has(.portal-inbox-move)
+  > .portal-inbox-status {
+  visibility: hidden;
+}
+
+@media (hover: hover) {
+  .portal-inbox .portal-session-item[data-card]:not([data-picked]):hover .portal-inbox-move {
+    visibility: visible;
+  }
+
+  .portal-inbox
+    .portal-session-item[data-card]:not([data-picked]):hover
+    .portal-inbox-slot:has(.portal-inbox-move)
+    > .portal-inbox-status {
+    visibility: hidden;
+  }
+}
+
+.portal-inbox .portal-inbox-discard {
+  position: relative;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-block: -0.25rem;
+  margin-inline-end: -0.3125rem;
+  color: var(--portal-sidebar-meta);
+}
+
+.portal-inbox .portal-inbox-discard:hover {
+  background: var(--portal-sidebar-press);
+  color: var(--ui-text-primary);
+}
+
+.portal-inbox .portal-inbox-discard svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* The menu of a selection says how many of its chats stay where they are. */
+.portal-inbox-menu-note {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+}
+
+/* ── Cells: whole-pixel squares, solid for the agent and hollow for each subagent ── */
+
+.portal-inbox-cells {
+  position: absolute;
+  top: 0.8125rem;
+  display: flex;
+  width: var(--inbox-cell);
+  flex-direction: column;
+  gap: var(--inbox-cell-gap);
+  inset-inline-start: 7px;
+}
+
+/* One cell stands beside the first line of the title. */
+.portal-inbox-cells:is([data-kind='unread'], [data-kind='needs-input'], [data-kind='draft'], [data-kind='idle']) {
+  top: 2.1875rem;
+}
+
+.portal-inbox-cells > i {
+  display: block;
+  width: var(--inbox-cell);
+  height: var(--inbox-cell);
+}
+
+.portal-inbox-cells > [data-cell='solid'] {
+  background: var(--portal-text-brand);
+}
+
+.portal-inbox-cells > [data-cell='hollow'] {
+  box-shadow: inset 0 0 0 1px var(--portal-text-brand);
+}
+
+.portal-inbox-cells[data-kind='unread'] > i {
+  background: var(--ui-text-primary);
+}
+
+.portal-inbox-cells[data-kind='needs-input'] > i {
+  background: var(--portal-sidebar-amber);
+}
+
+.portal-inbox-cells[data-kind='draft'] > i {
+  box-shadow: inset 0 0 0 1px var(--portal-sidebar-amber);
+}
+
+.portal-inbox-cells[data-kind='reply'] > i:nth-child(n + 2) {
+  background: color-mix(in srgb, var(--portal-text-brand) 22%, transparent);
+}
+
+@keyframes inbox-cell-pop {
+  0% {
+    transform: scale(0.2);
+  }
+
+  50% {
+    transform: scale(0.6);
+  }
+}
+
+@keyframes inbox-cell-flash {
+  0%,
+  49% {
+    opacity: 0;
+  }
+
+  50%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes inbox-cell-lit {
+  0% {
+    background: var(--portal-text-brand);
+  }
+
+  34%,
+  100% {
+    background: color-mix(in srgb, var(--portal-text-brand) 22%, transparent);
+  }
+}
+
+@keyframes inbox-cell-beat {
+  0% {
+    background: var(--portal-text-brand);
+  }
+
+  50%,
+  100% {
+    background: color-mix(in srgb, var(--portal-text-brand) 40%, transparent);
+  }
+}
+
+@keyframes inbox-cell-turn {
+  0% {
+    opacity: 1;
+  }
+
+  34%,
+  100% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .portal-inbox-dock-chevron {
+    transition: transform 150ms steps(3);
+  }
+
+  .portal-inbox-cells[data-kind='unread'] > i {
+    animation: inbox-cell-pop 240ms steps(1);
+  }
+
+  .portal-inbox-cells:is([data-kind='needs-input'], [data-kind='draft']) > i {
+    animation: inbox-cell-flash 360ms steps(1) 2;
+  }
+
+  .portal-inbox-cells[data-kind='reply'] > i {
+    animation: inbox-cell-lit 1.8s steps(1) infinite;
+    animation-delay: calc(var(--cell) * 0.6s);
+  }
+
+  .portal-inbox-cells[data-kind='both'] > [data-cell='solid'] {
+    animation: inbox-cell-beat 1.6s steps(1) infinite;
+  }
+
+  .portal-inbox-cells[data-kind='subagents'] > i {
+    animation: inbox-cell-turn 2.4s steps(1) infinite;
+    animation-delay: calc(var(--cell) * 0.8s);
+  }
+}
+
+:root[data-renderer-animations-paused] .portal-inbox-cells > i {
+  animation: none;
+}
+
+/* ── Touch: no hover, so the time stays and the menu has the actions ── */
+
+@media (hover: none) {
+  .portal-inbox .portal-session-item[data-card] > .portal-session-row {
+    min-height: 3rem;
+  }
+
+  .portal-inbox-dock-header {
+    min-height: var(--portal-touch-target);
+  }
+
+  .portal-inbox .portal-inbox-discard::after {
+    content: '';
+    position: absolute;
+    inset: -0.625rem;
+  }
+}

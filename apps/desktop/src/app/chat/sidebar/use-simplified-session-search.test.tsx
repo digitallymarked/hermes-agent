@@ -4,7 +4,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import * as api from '@/api/client'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $inboxSidebar } from '@/store/inbox-view'
 import { $profiles } from '@/store/profile'
+import { setPortalPreferred } from '@/store/shell-variant'
 
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -14,6 +16,23 @@ afterEach(() => {
   vi.restoreAllMocks()
   $fleetRoster.set(null)
   $profiles.set([])
+  $inboxSidebar.set(true)
+})
+
+it.each([
+  [true, { cwd: '/work', project_id: 'web', settle_revision: 1, settled_at: 10 }],
+  [false, { cwd: null }]
+])('files a hit by its project and settling for the Inbox alone (%s)', async (inbox, filed) => {
+  setPortalPreferred(true)
+  $inboxSidebar.set(inbox)
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  vi.spyOn(api, 'hermesApi').mockResolvedValue({
+    results: [{ ...hit, cwd: '/work', project_id: 'web', settle_revision: 1, settled_at: 10 }]
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.rows).toHaveLength(1))
+  const { cwd, project_id, settle_revision, settled_at } = result.current.rows[0]
+  expect({ cwd, project_id, settle_revision, settled_at }).toEqual(filed)
 })
 
 it('searches the ambient local backend once, even when the roster spells the same owner `local`', async () => {

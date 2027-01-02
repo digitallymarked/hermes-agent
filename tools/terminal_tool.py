@@ -187,7 +187,7 @@ from terminal_backends.environment import EnvironmentConnectionError
 # Tool description for LLM
 TERMINAL_TOOL_DESCRIPTION = """Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output.
 
-Foreground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Health-check background servers separately; use process_manage for jobs. Trust the result's "cwd" after a cd."""
+Foreground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Declare kind and label on every background launch, and address for a server. Health-check background servers separately; use process_manage for jobs. Trust the result's "cwd" after a cd."""
 
 # Appended by tools.schemas._rewrite_terminal only when the session has the tools they name: a
 # terminal-only session must not be told to avoid its only file route. Kept last in the description
@@ -1119,7 +1119,8 @@ from tools.terminal_tool_guards import (
     _foreground_background_guidance, _safe_command_preview, _validate_workdir,
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
-from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
+from tools.terminal_tool_background import _YIELDED_NOTE, declared_launch, spawn_background_process, yield_to_background_handler
+from tools.terminal_tool_schema import terminal_schema
 from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
 
 
@@ -1728,6 +1729,10 @@ def terminal_tool(
     _completion_output_chars: int = 0,
     heartbeat: int = 0,
     persist_on_release: bool = False,
+    kind: Optional[str] = None,
+    ready: Optional[str] = None,
+    label: str = "",
+    address: str = "",
 ) -> str:
     """Execute *command* in the configured terminal environment; returns a JSON string.
 
@@ -1746,6 +1751,8 @@ def terminal_tool(
     cleanup — session end, context compression, error recovery, max-iteration stop — all of
     which kill the task's background processes; the owning conversation can still stop it via
     process_manage kill, and the user from the process UI (#41225).
+    ``kind`` (background-only: ``job`` or ``service``) says what the process is for and ``ready`` which output line
+    turns a build-then-serve job into a service (``terminal_backends/process_kind.py``).
     ``_completion_output_chars`` (internal) sizes the completion notification's output for a
     spawner whose output is the payload (a bot DM's reply); 0 keeps the usual tail.
     ``_host_local`` forces the local backend for Hermes-owned control-plane
@@ -1785,6 +1792,7 @@ def terminal_tool(
                 # Promotion implies notify_on_complete; watch_patterns is a background-only flag the
                 # caller could not have meant for a foreground call, and the two are exclusive anyway.
                 background, notify_on_complete, watch_patterns = True, True, None
+                kind, ready = "job", None  # its caller waits for it to end
             if background:
                 result = spawn_background_process(
                     command=command, env=env, env_type=env_type, effective_task_id=effective_task_id,
@@ -1795,7 +1803,7 @@ def terminal_tool(
                     pty_disabled_reason=_PTY_DISABLED_REASON if pty_disabled else None,
                     completion_output_chars=_completion_output_chars,
                     heartbeat_seconds=heartbeat,
-                    persist_on_release=persist_on_release,
+                    persist_on_release=persist_on_release, declared=declared_launch(kind, ready, label, address),
                     auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
                 )
                 if plan.promoted_from_foreground_timeout is not None:
@@ -1830,57 +1838,7 @@ def check_terminal_requirements() -> bool:
 
 from tools.registry import registry
 
-TERMINAL_SCHEMA = {
-    "name": "terminal",
-    "description": TERMINAL_TOOL_DESCRIPTION,
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "command": {"type": "string"},
-            "background": {
-                "type": "boolean",
-                "description": "Only for commands that must keep running after this call returns; returns a session_id.",
-                "default": False
-            },
-            "timeout": {
-                "type": "integer",
-                "description": f"Max seconds (default 180, foreground max {FOREGROUND_MAX_TIMEOUT}). Finishing early returns at once, so set it generously. Above {FOREGROUND_MAX_TIMEOUT}s the command runs as a tracked background process with notify_on_complete=true (the result says so; do not re-run it).",
-                "minimum": 1
-            },
-            "workdir": {
-                "type": "string",
-                "description": "Absolute working directory for this command only."
-            },
-            "pty": {
-                "type": "boolean",
-                "description": "With background=true: pseudo-terminal for interactive CLIs (REPLs, coding agents); drive it with process_manage write/submit. Local backend only.",
-                "default": False
-            },
-            "notify": {
-                "description": "With background=true. true: one notification on exit; use it for anything that ends (builds, tests, deploys), or the job runs silently. ['pattern', ...]: notify when a line matches, only for one-shot readiness on processes that never exit; rate-limited. Omit for servers/daemons.",
-                "anyOf": [
-                    {"type": "boolean"},
-                    {"type": "array", "items": {"type": "string"}}
-                ]
-            },
-            "heartbeat": {
-                "type": "integer",
-                "minimum": 0,
-                "default": 0,
-                "description": "With background=true: also notify every N seconds (min 60) with new output; quiet ticks are skipped. For bounded jobs you must react to mid-run, never servers. Implies notify=true; 0 = off.",
-            },
-            "persist_on_release": {
-                "type": "boolean",
-                "default": False,
-                "description": "With background=true: survive session end, /new, compression and other cleanup (not host exit). Only for jobs the user explicitly wants to outlive the conversation."
-            }
-            # Legacy aliases (unadvertised, still accepted): notify_on_complete
-            # (bool) and watch_patterns (list). notify=true|[...] maps onto
-            # them in the dispatch wrapper; explicit notify wins on conflict.
-        },
-        "required": ["command"]
-    }
-}
+TERMINAL_SCHEMA = terminal_schema(TERMINAL_TOOL_DESCRIPTION, FOREGROUND_MAX_TIMEOUT)
 
 
 def _handle_terminal(args, **kw):
@@ -1943,6 +1901,9 @@ def _handle_terminal(args, **kw):
                 "notify must be true/false (notify on exit) or a list of "
                 "strings (notify on output pattern match)."
             )
+    kind, ready = args.get("kind") or None, args.get("ready") or None
+    if kind not in (None, "job", "service") or not isinstance(ready, (str, type(None))):
+        return tool_error("kind must be 'job' (ends by itself) or 'service' (stays up until stopped); ready is a text in its output.")
     if heartbeat:
         notify_on_complete = True  # the heartbeat rides the completion delivery path
     return terminal_tool(
@@ -1957,6 +1918,10 @@ def _handle_terminal(args, **kw):
         watch_patterns=watch_patterns,
         heartbeat=heartbeat,
         persist_on_release=persist_on_release,
+        kind=kind,
+        ready=ready,
+        label=str(args.get("label") or ""),
+        address=str(args.get("address") or ""),
     )
 
 

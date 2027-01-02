@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
+import { $inboxShowing } from '@/store/inbox-view'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
@@ -82,7 +83,8 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
   const hasPersistedMarkers = useStoreSelector($unreadFinishedMarkers, markers =>
     Object.values(markers).some(ids => ids.length > 0)
   )
-  const hasUnread = hasUnreadFinished || hasPersistedMarkers
+  // The Inbox has no button for it: its chats are read one by one.
+  const hasUnread = !useStore($inboxShowing) && (hasUnreadFinished || hasPersistedMarkers)
   const gatewayState = useStore($gatewayState)
   const remoteLaunchActive = useStore($remoteLaunchActive)
   const showConnecting = gatewayState !== 'open' && remoteLaunchActive

@@ -19,6 +19,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { type DesktopActionVia } from '@/store/desktop-metrics'
+import { $inboxSidebar } from '@/store/inbox-view'
 import {
   $sidebarOrdering,
   $sidebarShowArchived,
@@ -35,6 +36,9 @@ import {
   $sidebarMessagingEligible,
   applySidebarHideMessagingChange
 } from '@/store/sidebar-messaging'
+
+import { useInboxCopy } from '../inbox/inbox-copy'
+import { InboxProjectSubmenu, useInboxProjectFilter } from '../inbox/inbox-project-filter'
 
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
@@ -66,14 +70,25 @@ export function resetPortalSidebarFilters(via?: DesktopActionVia): void {
   }
 }
 
+/** That, and the Inbox's project where there is one: all that the menu and the bar say is on. */
+function useResetFilters(): (via: DesktopActionVia) => void {
+  const projects = useInboxProjectFilter()
+
+  return via => {
+    resetPortalSidebarFilters(via)
+    projects?.onChoose(null)
+  }
+}
+
 /** Whether the sidebar's filter & sort view differs from its default, i.e. the list is narrowed or reordered. */
 export function usePortalFilterCustomized(): boolean {
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+  const project = useInboxProjectFilter()?.chosen
 
-  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  return Boolean(project) || isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
 }
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
@@ -88,6 +103,10 @@ export function PortalFilterMenu() {
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const hasCost = useStore($sessionsHaveCost)
   const customized = usePortalFilterCustomized()
+  const oneList = useStore($inboxSidebar)
+  const inboxCopy = useInboxCopy()
+  const projects = useInboxProjectFilter()
+  const reset = useResetFilters()
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },
@@ -123,6 +142,14 @@ export function PortalFilterMenu() {
       </Tip>
 
       <DropdownMenuContent align="end" className="min-w-52">
+        <DropdownMenuCheckboxItem checked={oneList} onSelect={() => $inboxSidebar.set(!oneList)}>
+          <Codicon aria-hidden className="text-muted-foreground" name="list-flat" size="0.8125rem" />
+          {inboxCopy.oneList}
+        </DropdownMenuCheckboxItem>
+        {projects && <InboxProjectSubmenu {...projects} />}
+
+        <DropdownMenuSeparator />
+
         <DropdownMenuGroup>
           <DropdownMenuLabel>{f.ordering}</DropdownMenuLabel>
           <DropdownMenuRadioGroup
@@ -193,7 +220,7 @@ export function PortalFilterMenu() {
         {customized ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => resetPortalSidebarFilters('menu')}>{f.resetToDefaults}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => reset('menu')}>{f.resetToDefaults}</DropdownMenuItem>
           </>
         ) : null}
       </DropdownMenuContent>
@@ -209,8 +236,11 @@ export function PortalActiveFilterBar() {
   const showArchived = useStore($sidebarShowArchived)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+  const project = useInboxProjectFilter()?.chosen
+  const customized = usePortalFilterCustomized()
+  const reset = useResetFilters()
 
-  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
+  if (!customized) {
     return null
   }
 
@@ -231,7 +261,7 @@ export function PortalActiveFilterBar() {
     working: f.working
   }
 
-  const parts: string[] = []
+  const parts: string[] = project ? [project.label] : []
 
   if (showArchived) {
     parts.push(f.archived)
@@ -254,7 +284,7 @@ export function PortalActiveFilterBar() {
       <span className="portal-sidebar-filter-summary">{parts.join(' · ')}</span>
       <Button
         className="portal-sidebar-filter-reset"
-        onClick={() => resetPortalSidebarFilters('click')}
+        onClick={() => reset('click')}
         size="xs"
         type="button"
         variant="ghost"

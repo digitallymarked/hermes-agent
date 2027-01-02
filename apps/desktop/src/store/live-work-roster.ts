@@ -15,7 +15,9 @@ import { $subagentsBySession, type SubagentStatus } from './subagents'
 // never wipes another's rows. Each bucket carries the time its read was SENT,
 // so an event-fed entry is authoritative only when it is newer than that read.
 
-export type LiveWorkKind = 'background' | 'subagents'
+/** `work` is what keeps a chat working: its jobs and the turns to come about ended ones. A gateway that does not tell
+ *  kinds apart has every background process count. */
+export type LiveWorkKind = 'background' | 'subagents' | 'work'
 
 export interface RosterSubagentTask {
   goal: string
@@ -28,7 +30,12 @@ export interface LiveWorkCounts {
   background: number
   subagents: number
   tasks?: readonly RosterSubagentTask[]
+  /** Undefined where the gateway does not tell kinds apart. */
+  work?: number
 }
+
+const countOf = (counts: LiveWorkCounts | undefined, kind: LiveWorkKind): number =>
+  (kind === 'work' ? (counts?.work ?? counts?.background) : counts?.[kind]) ?? 0
 
 export interface LiveWorkBucket {
   at: number
@@ -49,13 +56,17 @@ export const $liveWorkRoster = atom<LiveWorkRoster>({})
  *  colliding id's count or task label from another source. */
 export const $liveWorkRosterRoutes = atom<LiveWorkRosterRoutes>({})
 
+/** Moves when something the roster knows better has just changed: read it now, not on the next tick. */
+export const $rosterReadAsked = atom(0)
+export const askForRosterRead = () => $rosterReadAsked.set($rosterReadAsked.get() + 1)
+
 // Single store-level tracker for the newest event-fed / held live-work timestamp.
 // While `prev.at > lastLiveWorkEventAt`, no stale event-fed row can be waiting for
 // a newer roster `at` watermark to prove idle, so identical idle polls can skip
 // mutating `$liveWorkRoster`.
 let lastLiveWorkEventAt = -Infinity
 
-function recordLiveWorkEvent(at: number) {
+export function recordLiveWorkEvent(at: number) {
   if (Number.isFinite(at) && at > lastLiveWorkEventAt) {
     lastLiveWorkEventAt = at
   }
@@ -140,6 +151,7 @@ function sameRosterSessions(a: Record<string, LiveWorkCounts>, b: Record<string,
       prev !== undefined &&
       prev.background === next.background &&
       prev.subagents === next.subagents &&
+      prev.work === next.work &&
       sameRosterTasks(prev.tasks, next.tasks)
     )
   })
@@ -199,7 +211,7 @@ function parseRosterTasks(raw: unknown): RosterSubagentTask[] | undefined {
 }
 
 function bucketHasWork(sessions: Record<string, LiveWorkCounts>): boolean {
-  return Object.values(sessions).some(c => c.subagents > 0 || c.background > 0)
+  return Object.values(sessions).some(c => c.subagents > 0 || c.background > 0 || countOf(c, 'work') > 0)
 }
 
 export function setLiveWorkRosterSource(
@@ -240,7 +252,8 @@ export function setLiveWorkRosterSource(
     bucket[sid] = {
       background: Number(row.background) || 0,
       subagents: Number(row.subagents) || 0,
-      ...(tasks !== undefined ? { tasks } : {})
+      ...(tasks !== undefined ? { tasks } : {}),
+      ...(row.jobs === undefined ? {} : { work: (Number(row.jobs) || 0) + (Number(row.follow_ups) || 0) })
     }
   }
 
@@ -337,7 +350,7 @@ export function rosterLiveEntries(
     const byConversation = new Map<string, RosterLiveEntry>()
 
     for (const [storedId, counts] of Object.entries(bucket)) {
-      if (counts[kind] <= 0) {
+      if (countOf(counts, kind) <= 0) {
         continue
       }
 
@@ -358,7 +371,7 @@ export function rosterLiveEntries(
 
         addConversationEntry(byConversation, {
           aliases,
-          count: counts[kind],
+          count: countOf(counts, kind),
           tasks: kind === 'subagents' ? (counts.tasks ?? []) : []
         })
 
@@ -367,7 +380,7 @@ export function rosterLiveEntries(
 
       addConversationEntry(byConversation, {
         aliases,
-        count: counts[kind],
+        count: countOf(counts, kind),
         tasks: kind === 'subagents' && totalSources <= 1 ? (counts.tasks ?? []) : []
       })
     }
@@ -468,7 +481,7 @@ export function rosterSaysIdle(
       return false
     }
 
-    return aliases.every(alias => (sessions[alias]?.[kind] ?? 0) <= 0)
+    return aliases.every(alias => countOf(sessions[alias], kind) <= 0)
   })
 }
 
@@ -493,7 +506,7 @@ export function latestRosterKindAt(
   let latest: null | number = null
 
   for (const { at, sessions } of Object.values(roster)) {
-    if (aliases.some(alias => (sessions[alias]?.[kind] ?? 0) > 0)) {
+    if (aliases.some(alias => countOf(sessions[alias], kind) > 0)) {
       latest = latest === null ? at : Math.max(latest, at)
     }
   }

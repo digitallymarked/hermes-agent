@@ -27,7 +27,7 @@ import { computed } from 'nanostores'
 
 import { stableArray, stableRecord } from '@/lib/stable-array'
 
-import { $backgroundRunningSessionIds, $backgroundStatusBySession } from './composer-status'
+import { $backgroundRunningSessionIds, $backgroundStatusBySession, keepsWorking } from './composer-status'
 import { $pausedQueueSessionIds } from './owner-queue-reconcile'
 import { $cronSessions, $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
@@ -138,7 +138,7 @@ export const $ownedSessionStatus = computed(
         claim = 'working'
       } else if (summaries[id] && activeSubagentCount(ownRows(tasks, runtimeId))) {
         claim = 'delegating'
-      } else if (ownRows(processes, runtimeId).some(p => p.state === 'running') && background.includes(id)) {
+      } else if (ownRows(processes, runtimeId).some(keepsWorking) && background.includes(id)) {
         claim = 'background'
       } else {
         continue

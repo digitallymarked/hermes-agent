@@ -1,0 +1,275 @@
+/**
+ * The background processes of every chat, as `subagent.roster` tells them: what a chat's row counts,
+ * and the jobs that ended without a turn to speak of them.
+ *
+ * A gateway that predates process kinds sends none of this. It then has no entry here, no control for it is shown, and
+ * settling asks nothing of it.
+ */
+import type { RosterFinished, RosterProcess } from '@hermes/shared'
+import { atom, computed } from 'nanostores'
+
+import { sessionOwnerKey } from '@/app/chat/sidebar/simplified-session-identity'
+import { persistentAtom } from '@/lib/persisted'
+import type { SessionInfo } from '@/types/hermes'
+
+import { $gateway } from './gateway'
+import { $lastReadAtBySessionId, $selectedStoredSessionId, lineageAliases, ownerLookupSessionRows } from './session'
+import { ambientRequestFor } from './session-gone-latch'
+import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from './session-request-router'
+import { markSessionUnreadFinished } from './session-unread'
+
+const CALL_MS = 30_000
+const TOLD_CAP = 300
+
+/** Whose gateway and profile a read answered for. */
+export interface ProcessSource {
+  connectionId: null | string
+  owner: SessionOwnerScope
+  profile: string
+}
+
+export interface RunningProcess extends RosterProcess {
+  source: ProcessSource
+}
+
+interface EndedProcess extends RosterFinished {
+  source: ProcessSource
+}
+
+interface SourceRead {
+  finished: EndedProcess[]
+  processes: RunningProcess[]
+  source: ProcessSource
+}
+
+const $reads = atom<Readonly<Record<string, SourceRead>>>({})
+
+/** What became of a job, for its chat's row, until the user has opened the chat. */
+interface JobNews {
+  at: number
+  failed: boolean
+  /** `chatKey` of its chat, null once the user has seen it. */
+  key: null | string
+}
+
+/** Events already acted on, so that a restart or another read does not raise them again. */
+const $told = persistentAtom<Readonly<Record<string, JobNews>>>('hermes.inbox.jobNews.v1', {}, {
+  decode: text => {
+    const value = JSON.parse(text) as unknown
+
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, JobNews>) : {}
+  },
+  encode: value => JSON.stringify(value)
+})
+
+export const connectionOf = (id: null | string | undefined): null | string => (id && id !== 'local' ? id : null)
+
+const chatKey = (source: Pick<ProcessSource, 'connectionId' | 'profile'>, sessionId: string): string =>
+  JSON.stringify([connectionOf(source.connectionId), source.profile || 'default', sessionId])
+
+const rowKeys = (row: SessionInfo): string[] => {
+  const [machine, profile] = JSON.parse(sessionOwnerKey(row)) as [string, string]
+
+  return [...new Set([row.id, row._lineage_root_id, ...(row._lineage_ids ?? [])])].flatMap(id =>
+    id ? [chatKey({ connectionId: machine, profile }, id)] : []
+  )
+}
+
+// ── what a read brings ────────────────────────────────────────────────────────
+
+/** Whether the user is looking at the chat now, or has since the job ended. */
+function seen(sessionId: string, endedAt: number): boolean {
+  const open = $selectedStoredSessionId.get()
+  const looking = document.visibilityState === 'visible' && document.hasFocus()
+  const aliases = lineageAliases(sessionId, ownerLookupSessionRows())
+
+  return (
+    (looking && open !== null && aliases.includes(open)) ||
+    aliases.some(id => ($lastReadAtBySessionId.get()[id] ?? 0) >= endedAt * 1000)
+  )
+}
+
+function takeNews(finished: readonly EndedProcess[]): void {
+  const told = $told.get()
+  const fresh = finished.filter(({ event_id, kind }) => kind === 'job' && !Object.hasOwn(told, event_id))
+
+  if (fresh.length === 0) {
+    return
+  }
+
+  const next: Record<string, JobNews> = { ...told }
+
+  for (const { announce, ended_at, event_id, failed, session_id, source } of fresh) {
+    const read = seen(session_id, ended_at)
+    next[event_id] = { at: ended_at, failed, key: read ? null : chatKey(source, session_id) }
+
+    if (announce && !read) {
+      const route = isSessionOwnerRoute(source.owner) ? source.owner : null
+      markSessionUnreadFinished(session_id, source.profile, route?.connectionId)
+    }
+  }
+
+  const reported = new Set(Object.values($reads.get()).flatMap(read => read.finished.map(({ event_id }) => event_id)))
+  const old = Object.keys(next).filter(id => !reported.has(id)).sort((a, b) => next[a].at - next[b].at)
+  old.slice(0, Math.max(0, Object.keys(next).length - TOLD_CAP)).forEach(id => delete next[id])
+
+  $told.set(next)
+}
+
+/** Take up one source's read; null when it could not be read, or has nothing to say of processes. */
+export function setProcessRead(
+  key: string,
+  source: ProcessSource,
+  result: { finished?: RosterFinished[]; processes?: RosterProcess[] } | null
+): void {
+  const { [key]: last, ...rest } = $reads.get()
+
+  if (!result?.processes) {
+    if (last) {
+      $reads.set(rest)
+    }
+
+    return
+  }
+
+  const read = {
+    finished: (result.finished ?? []).map(row => ({ ...row, source })),
+    processes: result.processes.map(row => ({ ...row, source })),
+    source
+  }
+
+  if (!last || JSON.stringify(last) !== JSON.stringify(read)) {
+    $reads.set({ ...rest, [key]: read })
+  }
+
+  takeNews(read.finished)
+}
+
+/** The gateway stopped these: they leave the list now, not with the next read. */
+export function dropProcesses(source: ProcessSource, ids: readonly string[]): void {
+  const here = chatKey(source, '')
+
+  if (ids.length > 0) {
+    $reads.set(
+      Object.fromEntries(
+        Object.entries($reads.get()).map(([key, read]) => [
+          key,
+          chatKey(read.source, '') === here
+            ? { ...read, processes: read.processes.filter(({ process_id }) => !ids.includes(process_id)) }
+            : read
+        ])
+      )
+    )
+  }
+}
+
+/** The gateways and profiles that tell of processes, each once. */
+export const processSources = (): ProcessSource[] => [
+  ...new Map(Object.values($reads.get()).map(({ source }) => [chatKey(source, ''), source] as const)).values()
+]
+
+export const clearProcessReads = (): void => $reads.set({})
+
+// The user opened a chat: what its jobs came to is no longer news.
+$selectedStoredSessionId.listen(id => {
+  const told = $told.get()
+
+  if (!id || Object.values(told).every(({ key }) => key === null)) {
+    return
+  }
+
+  const ids = new Set(lineageAliases(id, ownerLookupSessionRows()))
+
+  const read = Object.entries(told).filter(
+    ([, { key }]) => key !== null && ids.has((JSON.parse(key) as string[])[2])
+  )
+
+  if (read.length > 0) {
+    $told.set({ ...told, ...Object.fromEntries(read.map(([event, news]) => [event, { ...news, key: null }])) })
+  }
+})
+
+// ── what is shown ─────────────────────────────────────────────────────────────
+
+/** Everything running, the newest first; one that two reads name is listed once. */
+export const $runningProcesses = computed($reads, reads => [
+  ...new Map(
+    Object.values(reads)
+      .flatMap(({ processes }) => processes)
+      .toSorted((a, b) => b.started_at - a.started_at)
+      .map(process => [process.process_id, process] as const)
+  ).values()
+])
+
+/** By the chat they belong to. */
+function byChat<T extends { session_id?: null | string; source: ProcessSource }>(rows: readonly T[]): Map<string, T[]> {
+  const chats = new Map<string, T[]>()
+
+  for (const row of rows) {
+    if (row.session_id) {
+      const key = chatKey(row.source, row.session_id)
+      chats.set(key, [...(chats.get(key) ?? []), row])
+    }
+  }
+
+  return chats
+}
+
+const $runningByChat = computed($runningProcesses, byChat)
+
+const $newsByChat = computed($told, told => {
+  const news = new Map<string, { at: number; failed: boolean }>()
+
+  for (const { at, failed, key } of Object.values(told)) {
+    if (key !== null) {
+      const known = news.get(key)
+      news.set(key, { at: Math.max(at, known?.at ?? 0), failed: failed || Boolean(known?.failed) })
+    }
+  }
+
+  return news
+})
+
+export interface ChatProcesses {
+  /** What the chat's ended jobs came to, if the user has not seen it. */
+  news: { at: number; failed: boolean } | null
+  /** Its background processes, each once: jobs, servers and those of no known kind, its subagents' included. */
+  running: readonly RunningProcess[]
+}
+
+const NOTHING: ChatProcesses = { news: null, running: [] }
+
+/** What a chat has in the background. */
+export const $chatProcesses = computed(
+  [$runningByChat, $newsByChat],
+  (running, news) =>
+    (row: SessionInfo): ChatProcesses => {
+      if (running.size + news.size === 0) {
+        return NOTHING
+      }
+
+      const keys = rowKeys(row)
+
+      return {
+        news: keys.map(key => news.get(key)).find(Boolean) ?? null,
+        running: keys.flatMap(key => running.get(key) ?? [])
+      }
+    }
+)
+
+export const processChatKey = (process: Pick<RunningProcess, 'session_id' | 'source'>): null | string =>
+  process.session_id ? chatKey(process.source, process.session_id) : null
+
+export const sessionChatKeys = rowKeys
+
+// ── what is asked ─────────────────────────────────────────────────────────────
+
+export async function askProcesses<T>({ owner }: ProcessSource, method: string, params: Record<string, unknown>): Promise<T> {
+  const gateway = $gateway.get()
+
+  if (!gateway) {
+    throw new Error('offline')
+  }
+
+  return requestForSessionProfile<T>(owner, ambientRequestFor(gateway), method, params, CALL_MS)
+}

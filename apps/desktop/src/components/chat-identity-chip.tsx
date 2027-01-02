@@ -25,6 +25,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $inboxShowing } from '@/store/inbox-view'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
@@ -77,21 +78,22 @@ function useChatIdentityChipInput({
   }
 }
 
-/** Simple mode portalled the chip into its zone's 44px top band.
+/** Simple mode portalled the chip into its zone's 44px top band, and the Inbox into its chat bar, which has no tabs.
  *
  *  The band is not always on screen when the chip mounts: it stands down on a full page (Library,
  *  Market) and comes back with the chat, after the chip is already up. A one-shot lookup kept
  *  that chip inline in the transcript (#168433), so follow the slot the band publishes while it is
  *  mounted. (Watching the document for it ran this hook on every DOM change in the app.) */
 function useChatChipBandHost() {
-  const simple = !useStore($showsAdvancedChrome)
+  const inbox = useStore($inboxShowing)
+  const banded = !useStore($showsAdvancedChrome) || inbox
   const paneVisible = usePaneVisible()
   const hostId = simpleChatChipHostId(usePaneGroup())
   const host = useStoreSelector($simpleChatChipHosts, hosts =>
-    simple && paneVisible ? (hosts[hostId] ?? null) : null
+    banded && paneVisible ? (hosts[hostId] ?? null) : null
   )
 
-  return { host, paneVisible, simple }
+  return { banded, host, paneVisible }
 }
 
 interface ChipMenuProps {
@@ -191,7 +193,8 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
  *
  * Advanced mode draws it absolute over the stage, so it costs the transcript
  * no vertical height and shares the conversation tab's leading inset. Simple
- * mode portals it into the zone's 44px top band, leading the panel toggle.
+ * mode portals it into the zone's 44px top band, leading the panel toggle;
+ * the Inbox, in either mode, into the tabless chat bar.
  * Canonical Bot Chats resolve through the plugin's `chat.header.identity`
  * contribution; every other populated chat resolves core's owning profile once
  * the user has more than one agent. Empty chats stay quiet — the empty-state
@@ -215,11 +218,11 @@ export function ChatIdentityChip({
   // the floating pill for a bot-mode agent chat. Simple mode keeps the 44px
   // band chip, and a narrow touch window keeps it too: the compact picker has
   // no tab face to merge into.
-  if (!band.simple && !compactChatTabs && isCanonicalBotChatScope(input.botChatScope)) {
+  if (!band.banded && !compactChatTabs && isCanonicalBotChatScope(input.botChatScope)) {
     return null
   }
 
-  if (band.simple && !band.paneVisible) {
+  if (band.banded && !band.paneVisible) {
     return null
   }
 

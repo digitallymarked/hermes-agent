@@ -5,11 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import { $gateway } from '@/store/gateway'
+import { $inboxSidebar } from '@/store/inbox-view'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { ChatRoutesSurface } from './surfaces'
-import type { WiringActions } from './types'
+import { ChatRoutesSurface, SidebarSurface } from './surfaces'
+import type { SidebarActions, WiringActions } from './types'
 
 vi.mock('@/contrib/react/use-contributions', () => ({ useContributions: vi.fn() }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom('local') }))
@@ -33,7 +34,8 @@ vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
 vi.mock('../discovery/splash-layer', async () => ({
   SplashCoveredRoutes: (await import('./route-cover')).KeptChatRoutes
 }))
-vi.mock('../chat/sidebar/portal/portal-sidebar', () => ({ PortalSidebar: () => null }))
+vi.mock('../chat/sidebar/inbox/inbox-sidebar', () => ({ InboxSidebar: () => <div data-testid="one-list" /> }))
+vi.mock('../chat/sidebar/portal/portal-sidebar', () => ({ PortalSidebar: () => <div data-testid="by-agent" /> }))
 vi.mock('../right-sidebar/terminal/chrome', () => ({ TerminalPaneChrome: () => null }))
 vi.mock('../shell/hooks/use-status-snapshot', () => ({ useStatusSnapshot: () => ({}) }))
 vi.mock('../shell/hooks/use-statusbar-items', () => ({
@@ -46,6 +48,7 @@ vi.mock('../shell/approval-owner', () => ({
 }))
 vi.mock('../routes', () => ({
   contributedRoutes: () => [],
+  isOverlayView: () => false,
   NEW_CHAT_ROUTE: '/new',
   ROUTES_AREA: 'routes',
   sessionRoute: (id: string) => `/${id}`
@@ -87,5 +90,36 @@ describe('ChatRoutesSurface', () => {
     })
 
     expect(screen.getByTestId('gateway').textContent).toBe('b')
+  })
+})
+
+describe('SidebarSurface', () => {
+  const shown = () => ['by-agent', 'one-list'].filter(id => screen.queryByTestId(id))
+
+  const mount = () =>
+    render(
+      <MemoryRouter>
+        <SidebarSurface actions={{} as SidebarActions} currentView="chat" />
+      </MemoryRouter>
+    )
+
+  afterEach(() => $inboxSidebar.set(true))
+
+  it('is the one list for someone who never chose, and swaps at once when that is switched off or on', () => {
+    $shellChoice.set(true)
+    mount()
+    expect(shown()).toEqual(['one-list'])
+
+    act(() => $inboxSidebar.set(false))
+    expect(shown()).toEqual(['by-agent'])
+
+    act(() => $inboxSidebar.set(true))
+    expect(shown()).toEqual(['one-list'])
+  })
+
+  it('leaves the classic shell its own sidebar, whatever was chosen', () => {
+    $inboxSidebar.set(true)
+    mount()
+    expect(shown()).toEqual([])
   })
 })

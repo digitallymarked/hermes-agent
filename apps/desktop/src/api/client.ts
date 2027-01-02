@@ -42,6 +42,7 @@ import {
   stopPin,
   USER_STOP
 } from './pending-stops'
+import { refuseLeftToHermesAgent } from './second-client'
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -586,7 +587,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   protected override isDesktopLocal(): boolean {
-    return this.desktopLocal
+    // Hermes Agent is this gateway's own Desktop: naming a second one would run its first-start and setup work again.
+    return false
   }
 
   protected override clientIdentitySync(): CanonicalClientIdentity {
@@ -820,6 +822,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   ): Promise<T> {
     const generation = this.connectionGeneration
     const deadline = requestDeadline(timeoutMs)
+    refuseLeftToHermesAgent(method)
     // A person's Stop is fenced to the run it was clicked on when a generation is cached for its route:
     // read here, before a readiness wait or re-attach can advance the cache, so a resend only reaches that run.
     const userStop = method === 'session.interrupt' && USER_STOP in params

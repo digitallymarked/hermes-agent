@@ -1,3 +1,6 @@
+// First: the client's own folders, or no start at all.
+import './attach-only'
+
 import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'

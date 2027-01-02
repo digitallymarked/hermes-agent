@@ -197,6 +197,19 @@ describe('the Bots pane dock', () => {
   })
 })
 
+describe('the relay between machines', () => {
+  it('is Hermes Agent’s to run: a second client on its gateway starts none', async () => {
+    paneStores()
+    const harness = recordingContext()
+
+    plugin.register(harness.ctx)
+    await settle()
+    expect((await import('./relay')).startBotRelay).not.toHaveBeenCalled()
+
+    harness.dispose()
+  })
+})
+
 describe('the Scheduled jobs pane', () => {
   it('stays unregistered until a bot chat owns the workspace', async () => {
     const store = paneStores()

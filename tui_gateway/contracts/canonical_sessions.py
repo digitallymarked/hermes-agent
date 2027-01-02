@@ -310,6 +310,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # A Hermes turn ran this finite submitter (``agent.turn_lineage``). It only removes trust (no
     # remote repository writes under ``single_query_mode: deny``); ``false`` is the same as omitting it.
     hermes_launched: bool = False
+    # That turn's stamp from the submitter's environment (``agent.turn_launch``): processes this turn starts are listed
+    # with, and stop with, the launching chat. One this gateway did not sign is ignored.
+    launched_from: str | None = None
     surface: str | None = None
     voice_context: str | None = None
     interrupted: bool = False

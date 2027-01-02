@@ -1,5 +1,4 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
-import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import {
   pageHonorsLatestOrder,
@@ -94,12 +93,7 @@ function sessionScopeQuery(scope?: ProfileScope): string {
  * the ambient `local` would misname the machine that served them.
  */
 function captureListOwner(): null | string {
-  // Durable half of the same ownership contract (#94724): enumeration under
-  // registry topology triggers the one-shot server-side owner backfill for
-  // the serving store when its owner is a single match. Fire-and-forget;
-  // idempotent server-side; never blocks or fails the list that triggered it.
-  maybeBackfillLegacySessionOwners()
-
+  // Hermes Agent stamps the owners of legacy rows (#94724): reading a list here writes nothing.
   return getApiRequestConnection()
 }
 
